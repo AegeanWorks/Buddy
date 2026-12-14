@@ -1,0 +1,64 @@
+package core
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+func Encode(e Event) (kind string, payload []byte, err error) {
+	kind = e.Kind()
+	payload, err = json.Marshal(e)
+	if err != nil {
+		return "", nil, fmt.Errorf("encode %s: %w", kind, err)
+	}
+	return kind, payload, nil
+}
+
+func Decode(kind string, payload []byte) (Event, error) {
+	switch kind {
+	case "Genesis":
+		var v Genesis
+		return v, json.Unmarshal(payload, &v)
+	case "Tick":
+		var v Tick
+		return v, json.Unmarshal(payload, &v)
+	case "Perceived":
+		var v Perceived
+		return v, json.Unmarshal(payload, &v)
+	case "NovelIgnored":
+		var v NovelIgnored
+		return v, json.Unmarshal(payload, &v)
+	case "EffectRequested":
+		var v EffectRequested
+		return v, json.Unmarshal(payload, &v)
+	case "EffectPlanned":
+		var v EffectPlanned
+		return v, json.Unmarshal(payload, &v)
+	case "EffectDone":
+		var v EffectDone
+		return v, json.Unmarshal(payload, &v)
+	case "Wake":
+		var v Wake
+		return v, json.Unmarshal(payload, &v)
+	case "Resume":
+		var v Resume
+		return v, json.Unmarshal(payload, &v)
+	case "Halted":
+		var v Halted
+		return v, json.Unmarshal(payload, &v)
+	case "Briefing":
+		var v Briefing
+		return v, json.Unmarshal(payload, &v)
+	case "ResumeNote":
+		var v ResumeNote
+		return v, json.Unmarshal(payload, &v)
+	case "Dead":
+		var v Dead
+		return v, json.Unmarshal(payload, &v)
+	case "ClockJump":
+		var v ClockJump
+		return v, json.Unmarshal(payload, &v)
+	default:
+		return nil, fmt.Errorf("unknown event kind %q", kind)
+	}
+}

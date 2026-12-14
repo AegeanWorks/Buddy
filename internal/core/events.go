@@ -1,0 +1,95 @@
+package core
+
+type Event interface {
+	Kind() string
+}
+
+type Genesis struct {
+	OrganismID   string `json:"organism_id"`
+	SoftIdentity string `json:"soft_identity"`
+	ConfigHash   string `json:"config_hash"`
+}
+
+type Tick struct {
+	Ts int64 `json:"ts"`
+	Dt int64 `json:"dt"`
+}
+
+type Perceived struct {
+	Source  string `json:"source"`
+	Hash    string `json:"hash"`
+	Size    int64  `json:"size"`
+	IsNovel bool   `json:"is_novel"`
+}
+
+type NovelIgnored struct {
+	Hash     string  `json:"hash"`
+	Salience float64 `json:"salience"`
+}
+
+type EffectRequested struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	KindName string `json:"kind"`
+}
+
+type EffectPlanned struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Path        string `json:"path"`
+	ContentHash string `json:"content_hash"`
+}
+
+type EffectDone struct {
+	ID     string `json:"id"`
+	OK     bool   `json:"ok"`
+	Path   string `json:"path"`
+	Hash   string `json:"hash"`
+	Reason string `json:"reason"`
+}
+
+type Wake struct {
+	Cause Cause `json:"cause"`
+}
+
+type Resume struct {
+	Cause Cause `json:"cause"`
+}
+
+type Halted struct {
+	Reason HaltReason `json:"reason"`
+}
+
+type Briefing struct {
+	OrganismID string `json:"organism_id"`
+}
+
+type ResumeNote struct {
+	Ts        int64  `json:"ts"`
+	LastMode  Mode   `json:"last_mode"`
+	TickCount uint64 `json:"tick_count"`
+}
+
+type Dead struct {
+	Ts     int64      `json:"ts"`
+	Reason HaltReason `json:"reason"`
+}
+
+type ClockJump struct {
+	Dt int64 `json:"dt"`
+}
+
+func (Genesis) Kind() string         { return "Genesis" }
+func (Tick) Kind() string            { return "Tick" }
+func (Perceived) Kind() string       { return "Perceived" }
+func (NovelIgnored) Kind() string    { return "NovelIgnored" }
+func (EffectRequested) Kind() string { return "EffectRequested" }
+func (EffectPlanned) Kind() string   { return "EffectPlanned" }
+func (EffectDone) Kind() string      { return "EffectDone" }
+func (Wake) Kind() string            { return "Wake" }
+func (Resume) Kind() string          { return "Resume" }
+func (Halted) Kind() string          { return "Halted" }
+func (Briefing) Kind() string        { return "Briefing" }
+func (ResumeNote) Kind() string      { return "ResumeNote" }
+func (Dead) Kind() string            { return "Dead" }
+func (ClockJump) Kind() string       { return "ClockJump" }

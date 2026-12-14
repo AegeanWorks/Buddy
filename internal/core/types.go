@@ -1,0 +1,89 @@
+package core
+
+type Mode uint8
+
+const (
+	ModeAwake Mode = iota
+	ModeAsleep
+	ModeHalt
+)
+
+type Cause uint8
+
+const (
+	CauseScheduled Cause = iota
+	CauseOperator
+)
+
+type HaltReason uint8
+
+const (
+	HaltVeto HaltReason = iota
+	HaltCaps
+	HaltBudget
+	HaltAppend
+	HaltCorruption
+	HaltKillSwitch
+	HaltCtxDone
+	HaltSignal
+)
+
+type Drive struct {
+	Deficit float64 `json:"deficit"`
+}
+
+type Ref struct {
+	Hash string `json:"hash"`
+	Seq  uint64 `json:"seq"`
+}
+
+type State struct {
+	Mode        Mode   `json:"mode"`
+	Energy      Drive  `json:"energy"`
+	Curiosity   Drive  `json:"curiosity"`
+	LastNoticed string `json:"last_noticed"`
+
+	Seen      map[string]uint64 `json:"seen"`
+	SeenOrder []string          `json:"seen_order"`
+
+	JournalRefs []Ref `json:"journal_refs"`
+
+	TickCount uint64 `json:"tick_count"`
+	IdleTicks int    `json:"idle_ticks"`
+
+	OrganismID   string `json:"organism_id"`
+	SoftIdentity string `json:"soft_identity"`
+
+	NovelIgnoredCount uint64 `json:"novel_ignored_count"`
+	ClockJumpCount    uint64 `json:"clock_jump_count"`
+	Briefings         uint64 `json:"briefings"`
+	ResumeNotes       uint64 `json:"resume_notes"`
+	Planned           uint64 `json:"planned"`
+
+	Dead bool `json:"dead"`
+}
+
+func NewState() State {
+	return State{
+		Mode:      ModeAwake,
+		Seen:      map[string]uint64{},
+		SeenOrder: nil,
+	}
+}
+
+func (s State) Clone() State {
+	c := s
+	if s.Seen != nil {
+		c.Seen = make(map[string]uint64, len(s.Seen))
+		for k, v := range s.Seen {
+			c.Seen[k] = v
+		}
+	}
+	if s.SeenOrder != nil {
+		c.SeenOrder = append([]string(nil), s.SeenOrder...)
+	}
+	if s.JournalRefs != nil {
+		c.JournalRefs = append([]Ref(nil), s.JournalRefs...)
+	}
+	return c
+}
