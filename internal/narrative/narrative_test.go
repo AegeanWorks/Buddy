@@ -1,0 +1,81 @@
+package narrative_test
+
+import (
+	"testing"
+
+	"buddy/internal/config"
+	"buddy/internal/core"
+	"buddy/internal/narrative"
+	"buddy/internal/shell/store"
+)
+
+func recs() []store.Sequenced {
+	return []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "Tick", Event: core.Tick{Ts: 1, Dt: 1}},
+		{Seq: 3, Kind: "EffectPlanned", Event: core.EffectPlanned{ID: "e1", Path: "p", ContentHash: "h"}},
+		{Seq: 4, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: true, Hash: "h"}},
+		{Seq: 5, Kind: "NovelIgnored", Event: core.NovelIgnored{Hash: "x", Salience: 0.1}},
+	}
+}
+
+// Every claim must cite at least one log position: prose is a view, never
+// authority. An uncited claim is a bug.
+func TestEveryClaimIsCited(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	n := narrative.Build(cfg, recs(), st)
+	if len(n.Claims) == 0 {
+		t.Fatal("no claims produced")
+	}
+	if u := n.Uncited(); len(u) != 0 {
+		t.Fatalf("%d uncited claims: %+v", len(u), u)
+	}
+}
+
+// Citations must point at real positions present in the log.
+func TestCitationsAreValid(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	rs := recs()
+	valid := map[uint64]bool{}
+	for _, r := range rs {
+		valid[r.Seq] = true
+	}
+	n := narrative.Build(cfg, rs, st)
+	for _, c := range n.Claims {
+		for _, s := range c.Cites {
+			if !valid[s] {
+				t.Errorf("claim %q cites nonexistent seq %d", c.Text, s)
+			}
+		}
+	}
+}
+
+// The narrative must reflect the log: one journal, one ignored novelty.
+func TestNarrativeReflectsLog(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	out := narrative.Render(narrative.Build(cfg, recs(), st))
+	for _, want := range []string{"I am buddy-n", "journalled 1", "let 1 novelty", "next I expect"} {
+		if !contains(out, want) {
+			t.Errorf("narrative missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func contains(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

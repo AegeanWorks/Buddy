@@ -1,0 +1,146 @@
+// Package narrative builds a citation-backed story of Buddy from its own log.
+// Every claim carries the event seq positions it is derived from — prose is a
+// VIEW over the log, never an authority that can drift from it. No language
+// model: the wording is templated, the facts and their citations are exact.
+package narrative
+
+import (
+	"fmt"
+	"strings"
+
+	"buddy/internal/config"
+	"buddy/internal/core"
+	"buddy/internal/shell/store"
+)
+
+// Claim is one sentence of self-narrative plus the log positions that back it.
+type Claim struct {
+	Text  string
+	Cites []uint64
+}
+
+// Narrative is the ordered set of claims.
+type Narrative struct {
+	Claims []Claim
+}
+
+// Uncited returns claims with no citation — there must be none (a claim that
+// cannot point at the log is an assertion, not knowledge).
+func (n Narrative) Uncited() []Claim {
+	var out []Claim
+	for _, c := range n.Claims {
+		if len(c.Cites) == 0 {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Build derives the narrative from verified records and the folded state.
+func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
+	var n Narrative
+	add := func(text string, cites ...uint64) {
+		n.Claims = append(n.Claims, Claim{Text: text, Cites: cites})
+	}
+
+	// Identity — from the genesis record.
+	for _, r := range recs {
+		if g, ok := r.Event.(core.Genesis); ok {
+			add(fmt.Sprintf("I am %s (%s), and my beginning is recorded at seq %d.", g.OrganismID, g.SoftIdentity, r.Seq), r.Seq)
+			break
+		}
+	}
+
+	// Disposition — from my constitution (config), anchored at the genesis seq.
+	var genesisSeq uint64
+	for _, r := range recs {
+		if _, ok := r.Event.(core.Genesis); ok {
+			genesisSeq = r.Seq
+			break
+		}
+	}
+	add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, cfg.NoticeThr), genesisSeq)
+
+	// History — folded facts, citing the records that produced them.
+	var journalSeqs, wakeSeqs, ignoredSeqs []uint64
+	for _, r := range recs {
+		switch r.Event.(type) {
+		case core.EffectDone:
+			if d := r.Event.(core.EffectDone); d.OK {
+				journalSeqs = append(journalSeqs, r.Seq)
+			}
+		case core.Wake:
+			wakeSeqs = append(wakeSeqs, r.Seq)
+		case core.NovelIgnored:
+			ignoredSeqs = append(ignoredSeqs, r.Seq)
+		}
+	}
+
+	if len(journalSeqs) > 0 {
+		latest := journalSeqs[len(journalSeqs)-1]
+		add(fmt.Sprintf("I have journalled %d time(s); my most recent entry is logged at seq %d.", len(journalSeqs), latest), latest)
+	} else {
+		add("I have not journalled anything yet.", genesisSeq)
+	}
+	if len(wakeSeqs) > 0 {
+		add(fmt.Sprintf("I have slept and woken %d time(s); my last waking is logged at seq %d.", len(wakeSeqs), wakeSeqs[len(wakeSeqs)-1]), wakeSeqs[len(wakeSeqs)-1])
+	}
+	if len(ignoredSeqs) > 0 {
+		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded (e.g. seq %d).", len(ignoredSeqs), ignoredSeqs[0]), ignoredSeqs...)
+	}
+
+	// Present + forecast — from state, cited to the latest record.
+	var latestSeq uint64
+	if len(recs) > 0 {
+		latestSeq = recs[len(recs)-1].Seq
+	}
+	p := core.PredictNext(cfg, st)
+	add(fmt.Sprintf("Right now I am %s with energy %.2f and curiosity %.2f; next I expect to %s.",
+		modeName(st.Mode), st.Energy.Deficit, st.Curiosity.Deficit, actionName(p.Action)), latestSeq)
+
+	return n
+}
+
+// Render is the human-readable narrative with inline citations.
+func Render(n Narrative) string {
+	var b strings.Builder
+	for _, c := range n.Claims {
+		fmt.Fprintf(&b, "- %s [seq %s]\n", c.Text, citeList(c.Cites))
+	}
+	return b.String()
+}
+
+func citeList(seqs []uint64) string {
+	if len(seqs) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(seqs))
+	for i, s := range seqs {
+		parts[i] = fmt.Sprintf("%d", s)
+	}
+	return strings.Join(parts, ",")
+}
+
+func modeName(m core.Mode) string {
+	switch m {
+	case core.ModeAwake:
+		return "awake"
+	case core.ModeAsleep:
+		return "asleep"
+	default:
+		return "halted"
+	}
+}
+
+func actionName(a core.Action) string {
+	switch a {
+	case core.ActionNoticed:
+		return "journal a noticed thing"
+	case core.ActionSelf:
+		return "write a self-journal"
+	case core.ActionSleep:
+		return "sleep"
+	default:
+		return "idle"
+	}
+}

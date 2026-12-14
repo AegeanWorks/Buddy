@@ -15,6 +15,7 @@ import (
 	"buddy/internal/config"
 	"buddy/internal/core"
 	"buddy/internal/corpsecheck"
+	"buddy/internal/narrative"
 	"buddy/internal/run"
 	"buddy/internal/selfmodel"
 	"buddy/internal/session"
@@ -44,6 +45,8 @@ func main() {
 		err = doCorpseCheck(args)
 	case "self":
 		err = doSelf(args)
+	case "narrative":
+		err = doNarrative(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -326,5 +329,27 @@ func doSelf(args []string) error {
 	defer s.Close()
 	f := selfmodel.Describe(cfg, st, s.LastSeq())
 	fmt.Print(selfmodel.Render(f, cfg))
+	return nil
+}
+
+func doNarrative(args []string) error {
+	fs := flag.NewFlagSet("narrative", flag.ExitOnError)
+	p := addPathFlags(fs)
+	_ = fs.Parse(args)
+
+	cfg, st, s, err := load(p)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	recs, err := store.ReadSequenced(eventsPath(p.dir))
+	if err != nil {
+		return err
+	}
+	n := narrative.Build(cfg, recs, st)
+	if u := n.Uncited(); len(u) != 0 {
+		return fmt.Errorf("internal: %d uncited narrative claims", len(u))
+	}
+	fmt.Print(narrative.Render(n))
 	return nil
 }

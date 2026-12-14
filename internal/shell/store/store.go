@@ -60,6 +60,32 @@ func Open(path string) (*Store, []core.Event, error) {
 }
 
 func readVerify(path string) ([]core.Event, uint64, string, error) {
+	seqs, lastSeq, lastHash, err := readSequenced(path)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	events := make([]core.Event, len(seqs))
+	for i, s := range seqs {
+		events[i] = s.Event
+	}
+	return events, lastSeq, lastHash, nil
+}
+
+// Sequenced is one verified log record with its position.
+type Sequenced struct {
+	Seq   uint64
+	Kind  string
+	Event core.Event
+}
+
+// ReadSequenced re-reads and verifies the log, returning records with their seq.
+// Narrative and other views use this to cite exact positions.
+func ReadSequenced(path string) ([]Sequenced, error) {
+	seqs, _, _, err := readSequenced(path)
+	return seqs, err
+}
+
+func readSequenced(path string) ([]Sequenced, uint64, string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -67,7 +93,7 @@ func readVerify(path string) ([]core.Event, uint64, string, error) {
 		}
 		return nil, 0, "", err
 	}
-	var events []core.Event
+	var out []Sequenced
 	var lastSeq uint64
 	lastHash := genesisPrev
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -95,14 +121,14 @@ func readVerify(path string) ([]core.Event, uint64, string, error) {
 		if err != nil {
 			return nil, 0, "", err
 		}
-		events = append(events, ev)
+		out = append(out, Sequenced{Seq: r.Seq, Kind: r.Type, Event: ev})
 		lastSeq = r.Seq
 		lastHash = r.Hash
 	}
 	if err := sc.Err(); err != nil {
 		return nil, 0, "", err
 	}
-	return events, lastSeq, lastHash, nil
+	return out, lastSeq, lastHash, nil
 }
 
 func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
