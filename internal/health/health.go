@@ -1,0 +1,127 @@
+// Package health turns the folded state and the verified log into the one signal a
+// human reads to decide whether Buddy is alive right now — not internal latency
+// numbers, but "is it doing meaningful things, and when should it next?".
+//
+// It is deliberately conservative: STALE and ZOMBIE are diagnoses, not states the
+// organism can be in permanently — a halted or stopped process is reported plainly.
+package health
+
+import (
+	"time"
+
+	"buddy/internal/config"
+	"buddy/internal/core"
+	"buddy/internal/shell/store"
+)
+
+// Status is the plain liveness verdict.
+type Status string
+
+const (
+	ALIVE  Status = "ALIVE"
+	STALE  Status = "STALE"
+	ZOMBIE Status = "ZOMBIE"
+	HALTED Status = "HALTED"
+	ASLEEP Status = "ASLEEP"
+)
+
+// Report is the full health read-out.
+type Report struct {
+	Verdict        Status
+	Reason         string
+	LastActionAgeS float64 // seconds since the last meaningful action (0 if none yet)
+	NextExpectedS  float64 // seconds until the next expected meaningful action
+	Meaningful     int     // count of meaningful actions in the log
+}
+
+func isMeaningful(kind string) bool {
+	switch kind {
+	case "EffectDone", "Wake":
+		return true
+	}
+	return false
+}
+
+// Assess computes the verdict. nowMs is the wall clock in ms. A meaningful action
+// is a journal (EffectDone) or a wake; idle is not meaningful, so a process that
+// ticks forever doing nothing reads as ZOMBIE/STALE, not ALIVE.
+func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int64) Report {
+	r := Report{}
+	var lastMeaningfulMs int64
+	var latestTickMs int64
+	for _, rec := range recs {
+		// Track the latest tick timestamp so a journal without its own ts still gets
+		// a real age (the tick it was produced on).
+		if t, ok := rec.Event.(core.Tick); ok && t.Ts > latestTickMs {
+			latestTickMs = t.Ts
+		}
+		if isMeaningful(rec.Kind) {
+			r.Meaningful++
+			lastMeaningfulMs = latestTickMs // the tick on which this action happened
+		}
+	}
+	if lastMeaningfulMs > 0 {
+		r.LastActionAgeS = float64(nowMs-lastMeaningfulMs) / 1000.0
+		if r.LastActionAgeS < 0 {
+			r.LastActionAgeS = 0
+		}
+	}
+
+	p := core.PredictNext(cfg, st)
+	r.NextExpectedS = p.ETASeconds
+
+	// A halted organism is reported plainly, never as a zombie.
+	if st.Mode == core.ModeHalt || st.Dead {
+		r.Verdict = HALTED
+		r.Reason = "halted; waiting for resume"
+		return r
+	}
+	if st.Mode == core.ModeAsleep {
+		r.Verdict = ASLEEP
+		r.Reason = "resting; will wake when energy recovers"
+		return r
+	}
+
+	// Awake: compare the silence against the idle window that should have fired.
+	window := float64(cfg.IdleAfterMaxS)
+	elapsedS := float64(st.TickCount) * 0.5
+	if r.Meaningful == 0 {
+		if elapsedS <= window {
+			r.Verdict = ALIVE
+			r.Reason = "young; first action still pending"
+			return r
+		}
+		if elapsedS <= 2*window {
+			r.Verdict = STALE
+			r.Reason = "no meaningful action yet"
+			return r
+		}
+		r.Verdict = ZOMBIE
+		r.Reason = "no meaningful action well past the idle window"
+		return r
+	}
+	if r.LastActionAgeS > 2*window {
+		r.Verdict = ZOMBIE
+		r.Reason = "silent past twice the idle window"
+		return r
+	}
+	if r.LastActionAgeS > window {
+		r.Verdict = STALE
+		r.Reason = "silent past the idle window"
+		return r
+	}
+	r.Verdict = ALIVE
+	r.Reason = "recently active"
+	return r
+}
+
+// HumanDuration renders seconds compactly.
+func HumanDuration(s float64) string {
+	if s <= 0 {
+		return "now"
+	}
+	if s >= 1e9 {
+		return "unknown"
+	}
+	return (time.Duration(s) * time.Second).Round(time.Second).String()
+}

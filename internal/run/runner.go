@@ -5,6 +5,7 @@ package run
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"buddy/internal/config"
@@ -18,33 +19,57 @@ import (
 )
 
 type Runner struct {
-	cfg   config.Config
-	sess  *session.Session
-	store *store.Store
-	perc  *perceive.Perceiver
-	eff   *effect.Effector
-	gov   *safety.Governor
-	clk   clock.Clock
-	last  time.Time
+	cfg      config.Config
+	sess     *session.Session
+	store    *store.Store
+	perc     *perceive.Perceiver
+	eff      *effect.Effector
+	gov      *safety.Governor
+	clk      clock.Clock
+	last     time.Time
+	interval time.Duration
+	stalls   uint64
 }
 
 func New(cfg config.Config, sess *session.Session, st *store.Store, world string, clk clock.Clock) *Runner {
 	now := clk.Now()
 	return &Runner{
-		cfg:   cfg,
-		sess:  sess,
-		store: st,
-		perc:  perceive.New(world, cfg),
-		eff:   effect.New(world),
-		gov:   safety.New(cfg, now),
-		clk:   clk,
-		last:  now,
+		cfg:      cfg,
+		sess:     sess,
+		store:    st,
+		perc:     perceive.New(world, cfg),
+		eff:      effect.New(world),
+		gov:      safety.New(cfg, now),
+		clk:      clk,
+		last:     now,
+		interval: 500 * time.Millisecond,
 	}
 }
+
+// SetInterval lets the caller declare the intended cadence so the stall detector
+// can flag gaps that exceed it (a zombie that ticks-but-crawls is a defect).
+func (r *Runner) SetInterval(d time.Duration) {
+	if d > 0 {
+		r.interval = d
+	}
+}
+
+// Stalls reports how many Awake ticks arrived late (> 2x interval).
+func (r *Runner) Stalls() uint64 { return r.stalls }
 
 // Tick runs one iteration at time now. It returns a non-nil error only on a fatal
 // append failure (the caller should shut down with a non-zero exit).
 func (r *Runner) Tick(now time.Time) error {
+	if r.sess.St.Mode == core.ModeAwake && !r.last.IsZero() {
+		gap := now.Sub(r.last)
+		if gap > 2*r.interval {
+			r.stalls++
+			// Diagnostic stream only: a stall is a defect to surface, not a state
+			// event (adding a non-state event to the log would break reducer-delta).
+			fmt.Fprintf(os.Stderr, "warning: stalled %s (>2x interval %s) at tick %d\n",
+				gap.Round(time.Millisecond), r.interval, r.sess.St.TickCount)
+		}
+	}
 	sensed := r.perc.Sense()
 	evs := make([]core.Event, 0, len(sensed)+1)
 	evs = append(evs, sensed...)

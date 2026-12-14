@@ -15,6 +15,7 @@ import (
 	"buddy/internal/config"
 	"buddy/internal/core"
 	"buddy/internal/corpsecheck"
+	"buddy/internal/health"
 	"buddy/internal/narrative"
 	"buddy/internal/run"
 	"buddy/internal/selfmodel"
@@ -150,12 +151,28 @@ func doStatus(args []string) error {
 	p := addPathFlags(fs)
 	_ = fs.Parse(args)
 
-	_, st, s, err := load(p)
+	cfg, st, s, err := load(p)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	b, _ := json.MarshalIndent(map[string]any{"seq": s.LastSeq(), "state": st}, "", "  ")
+
+	recs, err := store.ReadSequenced(eventsPath(p.dir))
+	if err != nil {
+		return err
+	}
+	h := health.Assess(cfg, recs, st, time.Now().UnixMilli())
+
+	// The one human signal first, then the detail.
+	fmt.Printf("liveness = %s  reason=%q  last_action_age_s=%.0f  next_expected_s=%s\n",
+		h.Verdict, h.Reason, h.LastActionAgeS, health.HumanDuration(h.NextExpectedS))
+
+	b, _ := json.MarshalIndent(map[string]any{
+		"verdict":            h.Verdict,
+		"meaningful_actions": h.Meaningful,
+		"seq":                s.LastSeq(),
+		"state":              st,
+	}, "", "  ")
 	fmt.Println(string(b))
 	return nil
 }
@@ -235,6 +252,7 @@ func doRun(args []string) error {
 
 	sess := session.New(cfg, st)
 	r := run.New(cfg, sess, s, p.world, clock.Real())
+	r.SetInterval(*interval)
 
 	// Boot briefing: the first event after replay, so cold start is deterministic.
 	brief := core.Briefing{OrganismID: st.OrganismID}
