@@ -15,6 +15,7 @@ import (
 	"buddy/internal/core"
 	"buddy/internal/corpsecheck"
 	"buddy/internal/run"
+	"buddy/internal/selfmodel"
 	"buddy/internal/session"
 	"buddy/internal/shell/clock"
 	"buddy/internal/shell/store"
@@ -39,6 +40,8 @@ func main() {
 		err = doRun(args)
 	case "corpse-check":
 		err = doCorpseCheck(args)
+	case "self":
+		err = doSelf(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -228,6 +231,7 @@ func doRun(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "Buddy %s awake. mode=%d energy=%.2f curiosity=%.2f\n",
 		st.OrganismID, sess.St.Mode, sess.St.Energy.Deficit, sess.St.Curiosity.Deficit)
+	fmt.Fprintln(os.Stderr, selfmodel.Render(selfmodel.Describe(cfg, sess.St, s.LastSeq()), cfg))
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
@@ -297,5 +301,20 @@ func doCorpseCheck(args []string) error {
 		return fmt.Errorf("corpse-check failed: live must pass and dead/metronome must fail")
 	}
 	fmt.Println("corpse-check: OK (live alive; dead & metronome rejected)")
+	return nil
+}
+
+func doSelf(args []string) error {
+	fs := flag.NewFlagSet("self", flag.ExitOnError)
+	p := addPathFlags(fs)
+	_ = fs.Parse(args)
+
+	cfg, st, s, err := load(p)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	f := selfmodel.Describe(cfg, st, s.LastSeq())
+	fmt.Print(selfmodel.Render(f, cfg))
 	return nil
 }

@@ -1,0 +1,122 @@
+// Package selfmodel renders Buddy's self-knowledge from its own state and config.
+// No language model: every line is a deterministic fact drawn from the organism's
+// log-folded state, its parameters (which *are* its dispositions), and a forward
+// evaluation of its own decision cascade. It knows what it is, what it has done,
+// what it is like, and what it will do next — because it can read itself.
+package selfmodel
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"buddy/internal/config"
+	"buddy/internal/core"
+)
+
+// Facts is a structured self-record (also what a briefing carries).
+type Facts struct {
+	OrganismID     string
+	SoftIdentity   string
+	Mode           string
+	Energy         float64
+	Curiosity      float64
+	TicksLived     uint64
+	Sleeps         uint64
+	Journals       uint64
+	IgnoredNovel   uint64
+	Briefings      uint64
+	ResumeNotes    uint64
+	ChainSeq       uint64
+	NextAction     string
+	NextETASeconds float64
+	NextReason     string
+	Alive          bool
+}
+
+// Describe folds state + config into a self-record. chainSeq is the current log
+// length (supplied by the shell; selfmodel itself is pure).
+func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
+	p := core.PredictNext(cfg, st)
+	f := Facts{
+		OrganismID:     st.OrganismID,
+		SoftIdentity:   st.SoftIdentity,
+		Mode:           modeName(st.Mode),
+		Energy:         st.Energy.Deficit,
+		Curiosity:      st.Curiosity.Deficit,
+		TicksLived:     st.TickCount,
+		Sleeps:         st.SleepCount,
+		Journals:       uint64(len(st.JournalRefs)),
+		IgnoredNovel:   st.NovelIgnoredCount,
+		Briefings:      st.Briefings,
+		ResumeNotes:    st.ResumeNotes,
+		ChainSeq:       chainSeq,
+		NextAction:     actionName(p.Action),
+		NextETASeconds: p.ETASeconds,
+		NextReason:     p.Reason,
+		Alive:          st.Mode != core.ModeHalt && !st.Dead,
+	}
+	return f
+}
+
+// Render is the human-readable self-briefing: identity, history, physiology,
+// disposition, forecast, integrity.
+func Render(f Facts, cfg config.Config) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Buddy %s (%s)\n", f.OrganismID, f.SoftIdentity)
+	fmt.Fprintf(&b, "  lived: %d ticks (~%s), %d sleeps, %d journals kept, %d novelties ignored\n",
+		f.TicksLived, dur(f.TicksLived), f.Sleeps, f.Journals, f.IgnoredNovel)
+	fmt.Fprintf(&b, "  now:   mode=%s energy=%.2f curiosity=%.2f\n", f.Mode, f.Energy, f.Curiosity)
+	fmt.Fprintf(&b, "  like:  sleeps at energy>%.2f, notices at salience>=%.2f, time_scale=%.0f\n",
+		cfg.EnergySleepAt, cfg.NoticeThr, cfg.TimeScale)
+	fmt.Fprintf(&b, "  next:  %s in %s (%s)\n", f.NextAction, eta(f.NextETASeconds), f.NextReason)
+	state := "ALIVE"
+	if !f.Alive {
+		state = "HALTED"
+	}
+	fmt.Fprintf(&b, "  self:  %s, log chain length %d\n", state, f.ChainSeq)
+	return b.String()
+}
+
+func modeName(m core.Mode) string {
+	switch m {
+	case core.ModeAwake:
+		return "awake"
+	case core.ModeAsleep:
+		return "asleep"
+	case core.ModeHalt:
+		return "halt"
+	default:
+		return "?"
+	}
+}
+
+func actionName(a core.Action) string {
+	switch a {
+	case core.ActionIdle:
+		return "idle"
+	case core.ActionNoticed:
+		return "journal-noticed"
+	case core.ActionSelf:
+		return "journal-self"
+	case core.ActionSleep:
+		return "sleep"
+	default:
+		return "?"
+	}
+}
+
+func dur(ticks uint64) string {
+	sec := float64(ticks) * 0.5
+	return (time.Duration(sec) * time.Second).Round(time.Second).String()
+}
+
+func eta(sec float64) string {
+	if sec <= 0 {
+		return "now"
+	}
+	if sec >= 1e9 {
+		return "unknown"
+	}
+	return (time.Duration(sec) * time.Second).Round(time.Second).String()
+}
