@@ -51,6 +51,8 @@ Idle with an empty inbox long enough and it self-initiates:
 | `init` | create state dir, genesis event, world dirs |
 | `run` | the living tick (Ctrl-C or `-ticks N` to stop) |
 | `status` | replay the log and print current state |
+| `self` | the deterministic self-record + forward forecast (no LLM) |
+| `narrative` | citation-backed self-story: every claim cites a log `seq` |
 | `simulate` | N synthetic ticks through the Session seam |
 | `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE |
 
@@ -58,15 +60,29 @@ Idle with an empty inbox long enough and it self-initiates:
 
 ```
 cmd/buddy          CLI
-internal/core      pure reducer + types + codec (no os/net/time/rand — enforced by test)
+internal/core      pure reducer + types + codec + forward forecast (no os/net/time/rand — enforced by test)
 internal/drives    pure energy/curiosity physiology
 internal/attention pure salience + novelty formulas
 internal/machine   FSM transition table (Awake/Asleep/Halt)
+internal/selfmodel deterministic self-record (identity, history, disposition, forecast)
+internal/narrative citation-backed self-story over the verified log
 internal/corpsecheck  liveness statistics + in-memory arms
+internal/boot      orphan-effect reconciliation (crash recovery by hash)
+internal/bootrec   wires boot reconciliation to the store
 internal/session   Session.Advance seam (shared by loop and tests)
 internal/run       shell wiring: perceive → reduce → govern → effect
 internal/shell/*   clock, perceive (sandboxed), effect (idempotent journal), store, safety
 ```
+
+## Status (plan §5)
+
+- **A0–A3 complete:** skeleton, living tick, continuity/resume, corpse-check + tuning.
+- **A-tier invariants done:** oracle-free replay-equality, reducer-delta, grid (NaN/Inf),
+  composition cells, 10k-tick soak, crash-between-effect-and-append recovery, sandbox realpath.
+- **B2 (lite) done:** citation-backed narrative — no LLM, prose is a view over the log.
+- **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
+  idempotent effect exists), snapshot/ladder (not triggered — boot is fast), LLM `think` (needs a model),
+  commitment/predict-then-check (need real running data).
 
 ## Invariants (tested)
 
