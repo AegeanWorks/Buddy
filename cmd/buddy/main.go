@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"buddy/internal/bootrec"
 	"buddy/internal/config"
 	"buddy/internal/core"
 	"buddy/internal/corpsecheck"
@@ -18,6 +19,7 @@ import (
 	"buddy/internal/selfmodel"
 	"buddy/internal/session"
 	"buddy/internal/shell/clock"
+	"buddy/internal/shell/effect"
 	"buddy/internal/shell/store"
 )
 
@@ -129,7 +131,15 @@ func load(p *paths) (config.Config, core.State, *store.Store, error) {
 		return cfg, core.State{}, nil, fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
 	}
 	st, _, _ := core.Reduce(cfg, core.NewState(), evs)
-	return cfg, st, s, nil
+
+	// Reconcile effects planned but never confirmed (crash between effect and
+	// append), by checking the artifact against its planned hash.
+	sess := session.New(cfg, st)
+	if _, _, err := bootrec.Reconcile(sess, s, evs, effect.ArtifactMatches); err != nil {
+		s.Close()
+		return cfg, core.State{}, nil, err
+	}
+	return cfg, sess.St, s, nil
 }
 
 func doStatus(args []string) error {

@@ -66,8 +66,9 @@ func (p *Perceiver) Sense() []core.Event {
 	return out
 }
 
-// confine resolves name within root and refuses escapes, symlinks, and
-// reparse points. Lexical + realpath checks; Windows-aware case folding.
+// confine resolves name within root and refuses escapes, symlinks, junctions, and
+// reparse points. It does lexical cleaning, a real-path (EvalSymlinks) re-check,
+// and per-entry Lstat so a link cannot redirect a read outside the world.
 func (p *Perceiver) confine(root, name string) (string, bool) {
 	if strings.ContainsAny(name, `\/`) {
 		return "", false
@@ -76,14 +77,29 @@ func (p *Perceiver) confine(root, name string) (string, bool) {
 	cleaned := filepath.Clean(full)
 	rootClean := filepath.Clean(root)
 	rel, err := filepath.Rel(rootClean, cleaned)
-	if err != nil || strings.HasPrefix(rel, "..") || strings.Contains(rel, ".."+string(os.PathSeparator)) {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", false
 	}
 	li, err := os.Lstat(cleaned)
 	if err != nil {
 		return "", false
 	}
+	// Refuse anything that is not a plain regular file. On Windows a junction or
+	// reparse point is not a ModeSymlink but is still a redirect, so also reject
+	// when the resolved path differs from the lexical path.
 	if li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		return "", false
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(rootClean)
+	if err != nil {
+		return "", false
+	}
+	rrel, err := filepath.Rel(resolvedRoot, resolved)
+	if err != nil || rrel == ".." || strings.HasPrefix(rrel, ".."+string(os.PathSeparator)) {
 		return "", false
 	}
 	return cleaned, true
