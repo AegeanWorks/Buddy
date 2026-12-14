@@ -7,11 +7,15 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"time"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
+	"buddy/internal/run"
 	"buddy/internal/session"
+	"buddy/internal/shell/clock"
 	"buddy/internal/shell/store"
 )
 
@@ -30,6 +34,8 @@ func main() {
 		err = doStatus(args)
 	case "simulate":
 		err = doSimulate(args)
+	case "run":
+		err = doRun(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -187,4 +193,49 @@ func newID() (string, error) {
 		return "", err
 	}
 	return "buddy-" + hex.EncodeToString(b[:]), nil
+}
+
+func doRun(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	p := addPathFlags(fs)
+	interval := fs.Duration("interval", 500*time.Millisecond, "tick interval")
+	maxTicks := fs.Int("ticks", 0, "stop after N ticks (0 = until interrupted)")
+	_ = fs.Parse(args)
+
+	cfg, st, s, err := load(p)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+
+	lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	sess := session.New(cfg, st)
+	r := run.New(cfg, sess, s, p.world, clock.Real())
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt)
+	ticker := time.NewTicker(*interval)
+	defer ticker.Stop()
+	fmt.Fprintf(os.Stderr, "buddy running (interval %s); Ctrl-C to stop\n", *interval)
+	n := 0
+	for {
+		select {
+		case <-stop:
+			fmt.Fprintln(os.Stderr, "shutting down")
+			return nil
+		case t := <-ticker.C:
+			if err := r.Tick(t); err != nil {
+				return err
+			}
+			n++
+			if *maxTicks > 0 && n >= *maxTicks {
+				return nil
+			}
+		}
+	}
 }

@@ -28,6 +28,16 @@ const (
 	HaltSignal
 )
 
+// Action is the outcome of one deliberation step.
+type Action uint8
+
+const (
+	ActionIdle Action = iota
+	ActionNoticed
+	ActionSelf
+	ActionSleep
+)
+
 type Drive struct {
 	Deficit float64 `json:"deficit"`
 }
@@ -38,18 +48,22 @@ type Ref struct {
 }
 
 type State struct {
-	Mode        Mode   `json:"mode"`
-	Energy      Drive  `json:"energy"`
-	Curiosity   Drive  `json:"curiosity"`
-	LastNoticed string `json:"last_noticed"`
+	Mode      Mode  `json:"mode"`
+	Energy    Drive `json:"energy"`
+	Curiosity Drive `json:"curiosity"`
+
+	LastNoticed   string `json:"last_noticed"`
+	LastNovelTsMs int64  `json:"last_novel_ts_ms"`
+	PendingNotice string `json:"pending_notice"`
 
 	Seen      map[string]uint64 `json:"seen"`
 	SeenOrder []string          `json:"seen_order"`
 
 	JournalRefs []Ref `json:"journal_refs"`
 
-	TickCount uint64 `json:"tick_count"`
-	IdleTicks int    `json:"idle_ticks"`
+	TickCount  uint64 `json:"tick_count"`
+	IdleTicks  int    `json:"idle_ticks"`
+	LastAction Action `json:"last_action"`
 
 	OrganismID   string `json:"organism_id"`
 	SoftIdentity string `json:"soft_identity"`
@@ -59,6 +73,7 @@ type State struct {
 	Briefings         uint64 `json:"briefings"`
 	ResumeNotes       uint64 `json:"resume_notes"`
 	Planned           uint64 `json:"planned"`
+	SleepCount        uint64 `json:"sleep_count"`
 
 	Dead bool `json:"dead"`
 }

@@ -1,23 +1,29 @@
 package core
 
-import "buddy/internal/config"
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
 
-const journalRefCap = 3
+	"buddy/internal/attention"
+	"buddy/internal/config"
+	"buddy/internal/drives"
+)
 
-func clamp01(v float64) float64 {
-	if v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
-}
+const (
+	journalRefCap       = 3
+	energySetpoint      = 0.2
+	curiositySetpoint   = 0.0
+	noveltyHalfLifeS    = 3600.0
+	curiositySatisfyAmt = 0.3
+)
 
 func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectRequested) {
 	s := st.Clone()
 	var emitted []Event
 	var effects []EffectRequested
+
+	emit := func(e Event) { emitted = append(emitted, e) }
 
 	for _, ev := range evs {
 		switch e := ev.(type) {
@@ -29,45 +35,31 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.SoftIdentity = e.SoftIdentity
 			}
 
-		case Tick:
-			s.TickCount++
-			s.IdleTicks++
-			dt := e.Dt
-			if dt < 0 {
-				dt = 0
-			}
-			if dt > cfg.DtCapNs {
-				dt = cfg.DtCapNs
-			}
-			dtSec := float64(dt) / 1e9
-
-			switch s.Mode {
-			case ModeAwake:
-				s.Energy.Deficit = clamp01(s.Energy.Deficit + cfg.EnergyRate*dtSec*cfg.TimeScale)
-				s.Curiosity.Deficit = clamp01(s.Curiosity.Deficit + cfg.CuriosityRate*dtSec*cfg.TimeScale)
-				if s.Energy.Deficit > cfg.EnergySleepAt {
-					s.Mode = ModeAsleep
-				}
-			case ModeAsleep:
-				s.Energy.Deficit = clamp01(s.Energy.Deficit - cfg.AsleepRestorePerSec*dtSec*cfg.TimeScale)
-				if s.Energy.Deficit <= cfg.WakeThreshold {
-					s.Mode = ModeAwake
-					emitted = append(emitted, Wake{Cause: CauseScheduled})
-				}
-			}
-
 		case Perceived:
 			if e.IsNovel {
 				s.LastNoticed = e.Hash
-				if _, ok := s.Seen[e.Hash]; !ok {
+				// Only claim it if it is a newly-seen hash (not in the LRU) and salient.
+				_, seenBefore := s.Seen[e.Hash]
+				if !seenBefore {
 					s.SeenOrder = append(s.SeenOrder, e.Hash)
 					if len(s.SeenOrder) > cfg.SeenLRUCap {
 						drop := s.SeenOrder[0]
 						s.SeenOrder = s.SeenOrder[1:]
 						delete(s.Seen, drop)
 					}
+					s.Seen[e.Hash] = s.TickCount
 				}
-				s.Seen[e.Hash] = s.TickCount
+				novelty := 1.0
+				if seenBefore {
+					novelty = 0.0
+				}
+				mismatch := attention.Mismatch(s.Energy.Deficit, energySetpoint, s.Curiosity.Deficit, curiositySetpoint)
+				sal := attention.Salience(cfg.WMismatch, mismatch, cfg.WNovelty, novelty)
+				if sal >= cfg.NoticeThr {
+					s.PendingNotice = e.Hash
+				} else {
+					emit(NovelIgnored{Hash: e.Hash, Salience: sal})
+				}
 			}
 
 		case NovelIgnored:
@@ -83,7 +75,52 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					s.JournalRefs = s.JournalRefs[len(s.JournalRefs)-journalRefCap:]
 				}
 				s.IdleTicks = 0
-				s.Curiosity.Deficit = clamp01(s.Curiosity.Deficit - 0.3)
+				if s.LastAction == ActionNoticed {
+					s.Curiosity.Deficit = drives.SatisfyCuriosity(s.Curiosity.Deficit, curiositySatisfyAmt)
+				}
+			}
+
+		case Tick:
+			s.TickCount++
+			dt := e.Dt
+			if dt < 0 {
+				dt = 0
+			}
+			if dt > cfg.DtCapNs {
+				dt = cfg.DtCapNs
+				emit(ClockJump{Dt: e.Dt})
+			}
+			dtSec := float64(dt) / 1e9
+
+			switch s.Mode {
+			case ModeAwake:
+				s.Energy.Deficit, s.Curiosity.Deficit = drives.StepAwake(
+					s.Energy.Deficit, s.Curiosity.Deficit, dtSec,
+					cfg.EnergyRate, cfg.CuriosityRate, cfg.TimeScale)
+				if s.LastNovelTsMs != 0 && float64(e.Ts-s.LastNovelTsMs)/1000.0 > cfg.CuriosityIdleAfterS {
+					s.Curiosity.Deficit = drives.DecayCuriosity(s.Curiosity.Deficit, dtSec, cfg.CuriosityDecayPerMin)
+				}
+				if s.Energy.Deficit > cfg.EnergySleepAt {
+					s.Mode = ModeAsleep
+					s.SleepCount++
+					s.LastAction = ActionSleep
+				}
+			case ModeAsleep:
+				s.Energy.Deficit = drives.RestoreAsleep(s.Energy.Deficit, dtSec, cfg.AsleepRestorePerSec, cfg.TimeScale)
+				if s.Energy.Deficit <= cfg.WakeThreshold {
+					s.Mode = ModeAwake
+					emit(Wake{Cause: CauseScheduled})
+				}
+			}
+
+			if s.Mode == ModeAwake {
+				s.IdleTicks++
+				act, req := s.deliberate(cfg, e.Ts)
+				s.LastAction = act
+				if req != nil {
+					effects = append(effects, *req)
+					emit(*req)
+				}
 			}
 
 		case Wake:
@@ -114,4 +151,46 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		}
 	}
 	return s, emitted, effects
+}
+
+func (s *State) deliberate(cfg config.Config, nowMs int64) (Action, *EffectRequested) {
+	if s.PendingNotice != "" {
+		hash := s.PendingNotice
+		s.PendingNotice = ""
+		s.LastNovelTsMs = nowMs
+		return ActionNoticed, &EffectRequested{ID: s.effectID(nowMs, hash), Type: "write-journal", KindName: "noticed"}
+	}
+	if s.idlePastWindow(cfg) {
+		return ActionSelf, &EffectRequested{ID: s.effectID(nowMs, "self"), Type: "write-journal", KindName: "self"}
+	}
+	return ActionIdle, nil
+}
+
+func (s *State) idlePastWindow(cfg config.Config) bool {
+	window := idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
+	return float64(s.IdleTicks)*0.5 >= window
+}
+
+func (s *State) effectID(nowMs int64, salt string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|%d|%d|%s", s.OrganismID, s.TickCount, nowMs, salt)
+	return fmt.Sprintf("e-%x", h.Sum(nil)[:8])
+}
+
+func idleAfterSeconds(orgID string, tickCount uint64, minS, maxS int64) float64 {
+	if maxS < minS {
+		maxS = minS
+	}
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], tickCount)
+	h := sha256.New()
+	h.Write([]byte(orgID))
+	h.Write(b[:])
+	sum := h.Sum(nil)
+	n := binary.BigEndian.Uint32(sum[:4])
+	span := uint32(maxS - minS + 1)
+	if span == 0 {
+		return float64(minS)
+	}
+	return float64(minS) + float64(n%span)
 }

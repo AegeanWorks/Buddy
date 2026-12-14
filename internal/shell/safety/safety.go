@@ -1,0 +1,38 @@
+// Package safety is the shell governor: it sanctions effects and enforces rate
+// limits. The core proposes; the shell disposes.
+package safety
+
+import (
+	"fmt"
+	"time"
+
+	"buddy/internal/config"
+	"buddy/internal/core"
+)
+
+type Governor struct {
+	cfg         config.Config
+	windowStart time.Time
+	windowCount int
+}
+
+func New(cfg config.Config, now time.Time) *Governor {
+	return &Governor{cfg: cfg, windowStart: now}
+}
+
+// Allow sanctions an effect, enforcing effects-per-minute. A non-nil error vetoes
+// the effect (the runner turns that into a logged Halt).
+func (g *Governor) Allow(req core.EffectRequested, now time.Time) error {
+	if req.Type != "write-journal" {
+		return fmt.Errorf("effect type %q not allowlisted", req.Type)
+	}
+	if now.Sub(g.windowStart) >= time.Minute {
+		g.windowStart = now
+		g.windowCount = 0
+	}
+	if g.windowCount >= g.cfg.EffectsPerMin {
+		return fmt.Errorf("effects/min budget exceeded (%d)", g.cfg.EffectsPerMin)
+	}
+	g.windowCount++
+	return nil
+}
