@@ -79,7 +79,7 @@ func TestGoldenHappyWake(t *testing.T) {
 func TestGoldenSelfInitiation(t *testing.T) {
 	h := newHarness(t)
 	r := h.runner()
-	for i := 0; i < 400; i++ { // > max idle window (150s at 0.5s ticks)
+	for i := 0; i < 700; i++ { // > max idle window (220s at 0.5s ticks)
 		if err := r.Tick(h.clk.Now()); err != nil {
 			t.Fatalf("tick %d: %v", i, err)
 		}

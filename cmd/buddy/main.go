@@ -13,6 +13,7 @@ import (
 
 	"buddy/internal/config"
 	"buddy/internal/core"
+	"buddy/internal/corpsecheck"
 	"buddy/internal/run"
 	"buddy/internal/session"
 	"buddy/internal/shell/clock"
@@ -36,6 +37,8 @@ func main() {
 		err = doSimulate(args)
 	case "run":
 		err = doRun(args)
+	case "corpse-check":
+		err = doCorpseCheck(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -217,25 +220,82 @@ func doRun(args []string) error {
 	sess := session.New(cfg, st)
 	r := run.New(cfg, sess, s, p.world, clock.Real())
 
+	// Boot briefing: the first event after replay, so cold start is deterministic.
+	brief := core.Briefing{OrganismID: st.OrganismID}
+	_, bem, _ := sess.Advance([]core.Event{brief})
+	if err := s.AppendGroup([]core.Event{brief}, bem, true); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Buddy %s awake. mode=%d energy=%.2f curiosity=%.2f\n",
+		st.OrganismID, sess.St.Mode, sess.St.Energy.Deficit, sess.St.Curiosity.Deficit)
+
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
 	ticker := time.NewTicker(*interval)
 	defer ticker.Stop()
-	fmt.Fprintf(os.Stderr, "buddy running (interval %s); Ctrl-C to stop\n", *interval)
 	n := 0
+	shutdown := func() error {
+		note := core.ResumeNote{Ts: time.Now().UnixMilli(), LastMode: sess.St.Mode, TickCount: sess.St.TickCount}
+		_, em, _ := sess.Advance([]core.Event{note})
+		if err := s.AppendGroup([]core.Event{note}, em, true); err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "shutting down")
+		return nil
+	}
 	for {
 		select {
 		case <-stop:
-			fmt.Fprintln(os.Stderr, "shutting down")
-			return nil
+			return shutdown()
 		case t := <-ticker.C:
 			if err := r.Tick(t); err != nil {
 				return err
 			}
 			n++
 			if *maxTicks > 0 && n >= *maxTicks {
-				return nil
+				return shutdown()
 			}
 		}
 	}
+}
+
+func doCorpseCheck(args []string) error {
+	fs := flag.NewFlagSet("corpse-check", flag.ExitOnError)
+	ticks := fs.Int("ticks", 20000, "ticks per arm")
+	novel := fs.Int("novel-every", 900, "inject a novel item every N ticks")
+	_ = fs.Parse(args)
+
+	cfg := config.Default()
+	hours := float64(*ticks) * 0.5 / 3600.0
+	arms := []struct {
+		name string
+		arm  corpsecheck.Arm
+		nov  int
+	}{
+		{"live", corpsecheck.ArmLive, *novel},
+		{"dead", corpsecheck.ArmDead, 0},
+		{"metronome", corpsecheck.ArmMetronome, 0},
+	}
+	ok := true
+	for _, a := range arms {
+		v := corpsecheck.Evaluate(corpsecheck.Simulate(cfg, a.arm, *ticks, a.nov), hours)
+		status := "ALIVE"
+		if !v.Pass {
+			status = "ZOMBIE"
+		}
+		if a.name == "live" {
+			if !v.Pass {
+				ok = false
+			}
+		} else if v.Pass {
+			ok = false // dead/metronome must fail
+		}
+		fmt.Printf("%-10s %-7s entropy=%.2f distinct=%d max=%.2f per_h=%.1f %v\n",
+			a.name, status, v.Entropy, v.DistinctActions, v.MaxActionShare, v.JournalPerHour, v.Reasons)
+	}
+	if !ok {
+		return fmt.Errorf("corpse-check failed: live must pass and dead/metronome must fail")
+	}
+	fmt.Println("corpse-check: OK (live alive; dead & metronome rejected)")
+	return nil
 }

@@ -1,0 +1,85 @@
+# Buddy
+
+A small autonomous software organism in Go. It wakes, knows itself, notices novel
+items in its world, journals what it noticed and why, tires, sleeps, and wakes on a
+schedule — and it survives restart by replaying its own event log to an identical state.
+
+Buddy is the v1 (Tier A) of the Living Agent design in
+[../../scratch/plan.md](../../scratch/plan.md): pure reducer core, append-only
+hash-chained log, shell-owned effects, sandboxed world.
+
+## Build & test
+
+Go 1.22+ (developed on 1.27). If `go` is not on PATH on Windows:
+
+```
+$env:PATH = "$env:LOCALAPPDATA\Programs\go\bin;$env:PATH"
+```
+
+```
+go build ./...
+go test ./...
+```
+
+## Try it
+
+```
+go build -o buddy.exe ./cmd/buddy
+
+buddy.exe init  -dir state -world world
+echo "hello" > world\inbox\hello.txt
+buddy.exe run   -dir state -world world -interval 500ms -ticks 50
+buddy.exe status -dir state -world world
+```
+
+`world\journal\` will contain entries like:
+
+```
+2026-12-14T09:44:16Z | noticed 9f675a796225 | felt energy=0.00 curiosity=0.00 | chose noticed | because novel item
+```
+
+Idle with an empty inbox long enough and it self-initiates:
+
+```
+... | noticed self | felt energy=0.12 curiosity=0.30 | chose self | because idle
+```
+
+## Commands
+
+| command | what |
+|---------|------|
+| `init` | create state dir, genesis event, world dirs |
+| `run` | the living tick (Ctrl-C or `-ticks N` to stop) |
+| `status` | replay the log and print current state |
+| `simulate` | N synthetic ticks through the Session seam |
+| `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE |
+
+## Layout
+
+```
+cmd/buddy          CLI
+internal/core      pure reducer + types + codec (no os/net/time/rand — enforced by test)
+internal/drives    pure energy/curiosity physiology
+internal/attention pure salience + novelty formulas
+internal/machine   FSM transition table (Awake/Asleep/Halt)
+internal/corpsecheck  liveness statistics + in-memory arms
+internal/session   Session.Advance seam (shared by loop and tests)
+internal/run       shell wiring: perceive → reduce → govern → effect
+internal/shell/*   clock, perceive (sandboxed), effect (idempotent journal), store, safety
+```
+
+## Invariants (tested)
+
+- **Replay equality** — folding the log reproduces state; incremental == batch.
+- **Reducer-delta** — every event type provably changes state (no dead events).
+- **Purity gate** — `core/` may not import `os/net/time/math/rand/...`; helpers may not import core.
+- **Corruption** — a `seq` gap or hash mismatch is detected on open.
+- **Sandbox** — inbox reads refuse escapes/symlinks; journal writes confined to `world/journal/`.
+- **Idempotent effect** — a journal whose hash already matches is not rewritten.
+- **Aliveness** — `corpse-check` fails a dead and a metronome build, passes the live one.
+
+## Design notes
+
+- New lines are LF; the repo is authored LF and Windows turns them CRLF on checkout (harmless).
+- No LLM, no C, no async effects in v1 (Tier A). Stakes/direction organs (commitment,
+  predict-then-check) and the async effect protocol are Tier B, per the plan.

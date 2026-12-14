@@ -1,5 +1,5 @@
 *.exe
 /state/
 /world/
-.demo/
 /state*/
+/.demo*/
