@@ -54,7 +54,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					novelty = 0.0
 				}
 				mismatch := attention.Mismatch(s.Energy.Deficit, energySetpoint, s.Curiosity.Deficit, curiositySetpoint)
-				sal := attention.Salience(cfg.WMismatch, mismatch, cfg.WNovelty, novelty)
+				// Boredom makes novelty salient: the novelty term is scaled by the
+				// curiosity deficit. A satisfied organism ignores novelty; a bored one
+				// notices it. Without this, novelty alone cleared noticeThr and the
+				// curiosity drive was decorative (ablation delta == 0).
+				sal := attention.Salience(cfg.WMismatch, mismatch, cfg.WNovelty, novelty*s.Curiosity.Deficit)
 				if sal >= cfg.NoticeThr {
 					s.PendingNotice = e.Hash
 				} else {

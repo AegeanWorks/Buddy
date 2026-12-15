@@ -91,7 +91,10 @@ type State struct {
 
 func NewState() State {
 	return State{
-		Mode:      ModeAwake,
+		Mode: ModeAwake,
+		// A newborn is maximally curious: curiosity starts at 1.0 so novelty is
+		// salient from the first moment, and drops as things are noticed.
+		Curiosity: Drive{Deficit: 1.0},
 		Seen:      map[string]uint64{},
 		SeenOrder: nil,
 	}

@@ -355,7 +355,22 @@ func doCorpseCheck(args []string) error {
 	if !ok {
 		return fmt.Errorf("corpse-check failed: live must pass and dead/metronome must fail")
 	}
-	fmt.Println("corpse-check: OK (live alive; dead & metronome rejected)")
+
+	// Drive causality: perturb each live drive's rate ±10%; a decorative drive
+	// (action mix unchanged) fails the gate.
+	ab := corpsecheck.Ablate(cfg, *ticks, 60, "corpse-check")
+	for name, a := range ab {
+		state := "CAUSAL"
+		if a.Decorative() {
+			state = "DECORATIVE"
+			ok = false
+		}
+		fmt.Printf("ablate %-10s %-10s mixDelta=%.3f (up=%.3f down=%.3f)\n", name, state, a.MixDelta, a.Up, a.Down)
+	}
+	if !ok {
+		return fmt.Errorf("corpse-check failed: a live drive is decorative")
+	}
+	fmt.Println("corpse-check: OK (live alive; dead & metronome rejected; drives causal)")
 	return nil
 }
 

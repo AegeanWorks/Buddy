@@ -54,7 +54,7 @@ Idle with an empty inbox long enough and it self-initiates:
 | `self` | the deterministic self-record + forward forecast (no LLM) |
 | `narrative` | citation-backed self-story: every claim cites a log `seq` |
 | `simulate` | N synthetic ticks through the Session seam |
-| `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE; add `-log` to measure a real run from `-dir`'s log |
+| `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE; also the drive-ablation gate (each drive must change the action mix); add `-log` to measure a real run from `-dir`'s log |
 
 ## Layout
 

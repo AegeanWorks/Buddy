@@ -131,3 +131,26 @@ Added interval-CV to Evaluate (CV = std/mean of consecutive action gaps; reject
 The discriminator for "alive vs metronome" is irregularity of timing, not action count -
 so a boring real world is not falsely condemned and a clever two-type metronome cannot
 sneak past.
+
+## Run 10 - drive ablation found curiosity was decorative; fixed salience
+
+Implemented the plan's drive-causality gate: perturb a drive's rate ±10%, compare the
+meaningful-action mix (total-variation distance; tick-level delta is ill-scaled since
+actions are ~1% of ticks). First measurement: energy 0.010, **curiosity 0.000** -
+curiosity was decorative: salience = wMismatch*mismatch + wNovelty*novelty with
+wNovelty=0.5 and noticeThr=0.5 meant any novel item scored >=0.5 automatically, so
+mismatch/curiosity never influenced noticing. noticeThr -10% also changed nothing.
+
+Fix: boredom makes novelty salient - the novelty term is now scaled by the curiosity
+deficit (`wMismatch*mismatch + wNovelty*novelty*curiosity`), and a newborn starts
+maximally curious (curiosity=1.0) so the first novel item is still noticed. Now at a
+stimulus cadence of novel-every-60-ticks:
+- base: noticed=91, sleep=80
+- curiosity +10%: noticed=100 (+10%) | -10%: noticed=82 (-10%) - dose-response
+- energy +10%: sleep 80 -> 88
+Ablation (TV of action mix, averaged ±10%): energy 0.040 [0.029,0.050],
+curiosity 0.042 [0.023,0.060] - both CAUSAL, both directions > 0.02.
+Ablation also has teeth: a negative control (noticing disabled) reports curiosity
+decorative again. At very sparse cadence (900) curiosity saturates between items and
+cannot gate - a parameter finding, so the ablation runs at a cadence where both drives
+reach a decision boundary.
