@@ -79,10 +79,12 @@ internal/shell/*   clock, perceive (sandboxed), effect (idempotent journal), sto
 - **A0–A3 complete:** skeleton, living tick, continuity/resume, corpse-check + tuning.
 - **A-tier invariants done:** oracle-free replay-equality, reducer-delta, grid (NaN/Inf),
   composition cells, 10k-tick soak, crash-between-effect-and-append recovery, sandbox realpath.
-- **B2 (lite) done:** citation-backed narrative — no LLM, prose is a view over the log.
+- **B2 (lite) done:** citation-backed narrative; **prediction accountability** (forecast its own
+  next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
+  behavior agree); seedable 5-seed robustness for the aliveness gate.
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
   idempotent effect exists), snapshot/ladder (not triggered — boot is fast), LLM `think` (needs a model),
-  commitment/predict-then-check (need real running data).
+  commitment (needs more running data).
 
 ## Invariants (tested)
 
