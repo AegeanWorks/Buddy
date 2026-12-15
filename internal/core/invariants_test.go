@@ -158,3 +158,74 @@ func TestIgnoredNovelDoesNotSetLastNoticed(t *testing.T) {
 		t.Fatalf("expected LastNoticed=noticed-hash, got %q", out2.LastNoticed)
 	}
 }
+
+// A repeat (already-seen) hash must not be re-noticed even when a lowered
+// threshold would let mismatch alone clear it — only a newly-seen hash is claimed.
+func TestSeenItemIsNotRenoticed(t *testing.T) {
+	cfg := config.Default()
+	cfg.NoticeThr = 0.2 // low threshold
+	st := core.NewState()
+	st.OrganismID = "rep"
+	// first: new hash with high curiosity -> noticed.
+	st.Curiosity.Deficit = 1.0
+	out, _, _ := core.Reduce(cfg, st, []core.Event{core.Perceived{Hash: "again", IsNovel: true}})
+	if out.PendingNotice != "again" {
+		t.Fatalf("first sight should be noticed, got pending=%q", out.PendingNotice)
+	}
+	// drain pending by ticking (deliberate consumes it) — simulate after notice
+	out.PendingNotice = ""
+	// second: same hash (seenBefore) with high mismatch, sal (0.5*0.8=0.4) > thr 0.2
+	out.Energy.Deficit = 0.8
+	out.Curiosity.Deficit = 1.0
+	out, emitted, _ := core.Reduce(cfg, out, []core.Event{core.Perceived{Hash: "again", IsNovel: true}})
+	if out.PendingNotice == "again" {
+		t.Fatal("a repeat (seen) hash must not be re-noticed")
+	}
+	sawIgnored := false
+	for _, e := range emitted {
+		if _, ok := e.(core.NovelIgnored); ok {
+			sawIgnored = true
+		}
+	}
+	if !sawIgnored {
+		t.Fatal("repeat should emit NovelIgnored")
+	}
+}
+
+// The forecast must mirror the cascade's priority: the body (sleep) acts before
+// deliberation, so when energy is already over the sleep threshold, sleep
+// preempts a pending notice instead of predicting "noticed now".
+func TestPredictSleepPreemptsNotice(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Energy.Deficit = 0.95
+	st.PendingNotice = "h"
+	p := core.PredictNext(cfg, st)
+	if p.Action != core.ActionSleep {
+		t.Fatalf("expected sleep to preempt a pending notice, got %v (%s)", p.Action, p.Reason)
+	}
+}
+
+// A forecast whose deadline passes while asleep resolves as a timeout (the pending
+// forecast must not survive sleep and fire a spurious miss on the first awake tick).
+func TestPredictionTimeoutResolvesWhileAsleep(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "pz"
+	st.Mode = core.ModeAsleep
+	st.Energy.Deficit = 0.9
+	st.PredPending = true
+	st.PredAction = core.ActionSelf
+	st.PredDeadlineMs = 1000
+	out, emitted, _ := core.Reduce(cfg, st, []core.Event{core.Tick{Ts: 5000, Dt: int64(500e6)}})
+	_ = out
+	saw := false
+	for _, e := range emitted {
+		if pc, ok := e.(core.PredictionChecked); ok && pc.Reason == "timeout" {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Fatalf("expected a timeout PredictionChecked while asleep, emitted=%v", emitted)
+	}
+}

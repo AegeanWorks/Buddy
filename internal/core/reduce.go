@@ -58,12 +58,13 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// notices it. Without this, novelty alone cleared noticeThr and the
 				// curiosity drive was decorative (ablation delta == 0).
 				sal := attention.Salience(cfg.WMismatch, mismatch, cfg.WNovelty, novelty*s.Curiosity.Deficit)
-				if sal >= s.noticeThreshold(cfg) {
+				// Only a NEWLY-seen hash may be claimed: a repeat (seenBefore, novelty 0)
+				// must not be re-noticed just because mismatch alone clears a lowered
+				// threshold, and must not overwrite LastNoticed.
+				if !seenBefore && sal >= s.noticeThreshold(cfg) {
 					s.PendingNotice = e.Hash
 					s.LastNoticed = e.Hash
 				} else {
-					// Ignored: it is NOT the last thing I noticed — do not overwrite
-					// LastNoticed with a hash that was never noticed.
 					emit(NovelIgnored{Hash: e.Hash, Salience: sal})
 				}
 			}
@@ -163,11 +164,16 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// tune the organism's own novelty sensitivity to hold its tempo inside the
 			// healthy band. Bounded by operator-set limits; every change is a logged
 			// ParamTuned event (P8: growth is logged evolution, not self-rewrite).
+			// Tuning only runs while awake: sleep time must not read as an idle
+			// "tempo too low" window, and a halted organism must not keep rewriting
+			// its own parameters.
 			if didMeaningful {
 				s.TuneActions++
 			}
-			for _, ev := range s.tuneTempo(cfg) {
-				emit(ev)
+			if s.Mode == ModeAwake {
+				for _, ev := range s.tuneTempo(cfg) {
+					emit(ev)
+				}
 			}
 
 		case Wake:
@@ -185,8 +191,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		case ParamTuned:
 			// Replay-stable: the tuning itself was applied inline on the Tick that
 			// emitted this; folding the record sets the same value (idempotent).
-			if e.To > 0 {
+			if e.Param == "notice_thr" {
 				s.NoticeThr = e.To
+				s.ThrLearned = true
 			}
 
 		case Resume:
@@ -230,7 +237,9 @@ func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg conf
 			}
 			out = append(out, PredictionChecked{Matched: matched, Predicted: s.PredAction, Actual: actual, Reason: "action"})
 			s.PredPending = false
-		} else if s.Mode == ModeAwake && nowMs > s.PredDeadlineMs {
+		} else if nowMs > s.PredDeadlineMs {
+			// Resolve the timeout regardless of mode: a forecast must not stay
+			// pending through sleep and fire a spurious miss on the first awake tick.
 			s.PredMisses++
 			out = append(out, PredictionChecked{Matched: false, Predicted: s.PredAction, Actual: ActionIdle, Reason: "timeout"})
 			s.PredPending = false
@@ -276,19 +285,25 @@ func (s *State) idlePastWindow(cfg config.Config) bool {
 	return s.IdleSeconds >= window
 }
 
-// noticeThreshold is the organism's current novelty sensitivity: a learned value
-// once it has tuned, otherwise the operator default.
-func (s *State) noticeThreshold(cfg config.Config) float64 {
-	if s.NoticeThr > 0 {
+// EffectiveNoticeThr is the organism's current novelty sensitivity: the learned
+// value once it has tuned (ThrLearned), else the operator default. Shared by self,
+// narrative and the reducer so there is one source of truth.
+func EffectiveNoticeThr(cfg config.Config, s State) float64 {
+	if s.ThrLearned {
 		return s.NoticeThr
 	}
 	return cfg.NoticeThr
 }
 
+func (s *State) noticeThreshold(cfg config.Config) float64 {
+	return EffectiveNoticeThr(cfg, *s)
+}
+
 // tuneTempo is the self-improvement rule: at each window edge it measures its own
-// meaningful-action rate. Too high -> become more selective (raise noticeThr);
-// too low -> become more attentive (lower it). Clamped to the operator bounds in
-// config, so the organism can tune itself but never widen its own limits.
+// meaningful-action rate (over AWAKE time, see TuneWinS). Too high -> become more
+// selective (raise noticeThr); too low -> become more attentive (lower it).
+// Clamped to the operator bounds in config, so the organism can tune itself but
+// never widen its own limits.
 func (s *State) tuneTempo(cfg config.Config) []Event {
 	if cfg.TuneWindowS <= 0 {
 		return nil
@@ -302,6 +317,7 @@ func (s *State) tuneTempo(cfg config.Config) []Event {
 	if hours > 0 {
 		rate = float64(s.TuneActions) / hours
 	}
+	acts := s.TuneActions
 	thr := s.noticeThreshold(cfg)
 	newThr := thr
 	reason := ""
@@ -313,10 +329,17 @@ func (s *State) tuneTempo(cfg config.Config) []Event {
 		newThr = thr - cfg.TuneLR
 		reason = "tempo-low"
 	}
+	clamped := false
 	if newThr < cfg.NoticeThrMin {
+		if newThr != cfg.NoticeThrMin {
+			clamped = true
+		}
 		newThr = cfg.NoticeThrMin
 	}
 	if newThr > cfg.NoticeThrMax {
+		if newThr != cfg.NoticeThrMax {
+			clamped = true
+		}
 		newThr = cfg.NoticeThrMax
 	}
 	s.TuneWinStartS = s.LivedSeconds
@@ -325,8 +348,12 @@ func (s *State) tuneTempo(cfg config.Config) []Event {
 		return nil
 	}
 	s.NoticeThr = newThr
+	s.ThrLearned = true
 	s.TunedCount++
-	return []Event{ParamTuned{Param: "notice_thr", From: thr, To: newThr, Reason: reason}}
+	return []Event{ParamTuned{
+		Param: "notice_thr", From: thr, To: newThr, Reason: reason,
+		RatePerH: rate, Actions: acts, WindowS: since, Clamped: clamped,
+	}}
 }
 
 func (s *State) effectID(nowMs int64, salt string) string {

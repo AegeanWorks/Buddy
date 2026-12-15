@@ -57,7 +57,7 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		PredHits:       st.PredHits,
 		PredMisses:     st.PredMisses,
 		TunedCount:     st.TunedCount,
-		NoticeThrNow:   chooseThr(st.NoticeThr, cfg.NoticeThr),
+		NoticeThrNow:   core.EffectiveNoticeThr(cfg, st),
 		Briefings:      st.Briefings,
 		ResumeNotes:    st.ResumeNotes,
 		ChainSeq:       chainSeq,
@@ -94,13 +94,6 @@ func Render(f Facts, cfg config.Config) string {
 			f.NoticeThrNow, cfg.NoticeThr, f.TunedCount)
 	}
 	return b.String()
-}
-
-func chooseThr(learned, fallback float64) float64 {
-	if learned > 0 {
-		return learned
-	}
-	return fallback
 }
 
 func modeName(m core.Mode) string {

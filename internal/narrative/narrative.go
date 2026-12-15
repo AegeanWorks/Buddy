@@ -95,10 +95,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded (e.g. seq %d).", len(ignoredSeqs), ignoredSeqs[0]), ignoredSeqs...)
 	}
 	if len(tunedSeqs) > 0 {
-		thr := st.NoticeThr
-		if thr == 0 {
-			thr = cfg.NoticeThr
-		}
+		thr := core.EffectiveNoticeThr(cfg, st)
 		add(fmt.Sprintf("I have retuned my own sensitivity %d time(s); I now notice at salience>=%.2f (last change at seq %d).",
 			len(tunedSeqs), thr, tunedSeqs[len(tunedSeqs)-1]), tunedSeqs[len(tunedSeqs)-1])
 	}

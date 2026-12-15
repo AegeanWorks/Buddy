@@ -69,9 +69,10 @@ type State struct {
 	AsleepSeconds float64 `json:"asleep_seconds"`
 	LastAction    Action  `json:"last_action"`
 
-	// Self-tuning: learned sensitivity (0 = use config default) and the
-	// counters for the tuning window.
+	// Self-tuning: learned sensitivity (used only when ThrLearned; a 0.0 value is
+	// legal when NoticeThrMin is 0, so no numeric sentinel) and the tuning window.
 	NoticeThr     float64 `json:"notice_thr"`
+	ThrLearned    bool    `json:"thr_learned"`
 	TuneWinStartS float64 `json:"tune_win_start_s"`
 	TuneActions   int     `json:"tune_actions"`
 	TunedCount    uint64  `json:"tuned_count"`

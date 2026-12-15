@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"math"
 )
 
 type Config struct {
@@ -77,11 +79,59 @@ func Default() Config {
 
 		NoticeThrMin: 0.2,
 		NoticeThrMax: 0.9,
-		TuneLR:       0.05,
+		TuneLR:       0.1,
 		TuneWindowS:  600,
 		TuneLowPerH:  12,
-		TuneHighPerH: 55,
+		TuneHighPerH: 60,
 	}
+}
+
+// Validate rejects a configuration the organism cannot safely run with. In
+// particular the self-tuning bounds must be coherent: a negative TuneLR would
+// invert the control loop, and NoticeThrMin > NoticeThrMax would clamp to noise.
+func (c Config) Validate() error {
+	finite := func(name string, v float64) error {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return fmt.Errorf("%s must be finite, got %v", name, v)
+		}
+		return nil
+	}
+	for _, p := range []struct {
+		name string
+		v    float64
+	}{
+		{"notice_thr", c.NoticeThr}, {"notice_thr_min", c.NoticeThrMin}, {"notice_thr_max", c.NoticeThrMax},
+		{"w_mismatch", c.WMismatch}, {"w_novelty", c.WNovelty}, {"energy_rate", c.EnergyRate},
+		{"curiosity_rate", c.CuriosityRate}, {"asleep_restore_per_sec", c.AsleepRestorePerSec},
+		{"tune_lr", c.TuneLR}, {"tune_window_s", c.TuneWindowS}, {"tune_low_per_h", c.TuneLowPerH},
+		{"tune_high_per_h", c.TuneHighPerH},
+	} {
+		if err := finite(p.name, p.v); err != nil {
+			return err
+		}
+	}
+	if c.NoticeThrMin < 0 || c.NoticeThrMin > c.NoticeThrMax || c.NoticeThrMax > 1 {
+		return fmt.Errorf("notice_thr bounds invalid: min=%v max=%v (need 0<=min<=max<=1)", c.NoticeThrMin, c.NoticeThrMax)
+	}
+	if c.NoticeThr < c.NoticeThrMin || c.NoticeThr > c.NoticeThrMax {
+		return fmt.Errorf("notice_thr %v outside [%v,%v]", c.NoticeThr, c.NoticeThrMin, c.NoticeThrMax)
+	}
+	if c.TuneLR < 0 {
+		return fmt.Errorf("tune_lr must be >= 0, got %v", c.TuneLR)
+	}
+	if c.TuneWindowS < 0 {
+		return fmt.Errorf("tune_window_s must be >= 0 (0 disables), got %v", c.TuneWindowS)
+	}
+	if c.TuneLowPerH < 0 || c.TuneHighPerH < c.TuneLowPerH {
+		return fmt.Errorf("tune tempo band invalid: low=%v high=%v", c.TuneLowPerH, c.TuneHighPerH)
+	}
+	if c.TimeScale <= 0 {
+		return fmt.Errorf("time_scale must be > 0, got %v", c.TimeScale)
+	}
+	if c.EnergyRate < 0 || c.CuriosityRate < 0 || c.AsleepRestorePerSec < 0 {
+		return fmt.Errorf("drive rates must be >= 0")
+	}
+	return nil
 }
 
 func (c Config) Hash() (string, error) {

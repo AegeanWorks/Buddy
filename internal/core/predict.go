@@ -19,19 +19,21 @@ func PredictNext(cfg config.Config, s State) Prediction {
 	case ModeHalt:
 		return Prediction{ActionIdle, 0, "halted; waiting for resume"}
 	case ModeAsleep:
-		rate := cfg.AsleepRestorePerSec * scale
-		if rate <= 0 {
-			return Prediction{ActionSleep, 1e9, "asleep; no restore rate"}
+		eta := 1e9
+		if rate := cfg.AsleepRestorePerSec * scale; rate > 0 {
+			eta = (s.Energy.Deficit - cfg.WakeThreshold) / rate
+			if eta < 0 {
+				eta = 0
+			}
 		}
-		eta := (s.Energy.Deficit - cfg.WakeThreshold) / rate
-		if eta < 0 {
-			eta = 0
+		// The watchdog can wake it earlier than a full restore.
+		if remaining := float64(cfg.MaxSleepS) - s.AsleepSeconds; remaining < eta {
+			if remaining < 0 {
+				remaining = 0
+			}
+			eta = remaining
 		}
 		return Prediction{ActionSleep, eta, "asleep; waking when rested"}
-	}
-
-	if s.PendingNotice != "" {
-		return Prediction{ActionNoticed, 0, "a novel salient item is pending"}
 	}
 
 	energyRate := cfg.EnergyRate * scale
@@ -41,6 +43,15 @@ func PredictNext(cfg config.Config, s State) Prediction {
 		if timeToSleep < 0 {
 			timeToSleep = 0
 		}
+	}
+	// The body acts before deliberation: if energy is already over the sleep
+	// threshold, sleep comes first even when a notice is pending.
+	if timeToSleep <= 0 {
+		return Prediction{ActionSleep, 0, "tired now; sleep preempts"}
+	}
+
+	if s.PendingNotice != "" {
+		return Prediction{ActionNoticed, 0, "a novel salient item is pending"}
 	}
 
 	window := s.IdleWindowS

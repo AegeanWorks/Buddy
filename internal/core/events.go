@@ -61,12 +61,17 @@ type Slept struct {
 
 // ParamTuned is logged self-improvement (P8: growth is logged evolution). The
 // organism adjusted one of its own behavioural parameters, within operator-set
-// bounds; the event records from/to and why, so replay and audit see the change.
+// bounds; the event records from/to, why, and the measurement that justified it,
+// so replay and audit see the change (and can tell converged from clamped).
 type ParamTuned struct {
-	Param  string  `json:"param"`
-	From   float64 `json:"from"`
-	To     float64 `json:"to"`
-	Reason string  `json:"reason"`
+	Param    string  `json:"param"`
+	From     float64 `json:"from"`
+	To       float64 `json:"to"`
+	Reason   string  `json:"reason"`
+	RatePerH float64 `json:"rate_per_h,omitempty"`
+	Actions  int     `json:"actions,omitempty"`
+	WindowS  float64 `json:"window_s,omitempty"`
+	Clamped  bool    `json:"clamped,omitempty"`
 }
 
 type Resume struct {
