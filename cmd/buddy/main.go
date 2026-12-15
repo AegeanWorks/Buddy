@@ -196,27 +196,30 @@ func doSimulate(args []string) error {
 	}
 	defer lock.Release()
 
+	// Drive the REAL runner with a fake clock so effects actually run (journals are
+	// written, curiosity is satisfied) but no wall-clock waiting is needed. The
+	// fake clock starts at the real now so log timestamps stay coherent for status.
+	fake := clock.NewFake(time.Now())
 	sess := session.New(cfg, st)
-	dtNs := *dtMs * int64(1e6)
+	r := run.New(cfg, sess, s, p.world, fake)
+	step := time.Duration(*dtMs) * time.Millisecond
 	for i := 0; i < *n; i++ {
-		ts := int64(i) * *dtMs
-		tick := []core.Event{core.Tick{Ts: ts, Dt: dtNs}}
-		_, emitted, _ := sess.Advance(tick)
-		if len(emitted) > 0 {
-			sess.Advance(emitted)
-		}
-		if err := s.AppendGroup(tick, emitted, false); err != nil {
+		if err := r.Tick(fake.Now()); err != nil {
 			return err
 		}
+		fake.Advance(step)
 	}
 	if err := s.Sync(); err != nil {
 		return err
 	}
 	b, _ := json.MarshalIndent(map[string]any{
 		"ticks":     *n,
+		"lived_s":   sess.St.LivedSeconds,
 		"mode":      sess.St.Mode,
 		"energy":    sess.St.Energy.Deficit,
 		"curiosity": sess.St.Curiosity.Deficit,
+		"journals":  len(sess.St.JournalRefs),
+		"sleeps":    sess.St.SleepCount,
 		"seq":       s.LastSeq(),
 	}, "", "  ")
 	fmt.Println(string(b))

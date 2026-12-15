@@ -29,3 +29,19 @@ a fake clock. Fix: accumulate `IdleSeconds`/`LivedSeconds` from `dt` (the real) 
 of `tickCount × 0.5`. Regression test `TestIdleIsCadenceIndependent` proves 2400×1ms and
 24×100ms produce identical elapsed time. The liveness bands are unchanged; time is now
 truthful regardless of cadence.
+
+## Run 4 — simulate fidelity + curiosity model
+
+Two issues from the synthetic run:
+1. `simulate` folded events but never *ran* effects, so journals were never written and
+   idle never reset (perpetual "wants to journal"). Fix: drive the real `run.Runner` with
+   a fake clock — effects run, journals appear, curiosity is satisfied, timestamps are
+   coherent for `status`.
+2. **Curiosity model contradiction:** deficit rose with time *and* was decayed after
+   "no novelty for 5 min" — the decay fought the rise. Boredom should *raise* need, not
+   damp it. Removed the idle-decay; curiosity now saturates under stimulus deprivation
+   (maximally bored → any novel item is highly salient) and is satisfied (−0.3) by
+   novelty. This is the intended "decorative-drive killer" behaviour, not a bug.
+
+Full cycle after fixes (1400 ticks @500ms = 11m39s): 5 sleeps, journals written to disk,
+status ALIVE, corpse-check still live-ALIVE / dead-ZOMBIE / metronome-ZOMBIE.

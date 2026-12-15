@@ -96,12 +96,13 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 
 			switch s.Mode {
 			case ModeAwake:
+				// Curiosity deficit rises with time (boredom) and is satisfied by
+				// novelty. There is no separate idle-decay: boredom is the rise, so a
+				// deprivation period correctly saturates the drive rather than damping
+				// it (the old decay fought the rate and was contradictory).
 				s.Energy.Deficit, s.Curiosity.Deficit = drives.StepAwake(
 					s.Energy.Deficit, s.Curiosity.Deficit, dtSec,
 					cfg.EnergyRate, cfg.CuriosityRate, cfg.TimeScale)
-				if s.LastNovelTsMs != 0 && float64(e.Ts-s.LastNovelTsMs)/1000.0 > cfg.CuriosityIdleAfterS {
-					s.Curiosity.Deficit = drives.DecayCuriosity(s.Curiosity.Deficit, dtSec, cfg.CuriosityDecayPerMin)
-				}
 				if s.Energy.Deficit > cfg.EnergySleepAt {
 					s.Mode = ModeAsleep
 					s.SleepCount++
