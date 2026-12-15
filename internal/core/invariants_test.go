@@ -124,3 +124,37 @@ func TestSoakBounded(t *testing.T) {
 		t.Fatal("NaN after soak")
 	}
 }
+
+// A novel item below the salience threshold is IGNORED: it emits NovelIgnored and
+// must NOT be recorded as LastNoticed (earlier it overwrote LastNoticed with a
+// hash that was never noticed, so a later journal could name the wrong item).
+func TestIgnoredNovelDoesNotSetLastNoticed(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "ln"
+	// curiosity 0 and energy at its setpoint -> mismatch 0 -> salience 0 < thr.
+	st.Energy.Deficit = 0.2
+	st.Curiosity.Deficit = 0.0
+	out, emitted, _ := core.Reduce(cfg, st, []core.Event{core.Perceived{Hash: "ignored-hash", IsNovel: true}})
+	sawIgnored := false
+	for _, e := range emitted {
+		if _, ok := e.(core.NovelIgnored); ok {
+			sawIgnored = true
+		}
+	}
+	if !sawIgnored {
+		t.Fatalf("expected NovelIgnored for a below-threshold item, emitted=%v", emitted)
+	}
+	if out.LastNoticed == "ignored-hash" {
+		t.Fatalf("LastNoticed was set by an ignored item")
+	}
+
+	// With curiosity high the same kind of item IS noticed and sets LastNoticed.
+	st2 := core.NewState()
+	st2.OrganismID = "ln"
+	st2.Curiosity.Deficit = 1.0
+	out2, _, _ := core.Reduce(cfg, st2, []core.Event{core.Perceived{Hash: "noticed-hash", IsNovel: true}})
+	if out2.LastNoticed != "noticed-hash" {
+		t.Fatalf("expected LastNoticed=noticed-hash, got %q", out2.LastNoticed)
+	}
+}

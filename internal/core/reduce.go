@@ -37,7 +37,6 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 
 		case Perceived:
 			if e.IsNovel {
-				s.LastNoticed = e.Hash
 				// Only claim it if it is a newly-seen hash (not in the LRU) and salient.
 				_, seenBefore := s.Seen[e.Hash]
 				if !seenBefore {
@@ -61,7 +60,10 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				sal := attention.Salience(cfg.WMismatch, mismatch, cfg.WNovelty, novelty*s.Curiosity.Deficit)
 				if sal >= s.noticeThreshold(cfg) {
 					s.PendingNotice = e.Hash
+					s.LastNoticed = e.Hash
 				} else {
+					// Ignored: it is NOT the last thing I noticed — do not overwrite
+					// LastNoticed with a hash that was never noticed.
 					emit(NovelIgnored{Hash: e.Hash, Salience: sal})
 				}
 			}
