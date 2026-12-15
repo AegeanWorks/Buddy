@@ -76,3 +76,14 @@ func TestNoActionsMidwayIsStale(t *testing.T) {
 		t.Fatalf("expected STALE, got %s (%s)", r.Verdict, r.Reason)
 	}
 }
+
+func TestDeadIsSealedNotHalted(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Mode = core.ModeHalt
+	st.Dead = true
+	r := health.Assess(cfg, nil, st, 1000)
+	if r.Verdict != health.DEAD {
+		t.Fatalf("expected DEAD, got %s (%s)", r.Verdict, r.Reason)
+	}
+}

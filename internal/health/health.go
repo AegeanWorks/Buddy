@@ -23,6 +23,7 @@ const (
 	ZOMBIE Status = "ZOMBIE"
 	HALTED Status = "HALTED"
 	ASLEEP Status = "ASLEEP"
+	DEAD   Status = "DEAD"
 )
 
 // Report is the full health read-out.
@@ -70,8 +71,14 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	p := core.PredictNext(cfg, st)
 	r.NextExpectedS = p.ETASeconds
 
+	// A sealed organism (Dead) is terminal — not a resume-able halt.
+	if st.Dead {
+		r.Verdict = DEAD
+		r.Reason = "sealed; this organism's life has ended"
+		return r
+	}
 	// A halted organism is reported plainly, never as a zombie.
-	if st.Mode == core.ModeHalt || st.Dead {
+	if st.Mode == core.ModeHalt {
 		r.Verdict = HALTED
 		r.Reason = "halted; waiting for resume"
 		return r
