@@ -43,7 +43,10 @@ func PredictNext(cfg config.Config, s State) Prediction {
 		}
 	}
 
-	window := idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
+	window := s.IdleWindowS
+	if window == 0 {
+		window = idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
+	}
 	elapsed := s.IdleSeconds
 	timeToSelf := window - elapsed
 	if timeToSelf < 0 {

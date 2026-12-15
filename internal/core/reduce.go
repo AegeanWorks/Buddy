@@ -76,6 +76,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				}
 				s.IdleTicks = 0
 				s.IdleSeconds = 0
+				s.IdleWindowS = 0
 				if s.LastAction == ActionNoticed {
 					s.Curiosity.Deficit = drives.SatisfyCuriosity(s.Curiosity.Deficit, curiositySatisfyAmt)
 				}
@@ -122,6 +123,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 			if s.Mode == ModeAwake && !didMeaningful {
+				// Freeze the idle target for this episode so behavior and forecast
+				// agree (a per-tick jitter let the target move under the prediction).
+				if s.IdleWindowS == 0 {
+					s.IdleWindowS = idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
+				}
 				s.IdleTicks++
 				s.IdleSeconds += dtSec
 				act, req := s.deliberate(cfg, e.Ts)
@@ -223,7 +229,10 @@ func (s *State) deliberate(cfg config.Config, nowMs int64) (Action, *EffectReque
 }
 
 func (s *State) idlePastWindow(cfg config.Config) bool {
-	window := idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
+	window := s.IdleWindowS
+	if window == 0 {
+		window = idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
+	}
 	return s.IdleSeconds >= window
 }
 

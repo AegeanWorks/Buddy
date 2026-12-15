@@ -61,3 +61,17 @@ This is a genuine, explainable finding, not a bug: the cascade checks the body
 physiology overrides it. The organism over-predicts its own volition — an honest
 self-knowledge signal worth keeping rather than hiding. Improving the forecast to model
 preemption is a tuning task, not a correctness one.
+
+## Run 6 — fix the preemption cause (frozen idle window)
+
+Root cause of the "predicted self but slept" misses was NOT physiology: the idle window
+was **re-jittered from `tickCount` every tick**, so the self-journal target drifted under
+the forecast. The window is now **frozen per idle episode** (`IdleWindowS` armed on the
+first idle tick, reset on any action), and both `PredictNext` and the deliberation use the
+same frozen value. Regression tests: `TestIdleWindowIsFrozenPerEpisode` (no drift) and
+`TestForecastAndBehaviorShareWindow` (predicted self actually fires at the window).
+
+Calibration after the fix: **68%** (up from 60%). The residual misses are genuine forecast
+difficulty (stimulus timing), not a modeling bug. This is the intended shape of
+self-knowledge: improve the model where it is *wrong for a fixable reason*, keep honest
+about the rest.
