@@ -1,5 +1,12 @@
 *.exe
-/state/
-/world/
-/state*/
-/.demo*/
+# runtime state and worlds from any demo/run, at any depth
+state/
+world/
+demo*/
+.dogfood/
+.df*/
+.hlth/
+.narr/
+.selfdemo/
+.final/
+.final2/
