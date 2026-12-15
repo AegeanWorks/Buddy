@@ -131,7 +131,37 @@ func doInit(args []string) error {
 	return nil
 }
 
-func load(p *paths) (config.Config, core.State, *store.Store, error) {
+// readModel loads the folded state for READ-ONLY commands. It never writes and
+// never takes the lock: status/self/narrative must not mutate the log (an earlier
+// version reconciled orphan effects here, so a "status" call could append records
+// without holding the lock).
+func readModel(p *paths) (config.Config, core.State, []store.Sequenced, error) {
+	cfg := config.Default()
+	recs, err := store.ReadSequenced(eventsPath(p.dir))
+	if err != nil {
+		return cfg, core.State{}, nil, err
+	}
+	if len(recs) == 0 {
+		return cfg, core.State{}, nil, fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
+	}
+	evs := make([]core.Event, 0, len(recs))
+	for _, r := range recs {
+		evs = append(evs, r.Event)
+	}
+	st, _, _ := core.Reduce(cfg, core.NewState(), evs)
+	return cfg, st, recs, nil
+}
+
+func lastSeq(recs []store.Sequenced) uint64 {
+	if len(recs) == 0 {
+		return 0
+	}
+	return recs[len(recs)-1].Seq
+}
+
+// loadWrite opens the store for writing, replays, and reconciles orphan effects.
+// The caller MUST hold the state-dir lock first (reconcile appends records).
+func loadWrite(p *paths) (config.Config, core.State, *store.Store, error) {
 	cfg := config.Default()
 	s, evs, err := store.Open(eventsPath(p.dir))
 	if err != nil {
@@ -158,13 +188,7 @@ func doStatus(args []string) error {
 	p := addPathFlags(fs)
 	_ = fs.Parse(args)
 
-	cfg, st, s, err := load(p)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-
-	recs, err := store.ReadSequenced(eventsPath(p.dir))
+	cfg, st, recs, err := readModel(p)
 	if err != nil {
 		return err
 	}
@@ -177,7 +201,7 @@ func doStatus(args []string) error {
 	b, _ := json.MarshalIndent(map[string]any{
 		"verdict":            h.Verdict,
 		"meaningful_actions": h.Meaningful,
-		"seq":                s.LastSeq(),
+		"seq":                lastSeq(recs),
 		"state":              st,
 	}, "", "  ")
 	fmt.Println(string(b))
@@ -215,17 +239,21 @@ func doSimulate(args []string) error {
 	dtMs := fs.Int64("dt", 500, "tick dt in ms")
 	_ = fs.Parse(args)
 
-	cfg, st, s, err := load(p)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-
+	// Write path: take the lock BEFORE loading/reconciling.
 	lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
 	if err != nil {
 		return err
 	}
 	defer lock.Release()
+
+	cfg, st, s, err := loadWrite(p)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if st.Dead {
+		return fmt.Errorf("this organism is sealed (Dead); init a fresh state dir to start a new one")
+	}
 
 	// Drive the REAL runner with a fake clock so effects actually run (journals are
 	// written, curiosity is satisfied) but no wall-clock waiting is needed. The
@@ -272,7 +300,14 @@ func doRun(args []string) error {
 	maxTicks := fs.Int("ticks", 0, "stop after N ticks (0 = until interrupted)")
 	_ = fs.Parse(args)
 
-	cfg, st, s, err := load(p)
+	// Write path: take the lock BEFORE loading/reconciling.
+	lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	cfg, st, s, err := loadWrite(p)
 	if err != nil {
 		return err
 	}
@@ -280,12 +315,6 @@ func doRun(args []string) error {
 	if st.Dead {
 		return fmt.Errorf("this organism is sealed (Dead); init a fresh state dir to start a new one")
 	}
-
-	lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
 
 	sess := session.New(cfg, st)
 	r := run.New(cfg, sess, s, p.world, clock.Real())
@@ -423,12 +452,11 @@ func doSelf(args []string) error {
 	p := addPathFlags(fs)
 	_ = fs.Parse(args)
 
-	cfg, st, s, err := load(p)
+	cfg, st, recs, err := readModel(p)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
-	f := selfmodel.Describe(cfg, st, s.LastSeq())
+	f := selfmodel.Describe(cfg, st, lastSeq(recs))
 	fmt.Print(selfmodel.Render(f, cfg))
 	return nil
 }
@@ -438,12 +466,7 @@ func doNarrative(args []string) error {
 	p := addPathFlags(fs)
 	_ = fs.Parse(args)
 
-	cfg, st, s, err := load(p)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	recs, err := store.ReadSequenced(eventsPath(p.dir))
+	cfg, st, recs, err := readModel(p)
 	if err != nil {
 		return err
 	}
