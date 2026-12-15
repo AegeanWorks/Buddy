@@ -38,6 +38,8 @@ func main() {
 		err = doInit(args)
 	case "status":
 		err = doStatus(args)
+	case "tail":
+		err = doTail(args)
 	case "simulate":
 		err = doSimulate(args)
 	case "run":
@@ -65,8 +67,13 @@ func usage() {
 	fmt.Print(`buddy <command> [flags]
 
   init       create state dir, genesis, world dirs
-  status     replay log and print current state
-  simulate   run N synthetic ticks through the Session seam
+  run        the living tick (Ctrl-C or -ticks N to stop)
+  status     liveness verdict + folded state (one human signal first)
+  tail       last N log records (seq + kind + payload)
+  self       deterministic self-record + forward forecast
+  narrative  citation-backed self-story
+  simulate   run N synthetic ticks (real runner, fake clock)
+  corpse-check  liveness gate (live/dead/metronome + drive ablation); -log for a real run
 
 flags: -dir <state dir> (default "state"), -world <world dir> (default "world")
 `)
@@ -177,6 +184,30 @@ func doStatus(args []string) error {
 	return nil
 }
 
+func doTail(args []string) error {
+	fs := flag.NewFlagSet("tail", flag.ExitOnError)
+	p := addPathFlags(fs)
+	n := fs.Int("n", 20, "number of records from the end")
+	_ = fs.Parse(args)
+
+	recs, err := store.ReadSequenced(eventsPath(p.dir))
+	if err != nil {
+		return err
+	}
+	start := 0
+	if len(recs) > *n {
+		start = len(recs) - *n
+	}
+	for _, r := range recs[start:] {
+		_, payload, err := core.Encode(r.Event)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%d\t%s\t%s\n", r.Seq, r.Kind, string(payload))
+	}
+	return nil
+}
+
 func doSimulate(args []string) error {
 	fs := flag.NewFlagSet("simulate", flag.ExitOnError)
 	p := addPathFlags(fs)
@@ -246,6 +277,9 @@ func doRun(args []string) error {
 		return err
 	}
 	defer s.Close()
+	if st.Dead {
+		return fmt.Errorf("this organism is sealed (Dead); init a fresh state dir to start a new one")
+	}
 
 	lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
 	if err != nil {
@@ -272,11 +306,21 @@ func doRun(args []string) error {
 	ticker := time.NewTicker(*interval)
 	defer ticker.Stop()
 	n := 0
-	shutdown := func() error {
+	shutdown := func(seal bool) error {
 		note := core.ResumeNote{Ts: time.Now().UnixMilli(), LastMode: sess.St.Mode, TickCount: sess.St.TickCount}
 		_, em, _ := sess.Advance([]core.Event{note})
 		if err := s.AppendGroup([]core.Event{note}, em, true); err != nil {
 			return err
+		}
+		if seal {
+			// Dead is the sealed end-of-life marker, written on intentional shutdown
+			// (signal). A debug -ticks stop only writes the resume note, so repeated
+			// runs against the same state dir still work.
+			dead := core.Dead{Ts: time.Now().UnixMilli()}
+			_, em2, _ := sess.Advance([]core.Event{dead})
+			if err := s.AppendGroup([]core.Event{dead}, em2, true); err != nil {
+				return err
+			}
 		}
 		fmt.Fprintln(os.Stderr, "shutting down")
 		return nil
@@ -284,14 +328,14 @@ func doRun(args []string) error {
 	for {
 		select {
 		case <-stop:
-			return shutdown()
+			return shutdown(true)
 		case t := <-ticker.C:
 			if err := r.Tick(t); err != nil {
 				return err
 			}
 			n++
 			if *maxTicks > 0 && n >= *maxTicks {
-				return shutdown()
+				return shutdown(false)
 			}
 		}
 	}

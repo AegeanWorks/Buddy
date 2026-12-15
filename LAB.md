@@ -183,3 +183,14 @@ dead: MaxSleepS (watchdog) and MaxLogBytes.
 
 Audit note: still unimplemented from the checklist are the degradation ladder (BudgetTrip/
 Degraded/Recovered) and the incremental snapshot - both are B-tier, gated by triggers, not v1.
+
+## Run 13 - terminal protocol + tail
+
+- Dead seal implemented: intentional shutdown (Ctrl-C) writes ResumeNote then Dead and
+  seals the organism; a sealed state dir refuses to run with a clear message. The debug
+  `-ticks N` stop writes only the resume note, so repeated demo runs on one state dir
+  still work.
+- `buddy tail -n N` added: prints the last N verified log records (seq, kind, payload) -
+  the missing piece of the plan's `status`/`tail` surface.
+
+Still deferred (B-tier, gated): degradation ladder/BudgetTrip, snapshot, async effects, LLM.

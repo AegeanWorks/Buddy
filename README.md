@@ -50,7 +50,8 @@ Idle with an empty inbox long enough and it self-initiates:
 |---------|------|
 | `init` | create state dir, genesis event, world dirs |
 | `run` | the living tick (Ctrl-C or `-ticks N` to stop) |
-| `status` | replay the log and print current state |
+| `status` | liveness verdict + folded state (one human signal first) |
+| `tail` | last N log records (`-n`, seq + kind + payload) |
 | `self` | the deterministic self-record + forward forecast (no LLM) |
 | `narrative` | citation-backed self-story: every claim cites a log `seq` |
 | `simulate` | N synthetic ticks through the Session seam |
