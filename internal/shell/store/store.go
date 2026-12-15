@@ -29,6 +29,7 @@ type Store struct {
 	file     *os.File
 	lastSeq  uint64
 	lastHash string
+	bytes    int64
 }
 
 func chainHash(prev string, seq uint64, typ string, payload []byte) string {
@@ -56,7 +57,11 @@ func Open(path string) (*Store, []core.Event, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &Store{path: path, file: f, lastSeq: lastSeq, lastHash: lastHash}, events, nil
+	var size int64
+	if fi, err := f.Stat(); err == nil {
+		size = fi.Size()
+	}
+	return &Store{path: path, file: f, lastSeq: lastSeq, lastHash: lastHash, bytes: size}, events, nil
 }
 
 func readVerify(path string) ([]core.Event, uint64, string, error) {
@@ -162,6 +167,7 @@ func (s *Store) appendOne(ev core.Event) error {
 	if _, err := s.file.Write(b); err != nil {
 		return err
 	}
+	s.bytes += int64(len(b))
 	s.lastSeq = seq
 	s.lastHash = h
 	return nil
@@ -170,3 +176,4 @@ func (s *Store) appendOne(ev core.Event) error {
 func (s *Store) Sync() error     { return s.file.Sync() }
 func (s *Store) Close() error    { return s.file.Close() }
 func (s *Store) LastSeq() uint64 { return s.lastSeq }
+func (s *Store) Bytes() int64    { return s.bytes }

@@ -60,6 +60,10 @@ func (r *Runner) Stalls() uint64 { return r.stalls }
 // Tick runs one iteration at time now. It returns a non-nil error only on a fatal
 // append failure (the caller should shut down with a non-zero exit).
 func (r *Runner) Tick(now time.Time) error {
+	// Log-size cap: stop before the log fills the disk.
+	if r.cfg.MaxLogBytes > 0 && r.store.Bytes() >= r.cfg.MaxLogBytes {
+		return r.halt(core.HaltBudget, "log size cap reached", now)
+	}
 	if r.sess.St.Mode == core.ModeAwake && !r.last.IsZero() {
 		gap := now.Sub(r.last)
 		if gap > 2*r.interval {
@@ -113,6 +117,9 @@ func (r *Runner) Tick(now time.Time) error {
 }
 
 func (r *Runner) halt(reason core.HaltReason, why string, now time.Time) error {
+	if r.sess.St.Mode == core.ModeHalt {
+		return fmt.Errorf("halted: %s (%s)", why, reasonString(reason))
+	}
 	h := core.Halted{Reason: reason}
 	_, em, _ := r.sess.Advance([]core.Event{h})
 	if err := r.store.AppendGroup([]core.Event{h}, em, true); err != nil {

@@ -61,12 +61,13 @@ type State struct {
 
 	JournalRefs []Ref `json:"journal_refs"`
 
-	TickCount    uint64  `json:"tick_count"`
-	IdleTicks    int     `json:"idle_ticks"`
-	IdleSeconds  float64 `json:"idle_seconds"`  // real elapsed quiet time (dt-based), cadence-independent
-	IdleWindowS  float64 `json:"idle_window_s"` // frozen target for this idle episode (stable, not re-jittered)
-	LivedSeconds float64 `json:"lived_seconds"` // real elapsed lifetime (dt-based)
-	LastAction   Action  `json:"last_action"`
+	TickCount     uint64  `json:"tick_count"`
+	IdleTicks     int     `json:"idle_ticks"`
+	IdleSeconds   float64 `json:"idle_seconds"`  // real elapsed quiet time (dt-based), cadence-independent
+	IdleWindowS   float64 `json:"idle_window_s"` // frozen target for this idle episode (stable, not re-jittered)
+	LivedSeconds  float64 `json:"lived_seconds"` // real elapsed lifetime (dt-based)
+	AsleepSeconds float64 `json:"asleep_seconds"`
+	LastAction    Action  `json:"last_action"`
 
 	OrganismID   string `json:"organism_id"`
 	SoftIdentity string `json:"soft_identity"`

@@ -167,3 +167,19 @@ But the interval-CV gate was flaky at scale 1: CV across seeds 0.334, 0.340, 0.3
 "metronome". A metronome is ~0 (and a jittered one <0.1). Lowered the band to **0.25**:
 robustly accepts natural timing, still rejects regular/jittered metronomes (the
 two-type regular fixture CV=0 still fails). Updated plan §6b and tests.
+
+## Run 12 - two config guarantees were not enforced; now implemented
+
+Audit vs code found two audit-checklist guarantees that existed as config fields but were
+dead: MaxSleepS (watchdog) and MaxLogBytes.
+
+- **Max-sleep watchdog:** sleep ended only when energy <= wakeThreshold. If restore was
+  misconfigured to zero the organism would sleep forever. Now `AsleepSeconds` accumulates
+  (reset on sleep entry/wake) and the reducer wakes when rested OR `AsleepSeconds >=
+  MaxSleepS`. Test: `TestMaxSleepWatchdogWakes` (restore rate 0 -> still wakes).
+- **Log-size cap:** MaxLogBytes was never checked. Store now tracks bytes; the runner halts
+  (budget) before appending once over the cap, and halting is idempotent (no repeated Halted
+  records). Test: `TestLogSizeCapHalts`.
+
+Audit note: still unimplemented from the checklist are the degradation ladder (BudgetTrip/
+Degraded/Recovered) and the incremental snapshot - both are B-tier, gated by triggers, not v1.

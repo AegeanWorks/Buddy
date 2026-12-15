@@ -113,6 +113,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					cfg.EnergyRate, cfg.CuriosityRate, cfg.TimeScale)
 				if s.Energy.Deficit > cfg.EnergySleepAt {
 					s.Mode = ModeAsleep
+					s.AsleepSeconds = 0
 					s.SleepCount++
 					s.LastAction = ActionSleep
 					meaningful = ActionSleep
@@ -121,8 +122,12 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				}
 			case ModeAsleep:
 				s.Energy.Deficit = drives.RestoreAsleep(s.Energy.Deficit, dtSec, cfg.AsleepRestorePerSec, cfg.TimeScale)
-				if s.Energy.Deficit <= cfg.WakeThreshold {
+				s.AsleepSeconds += dtSec
+				// Wake when rested OR when the max-sleep watchdog fires — it can never
+				// sleep forever, even if the restore rate is misconfigured to zero.
+				if s.Energy.Deficit <= cfg.WakeThreshold || s.AsleepSeconds >= float64(cfg.MaxSleepS) {
 					s.Mode = ModeAwake
+					s.AsleepSeconds = 0
 					emit(Wake{Cause: CauseScheduled})
 				}
 			}
