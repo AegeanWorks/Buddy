@@ -90,8 +90,12 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	}
 
 	// Awake: compare the silence against the idle window that should have fired.
-	// Use real elapsed idle seconds (cadence-independent), not a tick count.
-	window := float64(cfg.IdleAfterMaxS)
+	// Use the organism's actual frozen episode window when set (it is jittered
+	// per episode), falling back to the configured maximum.
+	window := st.IdleWindowS
+	if window <= 0 {
+		window = float64(cfg.IdleAfterMaxS)
+	}
 	elapsedS := st.IdleSeconds
 	if r.Meaningful == 0 {
 		if elapsedS <= window {

@@ -11,16 +11,19 @@ import (
 
 // Reconcile appends and reduces any orphan-recovery events. Returns how many
 // effects were reconciled and how many were recovered vs orphaned.
+//
+// All recovery events are folded and appended as ONE fsynced group, so a crash
+// mid-reconciliation cannot leave a partially recovered set.
 func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check boot.ArtifactChecker) (recovered, orphaned int, err error) {
 	recs := boot.RecoverOrphans(events, check)
 	if len(recs) == 0 {
 		return 0, 0, nil
 	}
+	_, em, _ := sess.Advance(recs)
+	if err := s.AppendGroup(recs, em, true); err != nil {
+		return recovered, orphaned, err
+	}
 	for _, e := range recs {
-		_, em, _ := sess.Advance([]core.Event{e})
-		if err := s.AppendGroup([]core.Event{e}, em, true); err != nil {
-			return recovered, orphaned, err
-		}
 		if d, ok := e.(core.EffectDone); ok {
 			if d.OK {
 				recovered++

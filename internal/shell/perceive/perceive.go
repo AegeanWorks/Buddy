@@ -1,5 +1,5 @@
 // Package perceive reads the world inbox safely: stat-first, capped, hashed,
-// denylisted, and confined to the world directory (P9 + sandbox).
+// confined to the world directory (P9 + sandbox).
 package perceive
 
 import (
@@ -14,17 +14,42 @@ import (
 	"buddy/internal/core"
 )
 
+type fileSig struct {
+	size  int64
+	mtime int64
+}
+
 type Perceiver struct {
-	world string
-	cfg   config.Config
-	seen  map[string]bool // path -> already emitted this process
+	world    string
+	cfg      config.Config
+	root     string             // resolved inbox root (EvalSymlinks once)
+	sig      map[string]fileSig // name -> metadata signature when last hashed
+	lastHash map[string]string  // name -> last emitted hash
+	buf      []byte
 }
 
 func New(world string, cfg config.Config) *Perceiver {
-	return &Perceiver{world: world, cfg: cfg, seen: map[string]bool{}}
+	inbox := filepath.Join(world, "inbox")
+	root := ""
+	if r, err := filepath.EvalSymlinks(inbox); err == nil {
+		root = r
+	}
+	return &Perceiver{
+		world:    world,
+		cfg:      cfg,
+		root:     root,
+		sig:      map[string]fileSig{},
+		lastHash: map[string]string{},
+		buf:      make([]byte, 32*1024),
+	}
 }
 
-// Sense returns Perceived events for new/changed inbox files, capped.
+// Sense returns Perceived events for new/changed inbox files. It is stat-first:
+// an unchanged file (same size+mtime as when it was last hashed) is skipped
+// WITHOUT opening or hashing it, so steady-state cost is one ReadDir + stats per
+// tick rather than hashing every file every 500ms. FilesPerScan bounds the number
+// of entries EXAMINED (not just emitted), so an inbox of 10k files cannot make a
+// tick unbounded.
 func (p *Perceiver) Sense() []core.Event {
 	inbox := filepath.Join(p.world, "inbox")
 	entries, err := os.ReadDir(inbox)
@@ -32,18 +57,19 @@ func (p *Perceiver) Sense() []core.Event {
 		return nil
 	}
 	var out []core.Event
-	n := 0
+	examined := 0
+	current := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
-		if n >= p.cfg.FilesPerScan {
+		if examined >= p.cfg.FilesPerScan {
 			break
 		}
-		full, ok := p.confine(inbox, e.Name())
-		if !ok {
-			continue
-		}
+		examined++
+		name := e.Name()
+		current[name] = true
+
 		info, err := e.Info()
 		if err != nil {
 			continue
@@ -51,24 +77,38 @@ func (p *Perceiver) Sense() []core.Event {
 		if info.Size() > p.cfg.MaxBytesPerFile {
 			continue
 		}
-		h, err := hashFile(full, p.cfg.MaxBytesPerFile)
+		sig := fileSig{size: info.Size(), mtime: info.ModTime().UnixNano()}
+		if prev, ok := p.sig[name]; ok && prev == sig {
+			continue // unchanged since last hash: stat-only
+		}
+		full, ok := p.confine(inbox, name)
+		if !ok {
+			continue
+		}
+		h, err := p.hashFile(full)
 		if err != nil {
 			continue
 		}
-		key := e.Name() + "|" + h
-		if p.seen[key] {
-			continue
+		p.sig[name] = sig
+		if p.lastHash[name] == h {
+			continue // metadata changed, content identical: nothing new to report
 		}
-		p.seen[key] = true
+		p.lastHash[name] = h
 		out = append(out, core.Perceived{Source: "inbox", Hash: h, Size: info.Size(), IsNovel: true})
-		n++
+	}
+	// Reap state for files that left the inbox so the maps stay bounded.
+	for name := range p.sig {
+		if !current[name] {
+			delete(p.sig, name)
+			delete(p.lastHash, name)
+		}
 	}
 	return out
 }
 
 // confine resolves name within root and refuses escapes, symlinks, junctions, and
-// reparse points. It does lexical cleaning, a real-path (EvalSymlinks) re-check,
-// and per-entry Lstat so a link cannot redirect a read outside the world.
+// reparse points. Lexical cleaning + Lstat + a real-path re-check against the
+// resolved root, so a link cannot redirect a read outside the world.
 func (p *Perceiver) confine(root, name string) (string, bool) {
 	if strings.ContainsAny(name, `\/`) {
 		return "", false
@@ -85,8 +125,7 @@ func (p *Perceiver) confine(root, name string) (string, bool) {
 		return "", false
 	}
 	// Refuse anything that is not a plain regular file. On Windows a junction or
-	// reparse point is not a ModeSymlink but is still a redirect, so also reject
-	// when the resolved path differs from the lexical path.
+	// reparse point is not a ModeSymlink but is still a redirect.
 	if li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() {
 		return "", false
 	}
@@ -94,9 +133,11 @@ func (p *Perceiver) confine(root, name string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	resolvedRoot, err := filepath.EvalSymlinks(rootClean)
-	if err != nil {
-		return "", false
+	resolvedRoot := p.root
+	if resolvedRoot == "" {
+		if resolvedRoot, err = filepath.EvalSymlinks(rootClean); err != nil {
+			return "", false
+		}
 	}
 	rrel, err := filepath.Rel(resolvedRoot, resolved)
 	if err != nil || rrel == ".." || strings.HasPrefix(rrel, ".."+string(os.PathSeparator)) {
@@ -105,23 +146,22 @@ func (p *Perceiver) confine(root, name string) (string, bool) {
 	return cleaned, true
 }
 
-func hashFile(path string, max int64) (string, error) {
+func (p *Perceiver) hashFile(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	buf := make([]byte, 32*1024)
 	var read int64
 	for {
-		n, err := f.Read(buf)
+		n, err := f.Read(p.buf)
 		if n > 0 {
 			read += int64(n)
-			if read > max {
+			if read > p.cfg.MaxBytesPerFile {
 				return "", os.ErrInvalid
 			}
-			h.Write(buf[:n])
+			h.Write(p.buf[:n])
 		}
 		if err == io.EOF {
 			break

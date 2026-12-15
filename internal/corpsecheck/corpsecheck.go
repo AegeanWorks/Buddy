@@ -49,6 +49,15 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 		v.Reasons = append(v.Reasons, "no meaningful actions")
 		return v
 	}
+	if windowHours <= 0 {
+		v.Pass = false
+		v.Reasons = append(v.Reasons, "indeterminate window (no elapsed time)")
+		return v
+	}
+	if v.ActionCount < 8 {
+		v.Pass = false
+		v.Reasons = append(v.Reasons, "insufficient evidence (fewer than 8 actions)")
+	}
 
 	counts := map[core.Action]int{}
 	for _, a := range actions {
@@ -97,7 +106,7 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 	// gaps (CV ~0). Living timing is irregular. Threshold 0.25: natural scale-1
 	// timing measures CV ~0.33-0.38 across seeds, a regular metronome is ~0, and a
 	// jittered metronome stays well under 0.1 — so 0.25 separates them robustly.
-	if len(times) >= 4 && v.IntervalCV < 0.25 {
+	if len(times) >= 3 && v.IntervalCV < 0.25 {
 		v.Pass = false
 		v.Reasons = append(v.Reasons, "action intervals too regular (metronome signature)")
 	}

@@ -63,22 +63,15 @@ func Ablate(cfg config.Config, ticks, novelEvery int, seed string) map[string]Ab
 
 	out := map[string]AblationResult{}
 	for _, spec := range []struct {
-		name   string
-		mutate func(*config.Config)
+		name string
+		up   func(*config.Config)
+		down func(*config.Config)
 	}{
-		{"energy", func(c *config.Config) { c.EnergyRate *= 1.1 }},
-		{"curiosity", func(c *config.Config) { c.CuriosityRate *= 1.1 }},
+		{"energy", func(c *config.Config) { c.EnergyRate *= 1.1 }, func(c *config.Config) { c.EnergyRate *= 0.9 }},
+		{"curiosity", func(c *config.Config) { c.CuriosityRate *= 1.1 }, func(c *config.Config) { c.CuriosityRate *= 0.9 }},
 	} {
-		up, tick := run(spec.mutate)
-		down, _ := run(func(c *config.Config) {
-			// same parameter, -10%
-			switch spec.name {
-			case "energy":
-				c.EnergyRate *= 0.9 / 1.1
-			case "curiosity":
-				c.CuriosityRate *= 0.9 / 1.1
-			}
-		})
+		up, tick := run(spec.up)
+		down, _ := run(spec.down)
 		out[spec.name] = AblationResult{
 			MixDelta:  (up + down) / 2,
 			Up:        up,

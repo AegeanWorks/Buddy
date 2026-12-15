@@ -74,3 +74,54 @@ func TestSenseRefusesSymlink(t *testing.T) {
 		t.Fatalf("symlink must be refused, got %d", n)
 	}
 }
+
+// The per-scan cap must bound the number of entries EXAMINED, so a huge inbox
+// cannot make a tick unbounded. 5 files with cap 2 -> at most 2 perceived.
+func TestSenseCapsExaminedEntries(t *testing.T) {
+	w := world(t)
+	for i := 0; i < 5; i++ {
+		name := filepath.Join(w, "inbox", string(rune('a'+i))+".txt")
+		if err := os.WriteFile(name, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Default()
+	cfg.FilesPerScan = 2
+	p := perceive.New(w, cfg)
+	evs := p.Sense()
+	if len(evs) > 2 {
+		t.Fatalf("FilesPerScan=2 must bound examined entries; got %d events", len(evs))
+	}
+	// A second scan with no changes must emit nothing (stat-first: unchanged files
+	// are skipped without hashing or re-emitting).
+	if n := len(p.Sense()); n != 0 {
+		t.Fatalf("unchanged inbox should emit nothing, got %d", n)
+	}
+}
+
+// Changed content under the same name is re-emitted (new hash).
+func TestSenseReemitsChangedContent(t *testing.T) {
+	w := world(t)
+	path := filepath.Join(w, "inbox", "a.txt")
+	if err := os.WriteFile(path, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := perceive.New(w, config.Default())
+	first := p.Sense()
+	if len(first) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(first))
+	}
+	// change content and bump mtime
+	if err := os.WriteFile(path, []byte("two -- different"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second := p.Sense()
+	if len(second) != 1 {
+		t.Fatalf("changed content should re-emit, got %d", len(second))
+	}
+	h1 := first[0].(core.Perceived).Hash
+	h2 := second[0].(core.Perceived).Hash
+	if h1 == h2 {
+		t.Fatalf("hash did not change after content change")
+	}
+}

@@ -5,6 +5,8 @@
 package boot
 
 import (
+	"sort"
+
 	"buddy/internal/core"
 )
 
@@ -28,11 +30,18 @@ func RecoverOrphans(events []core.Event, check ArtifactChecker) []core.Event {
 			done[v.ID] = true
 		}
 	}
-	var out []core.Event
-	for id, p := range planned {
-		if done[id] {
-			continue
+	var ids []string
+	for id := range planned {
+		if !done[id] {
+			ids = append(ids, id)
 		}
+	}
+	// Deterministic order: map iteration order must not decide the seq positions
+	// of recovery records (replay has to be identical across runs).
+	sort.Strings(ids)
+	var out []core.Event
+	for _, id := range ids {
+		p := planned[id]
 		if check != nil && check(p.Path, p.ContentHash) {
 			out = append(out, core.EffectDone{ID: id, OK: true, Path: p.Path, Hash: p.ContentHash, Reason: "recovered"})
 		} else {

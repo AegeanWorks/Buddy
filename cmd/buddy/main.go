@@ -44,6 +44,8 @@ func main() {
 		err = doSimulate(args)
 	case "run":
 		err = doRun(args)
+	case "resume":
+		err = doResume(args)
 	case "corpse-check":
 		err = doCorpseCheck(args)
 	case "self":
@@ -68,6 +70,7 @@ func usage() {
 
   init       create state dir, genesis, world dirs
   run        the living tick (Ctrl-C or -ticks N to stop)
+  resume     operator exit from Halt (clears a halted organism so run works again)
   status     liveness verdict + folded state (one human signal first)
   tail       last N log records (seq + kind + payload)
   self       deterministic self-record + forward forecast
@@ -475,5 +478,41 @@ func doNarrative(args []string) error {
 		return fmt.Errorf("internal: %d uncited narrative claims", len(u))
 	}
 	fmt.Print(narrative.Render(n))
+	return nil
+}
+
+// doResume is the operator-side exit from Halt: it appends a Resume event (under
+// the state-dir lock) so a halted organism can run again. A sealed (Dead) organism
+// cannot be resumed.
+func doResume(args []string) error {
+	fs := flag.NewFlagSet("resume", flag.ExitOnError)
+	p := addPathFlags(fs)
+	_ = fs.Parse(args)
+
+	lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	cfg, st, s, err := loadWrite(p)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if st.Dead {
+		return fmt.Errorf("this organism is sealed (Dead); cannot resume - init a fresh state dir")
+	}
+	if st.Mode != core.ModeHalt {
+		fmt.Println("not halted; nothing to resume")
+		return nil
+	}
+	sess := session.New(cfg, st)
+	ev := core.Resume{Cause: core.CauseOperator}
+	_, em, _ := sess.Advance([]core.Event{ev})
+	if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
+		return err
+	}
+	fmt.Println("resumed")
 	return nil
 }

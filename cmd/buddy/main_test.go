@@ -12,7 +12,7 @@ import (
 
 // Read-only commands must never write to the log. An orphan EffectPlanned (crash
 // mid-effect, artifact present) is reconciled only by the write path (run/simulate)
-// — status/self/narrative must leave the log untouched, and the write path must
+// â€” status/self/narrative must leave the log untouched, and the write path must
 // only reconcile while holding the state-dir lock.
 func TestReadModelDoesNotWrite(t *testing.T) {
 	dir := t.TempDir()
@@ -25,7 +25,7 @@ func TestReadModelDoesNotWrite(t *testing.T) {
 	// but no EffectDone was written.
 	eff := effect.New(world)
 	body := "2026-01-01T00:00:00Z | noticed self | felt energy=0.1 curiosity=0.2 | chose self | because idle\n"
-	req := core.EffectRequested{ID: "e-orphan", Type: "write-journal", KindName: "self"}
+	req := core.EffectRequested{ID: "e-0000000000000a01", Type: "write-journal", KindName: "self"}
 	plan, err := eff.Plan(req, body)
 	if err != nil {
 		t.Fatal(err)

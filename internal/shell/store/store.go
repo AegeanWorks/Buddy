@@ -136,44 +136,54 @@ func readSequenced(path string) ([]Sequenced, uint64, string, error) {
 	return out, lastSeq, lastHash, nil
 }
 
+// AppendGroup appends every record of a group in ONE write so a crash mid-group
+// cannot leave a half-written group, and advances lastSeq/lastHash/bytes only
+// after the write succeeded. fsync=true makes the group durable before return.
 func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
 	all := make([]core.Event, 0, len(input)+len(emitted))
 	all = append(all, input...)
 	all = append(all, emitted...)
+	if len(all) == 0 {
+		if fsync {
+			return s.file.Sync()
+		}
+		return nil
+	}
+	var buf []byte
+	seq := s.lastSeq
+	lastHash := s.lastHash
 	for _, ev := range all {
-		if err := s.appendOne(ev); err != nil {
+		typ, payload, err := core.Encode(ev)
+		if err != nil {
 			return err
 		}
+		seq++
+		h := chainHash(lastHash, seq, typ, payload)
+		r := Record{Seq: seq, Type: typ, Payload: payload, Prev: lastHash, Hash: h}
+		b, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		buf = append(buf, b...)
+		buf = append(buf, '\n')
+		lastHash = h
 	}
+	if _, err := s.file.Write(buf); err != nil {
+		return err
+	}
+	s.bytes += int64(len(buf))
+	s.lastSeq = seq
+	s.lastHash = lastHash
 	if fsync {
 		return s.file.Sync()
 	}
 	return nil
 }
 
-func (s *Store) appendOne(ev core.Event) error {
-	typ, payload, err := core.Encode(ev)
-	if err != nil {
-		return err
-	}
-	seq := s.lastSeq + 1
-	h := chainHash(s.lastHash, seq, typ, payload)
-	r := Record{Seq: seq, Type: typ, Payload: payload, Prev: s.lastHash, Hash: h}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	if _, err := s.file.Write(b); err != nil {
-		return err
-	}
-	s.bytes += int64(len(b))
-	s.lastSeq = seq
-	s.lastHash = h
-	return nil
+func (s *Store) Sync() error { return s.file.Sync() }
+func (s *Store) Close() error {
+	_ = s.file.Sync()
+	return s.file.Close()
 }
-
-func (s *Store) Sync() error     { return s.file.Sync() }
-func (s *Store) Close() error    { return s.file.Close() }
 func (s *Store) LastSeq() uint64 { return s.lastSeq }
 func (s *Store) Bytes() int64    { return s.bytes }

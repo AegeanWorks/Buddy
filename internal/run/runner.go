@@ -60,11 +60,19 @@ func (r *Runner) Stalls() uint64 { return r.stalls }
 // Tick runs one iteration at time now. It returns a non-nil error only on a fatal
 // append failure (the caller should shut down with a non-zero exit).
 func (r *Runner) Tick(now time.Time) error {
+	// A halted or sealed organism must not tick: no appends, no self-tuning, no
+	// sensing. It waits for an operator Resume (or a fresh state dir when sealed).
+	if r.sess.St.Dead {
+		return fmt.Errorf("halted: organism is sealed (Dead); waiting for a fresh state dir")
+	}
+	if r.sess.St.Mode == core.ModeHalt {
+		return fmt.Errorf("halted: waiting for resume")
+	}
 	// Log-size cap: stop before the log fills the disk.
 	if r.cfg.MaxLogBytes > 0 && r.store.Bytes() >= r.cfg.MaxLogBytes {
 		return r.halt(core.HaltBudget, "log size cap reached", now)
 	}
-	if r.sess.St.Mode == core.ModeAwake && !r.last.IsZero() {
+	if r.sess.St.Mode == core.ModeAwake && r.sess.St.TickCount > 0 && !r.last.IsZero() {
 		gap := now.Sub(r.last)
 		if gap > 2*r.interval {
 			r.stalls++
@@ -79,9 +87,11 @@ func (r *Runner) Tick(now time.Time) error {
 	evs = append(evs, sensed...)
 	dt := now.Sub(r.last)
 	if dt < 0 {
-		dt = 0
+		dt = 0 // backward clock jump: dt clamped, and do NOT move the reference back
 	}
-	r.last = now
+	if !now.Before(r.last) {
+		r.last = now
+	}
 	evs = append(evs, core.Tick{Ts: now.UnixMilli(), Dt: int64(dt)})
 
 	_, emitted, reqs := r.sess.Advance(evs)

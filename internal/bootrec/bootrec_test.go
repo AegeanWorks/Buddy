@@ -27,7 +27,7 @@ func TestCrashBetweenEffectAndAppend(t *testing.T) {
 	// logging EffectDone.
 	body := "2026-01-01T00:00:00Z | noticed h | felt energy=0.10 curiosity=0.20 | chose noticed | because novel item\n"
 	eff := effect.New(world)
-	req := core.EffectRequested{ID: "e-crash", Type: "write-journal", KindName: "noticed"}
+	req := core.EffectRequested{ID: "e-0000000000000c01", Type: "write-journal", KindName: "noticed"}
 	plan, err := eff.Plan(req, body)
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestCrashBetweenEffectAndAppend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Log only the plan (no EffectDone) — the crash state.
+	// Log only the plan (no EffectDone) â€” the crash state.
 	if err := s.AppendGroup([]core.Event{
 		core.Genesis{OrganismID: "buddy-crash"},
 		core.EffectPlanned{ID: plan.ID, Type: plan.Type, Path: plan.Path, ContentHash: plan.ContentHash},

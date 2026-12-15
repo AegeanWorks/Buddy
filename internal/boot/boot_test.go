@@ -40,3 +40,25 @@ func TestRecoverNoPlans(t *testing.T) {
 		t.Fatalf("expected none, got %d", len(out))
 	}
 }
+
+// Recovery events must be emitted in a deterministic (sorted-by-ID) order, because
+// their seq positions depend on the order and replay has to be identical.
+func TestRecoverOrphansDeterministicOrder(t *testing.T) {
+	events := []core.Event{
+		core.EffectPlanned{ID: "e-0000000000000003", Path: "/j/3", ContentHash: "h3"},
+		core.EffectPlanned{ID: "e-0000000000000001", Path: "/j/1", ContentHash: "h1"},
+		core.EffectPlanned{ID: "e-0000000000000002", Path: "/j/2", ContentHash: "h2"},
+	}
+	first := boot.RecoverOrphans(events, func(string, string) bool { return false })
+	for i := 0; i < 20; i++ {
+		again := boot.RecoverOrphans(events, func(string, string) bool { return false })
+		for j := range first {
+			if first[j].(core.EffectDone).ID != again[j].(core.EffectDone).ID {
+				t.Fatalf("recovery order is not deterministic: %v vs %v", first, again)
+			}
+		}
+	}
+	if got := first[0].(core.EffectDone).ID; got != "e-0000000000000001" {
+		t.Fatalf("expected sorted order starting at ...0001, got %s", got)
+	}
+}

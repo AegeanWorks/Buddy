@@ -26,7 +26,8 @@ func (g *Governor) Allow(req core.EffectRequested, now time.Time) error {
 	if req.Type != "write-journal" {
 		return fmt.Errorf("effect type %q not allowlisted", req.Type)
 	}
-	if now.Sub(g.windowStart) >= time.Minute {
+	// A backward clock jump must not freeze the minute window forever.
+	if now.Before(g.windowStart) || now.Sub(g.windowStart) >= time.Minute {
 		g.windowStart = now
 		g.windowCount = 0
 	}

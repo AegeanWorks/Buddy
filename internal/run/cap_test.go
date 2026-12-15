@@ -28,3 +28,19 @@ func TestLogSizeCapHalts(t *testing.T) {
 		t.Fatalf("halt not idempotent: log grew from %d to %d", seqBefore, h.store.LastSeq())
 	}
 }
+
+// A halted/sealed organism must refuse ticks: no appends, no state change.
+func TestTickRefusedWhileHalted(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	// Force halt through the reducer by appending Halted via the runner? Simpler:
+	// drive the session state via Reduce on a Halted event.
+	h.sess.St, _, _ = core.Reduce(h.cfg, h.sess.St, []core.Event{core.Halted{Reason: core.HaltVeto}})
+	seqBefore := h.store.LastSeq()
+	if err := r.Tick(h.clk.Now()); err == nil {
+		t.Fatalf("expected Tick to refuse a halted organism")
+	}
+	if h.store.LastSeq() != seqBefore {
+		t.Fatalf("halted tick must not append: %d -> %d", seqBefore, h.store.LastSeq())
+	}
+}
