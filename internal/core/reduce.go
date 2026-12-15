@@ -199,7 +199,11 @@ func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg conf
 			s.PredPending = false
 		}
 	}
-	if s.Mode == ModeAwake && !s.PredPending {
+	// Arm a fresh forecast only on a settled tick: never on a tick that just did a
+	// meaningful action, because its EffectDone arrives on the NEXT event and resets
+	// the idle clock — arming now would orphan the forecast (it would time out). This
+	// was the source of spurious "predicted self, stayed idle" timeouts.
+	if s.Mode == ModeAwake && !s.PredPending && !did {
 		p := PredictNext(cfg, *s)
 		eta := p.ETASeconds
 		if eta < 0 || eta >= 1e9 {
@@ -207,8 +211,7 @@ func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg conf
 		}
 		s.PredAction = p.Action
 		// Generous grace: the forecast is about WHICH action comes next, not a split
-		// second. A timeout means genuinely stuck, not a few seconds late — otherwise
-		// small ETAs produce false "misses" that make calibration meaningless.
+		// second. A timeout means genuinely stuck, not a few seconds late.
 		s.PredDeadlineMs = nowMs + int64(eta*1000) + 60_000
 		s.PredPending = true
 	}

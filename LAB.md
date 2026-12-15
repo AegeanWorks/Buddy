@@ -75,3 +75,25 @@ Calibration after the fix: **68%** (up from 60%). The residual misses are genuin
 difficulty (stimulus timing), not a modeling bug. This is the intended shape of
 self-knowledge: improve the model where it is *wrong for a fixable reason*, keep honest
 about the rest.
+
+## Run 7 — the residual misses were still a bug (arming race)
+
+Diagnosed the remaining 32%: **6 spurious timeouts** ("predicted self, stayed idle")
++ 4 sleep-preemption races. The 6 were another ordering bug: the reducer armed a new
+forecast on the *same tick* a journal fired, but that tick's `EffectDone` arrives next
+and resets the idle clock, orphaning the forecast so it timed out.
+
+Fix: arm a fresh forecast **only on a settled tick** (`!did` — not on a tick that just
+did a meaningful action). After the fix:
+
+- **Calm world: 25/25 = 100%.** Honest and meaningful: nothing external surprises it, and
+  its forecast is literally the same deterministic cascade it runs.
+- **With injected surprises: 96%** (misses reappear) — the metric has teeth; it responds
+  to genuine unpredictability, not rigged.
+
+The mechanism stays falsifiable: `TestPredictionCanBeWrong` (forced impossible prediction
+→ miss) and the new `TestCalmWorldSelfPredictionIsAccurate` (regression guard: calm-world
+accuracy must stay ≥90%).
+
+Framing worth keeping: *in a world that doesn't surprise me, I know exactly what I will
+do; surprises are the only thing that makes me wrong about myself.*

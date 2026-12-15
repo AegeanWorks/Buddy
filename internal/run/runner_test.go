@@ -109,3 +109,27 @@ func TestGoldenTireAndWake(t *testing.T) {
 	}
 	t.Fatalf("never completed sleep->wake cycle (mode=%d, energy=%.2f)", h.sess.St.Mode, h.sess.St.Energy.Deficit)
 }
+
+// In a calm world (no external surprises) a deterministic organism should know
+// its own next action almost always. This is a regression guard: an earlier bug
+// armed a forecast on the same tick a journal fired, which the following
+// EffectDone orphaned, producing spurious prediction timeouts (accuracy ~60%).
+func TestCalmWorldSelfPredictionIsAccurate(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	for i := 0; i < 4000; i++ {
+		if err := r.Tick(h.clk.Now()); err != nil {
+			t.Fatalf("tick %d: %v", i, err)
+		}
+		h.clk.Advance(500 * time.Millisecond)
+	}
+	total := h.sess.St.PredHits + h.sess.St.PredMisses
+	if total < 10 {
+		t.Fatalf("too few predictions resolved (%d) to judge accuracy", total)
+	}
+	acc := 100.0 * float64(h.sess.St.PredHits) / float64(total)
+	t.Logf("calm-world self-prediction: %d/%d = %.0f%%", h.sess.St.PredHits, total, acc)
+	if acc < 90 {
+		t.Fatalf("calm-world self-prediction too low: %.0f%% (regression in forecast arming?)", acc)
+	}
+}
