@@ -29,6 +29,7 @@ type Facts struct {
 	PredHits       uint64
 	PredMisses     uint64
 	TunedCount     uint64
+	LogTruncations uint64
 	NoticeThrNow   float64
 	Briefings      uint64
 	ResumeNotes    uint64
@@ -57,6 +58,7 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		PredHits:       st.PredHits,
 		PredMisses:     st.PredMisses,
 		TunedCount:     st.TunedCount,
+		LogTruncations: st.LogTruncations,
 		NoticeThrNow:   core.EffectiveNoticeThr(cfg, st),
 		Briefings:      st.Briefings,
 		ResumeNotes:    st.ResumeNotes,
@@ -85,6 +87,9 @@ func Render(f Facts, cfg config.Config) string {
 		state = "HALTED"
 	}
 	fmt.Fprintf(&b, "  self:  %s, log chain length %d\n", state, f.ChainSeq)
+	if f.LogTruncations > 0 {
+		fmt.Fprintf(&b, "  scar:  survived %d log tear(s) - a torn tail was cut and the chain resumed\n", f.LogTruncations)
+	}
 	if total := f.PredHits + f.PredMisses; total > 0 {
 		acc := 100.0 * float64(f.PredHits) / float64(total)
 		fmt.Fprintf(&b, "  know:  predicted my own next action %d/%d correctly (%.0f%%)\n", f.PredHits, total, acc)

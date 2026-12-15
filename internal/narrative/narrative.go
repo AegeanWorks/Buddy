@@ -43,26 +43,30 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		n.Claims = append(n.Claims, Claim{Text: text, Cites: cites})
 	}
 
-	// Identity — from the genesis record.
+	// Identity — from the genesis record. Claims are only emitted with a real
+	// citation: a claim that cannot point at the log is an assertion, not knowledge.
+	var genesisSeq uint64
+	var haveGenesis bool
 	for _, r := range recs {
 		if g, ok := r.Event.(core.Genesis); ok {
+			genesisSeq = r.Seq
+			haveGenesis = true
 			add(fmt.Sprintf("I am %s (%s), and my beginning is recorded at seq %d.", g.OrganismID, g.SoftIdentity, r.Seq), r.Seq)
 			break
 		}
 	}
-
-	// Disposition — from my constitution (config), anchored at the genesis seq.
-	var genesisSeq uint64
-	for _, r := range recs {
-		if _, ok := r.Event.(core.Genesis); ok {
-			genesisSeq = r.Seq
-			break
-		}
+	// anchor is a real seq to cite for constitution/state claims (genesis when
+	// present, else the first record; no anchor -> those claims are omitted).
+	anchor := genesisSeq
+	if !haveGenesis && len(recs) > 0 {
+		anchor = recs[0].Seq
 	}
-	add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, cfg.NoticeThr), genesisSeq)
+	if anchor > 0 {
+		add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, cfg.NoticeThr), anchor)
+	}
 
 	// History — folded facts, citing the records that produced them.
-	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs []uint64
+	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
 	for _, r := range recs {
 		switch r.Event.(type) {
 		case core.EffectDone:
@@ -77,14 +81,16 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			ignoredSeqs = append(ignoredSeqs, r.Seq)
 		case core.ParamTuned:
 			tunedSeqs = append(tunedSeqs, r.Seq)
+		case core.LogTruncated:
+			truncSeqs = append(truncSeqs, r.Seq)
 		}
 	}
 
 	if len(journalSeqs) > 0 {
 		latest := journalSeqs[len(journalSeqs)-1]
 		add(fmt.Sprintf("I have journalled %d time(s); my most recent entry is logged at seq %d.", len(journalSeqs), latest), latest)
-	} else {
-		add("I have not journalled anything yet.", genesisSeq)
+	} else if anchor > 0 {
+		add("I have not journalled anything yet.", anchor)
 	}
 	// Sleeps are now a first-class record (Slept), not inferred from Wake counts.
 	if len(sleepSeqs) > 0 {
@@ -99,15 +105,18 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		add(fmt.Sprintf("I have retuned my own sensitivity %d time(s); I now notice at salience>=%.2f (last change at seq %d).",
 			len(tunedSeqs), thr, tunedSeqs[len(tunedSeqs)-1]), tunedSeqs[len(tunedSeqs)-1])
 	}
+	if len(truncSeqs) > 0 {
+		add(fmt.Sprintf("A torn tail of my log was cut %d time(s) and the chain resumed; the last cut is logged at seq %d.",
+			len(truncSeqs), truncSeqs[len(truncSeqs)-1]), truncSeqs[len(truncSeqs)-1])
+	}
 
 	// Present + forecast — from state, cited to the latest record.
-	var latestSeq uint64
 	if len(recs) > 0 {
-		latestSeq = recs[len(recs)-1].Seq
+		latestSeq := recs[len(recs)-1].Seq
+		p := core.PredictNext(cfg, st)
+		add(fmt.Sprintf("Right now I am %s with energy %.2f and curiosity %.2f; next I expect to %s.",
+			modeName(st.Mode), st.Energy.Deficit, st.Curiosity.Deficit, actionName(p.Action)), latestSeq)
 	}
-	p := core.PredictNext(cfg, st)
-	add(fmt.Sprintf("Right now I am %s with energy %.2f and curiosity %.2f; next I expect to %s.",
-		modeName(st.Mode), st.Energy.Deficit, st.Curiosity.Deficit, actionName(p.Action)), latestSeq)
 
 	return n
 }

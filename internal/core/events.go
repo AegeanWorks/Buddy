@@ -101,6 +101,14 @@ type ClockJump struct {
 	Dt int64 `json:"dt"`
 }
 
+// LogTruncated records the one sanctioned cut (P8): a torn/corrupt tail of the
+// event log was cut off on boot, so the chain resumes from the last valid record.
+// It is logged so the cut itself is part of the (now shorter) valid history.
+type LogTruncated struct {
+	BytesRemoved int64  `json:"bytes_removed"`
+	ResumedAtSeq uint64 `json:"resumed_at_seq"`
+}
+
 // PredictionChecked is a LOG-ONLY record: it documents that a forecast was
 // verified, but it never mutates state when folded (the check itself is applied
 // inline during the Tick that resolves it). Exempt from reducer-delta by design.
@@ -127,4 +135,5 @@ func (Briefing) Kind() string          { return "Briefing" }
 func (ResumeNote) Kind() string        { return "ResumeNote" }
 func (Dead) Kind() string              { return "Dead" }
 func (ClockJump) Kind() string         { return "ClockJump" }
+func (LogTruncated) Kind() string      { return "LogTruncated" }
 func (PredictionChecked) Kind() string { return "PredictionChecked" }

@@ -59,6 +59,7 @@ func TestReducerDelta(t *testing.T) {
 		{"Wake", []core.Event{bigTick}, core.Wake{Cause: core.CauseScheduled}},
 		{"Slept", nil, core.Slept{Energy: 0.9}},
 		{"ParamTuned", nil, core.ParamTuned{Param: "notice_thr", From: 0.5, To: 0.55, Reason: "tempo-high"}},
+		{"LogTruncated", nil, core.LogTruncated{BytesRemoved: 12, ResumedAtSeq: 5}},
 		{"Resume", []core.Event{core.Halted{}}, core.Resume{Cause: core.CauseOperator}},
 	}
 	for _, c := range cases {

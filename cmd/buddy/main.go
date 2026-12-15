@@ -176,9 +176,20 @@ func loadWrite(p *paths) (config.Config, core.State, *store.Store, error) {
 	}
 	st, _, _ := core.Reduce(cfg, core.NewState(), evs)
 
+	sess := session.New(cfg, st)
+	// A torn/corrupt tail was cut off by store.Open: log the one sanctioned cut
+	// (LogTruncated) so the cut itself is part of the valid history.
+	if removed := s.TruncatedBytes(); removed > 0 {
+		ev := core.LogTruncated{BytesRemoved: removed, ResumedAtSeq: s.LastSeq()}
+		_, em, _ := sess.Advance([]core.Event{ev})
+		if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
+			s.Close()
+			return cfg, core.State{}, nil, err
+		}
+	}
+
 	// Reconcile effects planned but never confirmed (crash between effect and
 	// append), by checking the artifact against its planned hash.
-	sess := session.New(cfg, st)
 	if _, _, err := bootrec.Reconcile(sess, s, evs, effect.ArtifactMatches); err != nil {
 		s.Close()
 		return cfg, core.State{}, nil, err

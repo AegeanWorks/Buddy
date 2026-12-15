@@ -61,6 +61,10 @@ type State struct {
 
 	JournalRefs []Ref `json:"journal_refs"`
 
+	// Bounded dedupe of applied EffectDone ids (idempotent EffectDone).
+	AppliedIDs   map[string]bool `json:"applied_ids"`
+	AppliedOrder []string        `json:"applied_order"`
+
 	TickCount     uint64  `json:"tick_count"`
 	IdleTicks     int     `json:"idle_ticks"`
 	IdleSeconds   float64 `json:"idle_seconds"`  // real elapsed quiet time (dt-based), cadence-independent
@@ -82,6 +86,7 @@ type State struct {
 
 	NovelIgnoredCount uint64 `json:"novel_ignored_count"`
 	ClockJumpCount    uint64 `json:"clock_jump_count"`
+	LogTruncations    uint64 `json:"log_truncations"`
 	Briefings         uint64 `json:"briefings"`
 	ResumeNotes       uint64 `json:"resume_notes"`
 	Planned           uint64 `json:"planned"`
@@ -103,9 +108,11 @@ func NewState() State {
 		Mode: ModeAwake,
 		// A newborn is maximally curious: curiosity starts at 1.0 so novelty is
 		// salient from the first moment, and drops as things are noticed.
-		Curiosity: Drive{Deficit: 1.0},
-		Seen:      map[string]uint64{},
-		SeenOrder: nil,
+		Curiosity:    Drive{Deficit: 1.0},
+		Seen:         map[string]uint64{},
+		SeenOrder:    nil,
+		AppliedIDs:   map[string]bool{},
+		AppliedOrder: nil,
 	}
 }
 
@@ -122,6 +129,15 @@ func (s State) Clone() State {
 	}
 	if s.JournalRefs != nil {
 		c.JournalRefs = append([]Ref(nil), s.JournalRefs...)
+	}
+	if s.AppliedIDs != nil {
+		c.AppliedIDs = make(map[string]bool, len(s.AppliedIDs))
+		for k, v := range s.AppliedIDs {
+			c.AppliedIDs[k] = v
+		}
+	}
+	if s.AppliedOrder != nil {
+		c.AppliedOrder = append([]string(nil), s.AppliedOrder...)
 	}
 	return c
 }

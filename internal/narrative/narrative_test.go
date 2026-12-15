@@ -79,3 +79,44 @@ func indexOf(s, sub string) int {
 	}
 	return -1
 }
+
+// A log without a Genesis record must not make claims cited to a nonexistent
+// seq 0: claims are only emitted with a real citation.
+func TestNarrativeEmptyAndNoGenesisLogs(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "x"
+	// empty log: no claims at all
+	if n := narrative.Build(cfg, nil, st); len(n.Claims) != 0 {
+		t.Fatalf("empty log should produce no claims, got %d", len(n.Claims))
+	}
+	// log that starts at seq 5 (no genesis in the window): any claim must cite a
+	// real seq (5+), never 0.
+	recs := []store.Sequenced{{Seq: 5, Kind: "Tick", Event: core.Tick{Ts: 1, Dt: 1}}}
+	n := narrative.Build(cfg, recs, st)
+	for _, c := range n.Claims {
+		if len(c.Cites) == 0 {
+			t.Errorf("uncited claim: %q", c.Text)
+		}
+		for _, s := range c.Cites {
+			if s == 0 {
+				t.Errorf("claim cites nonexistent seq 0: %q", c.Text)
+			}
+		}
+	}
+}
+
+// A LogTruncated record yields a cited claim about the sanctioned cut.
+func TestNarrativeMentionsLogTruncation(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "x"
+	recs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "x", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "LogTruncated", Event: core.LogTruncated{BytesRemoved: 42, ResumedAtSeq: 1}},
+	}
+	out := narrative.Render(narrative.Build(cfg, recs, st))
+	if !contains(out, "torn tail") {
+		t.Fatalf("narrative should mention the log truncation:\n%s", out)
+	}
+}

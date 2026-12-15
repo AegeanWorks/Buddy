@@ -12,6 +12,7 @@ import (
 
 const (
 	journalRefCap       = 3
+	appliedIDCap        = 256
 	energySetpoint      = 0.2
 	curiositySetpoint   = 0.0
 	noveltyHalfLifeS    = 3600.0
@@ -76,6 +77,22 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.Planned++
 
 		case EffectDone:
+			// Idempotent per effect ID: a duplicate EffectDone (e.g. from a
+			// duplicated/corrupt log tail) must not double-count the journal,
+			// re-satisfy curiosity or reset idle again.
+			if s.AppliedIDs == nil {
+				s.AppliedIDs = map[string]bool{}
+			}
+			if s.AppliedIDs[e.ID] {
+				break
+			}
+			s.AppliedIDs[e.ID] = true
+			s.AppliedOrder = append(s.AppliedOrder, e.ID)
+			if len(s.AppliedOrder) > appliedIDCap {
+				drop := s.AppliedOrder[0]
+				s.AppliedOrder = s.AppliedOrder[1:]
+				delete(s.AppliedIDs, drop)
+			}
 			if e.OK {
 				s.JournalRefs = append(s.JournalRefs, Ref{Hash: e.Hash, Seq: s.TickCount})
 				if len(s.JournalRefs) > journalRefCap {
@@ -197,7 +214,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Resume:
-			if s.Mode == ModeHalt {
+			// Resume exits Halt only: a sealed (Dead) organism is terminal and can
+			// never be revived by a resume event.
+			if s.Mode == ModeHalt && !s.Dead {
 				s.Mode = ModeAwake
 			}
 
@@ -216,6 +235,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 
 		case ClockJump:
 			s.ClockJumpCount++
+
+		case LogTruncated:
+			s.LogTruncations++
 		}
 	}
 	return s, emitted, effects

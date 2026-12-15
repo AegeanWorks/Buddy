@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -25,11 +24,12 @@ type Record struct {
 }
 
 type Store struct {
-	path     string
-	file     *os.File
-	lastSeq  uint64
-	lastHash string
-	bytes    int64
+	path      string
+	file      *os.File
+	lastSeq   uint64
+	lastHash  string
+	bytes     int64
+	truncated int64
 }
 
 func chainHash(prev string, seq uint64, typ string, payload []byte) string {
@@ -45,23 +45,53 @@ func chainHash(prev string, seq uint64, typ string, payload []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// Open opens the log for appending. Interior corruption is a hard error; a torn
+// or corrupt TAIL (the last record incomplete / not chaining) is the one sanctioned
+// cut (P8): the tail is truncated to the last valid record and the amount removed
+// is reported via TruncatedBytes so boot can log a LogTruncated event.
 func Open(path string) (*Store, []core.Event, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, nil, err
 	}
-	events, lastSeq, lastHash, err := readVerify(path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, nil, err
+		}
+		data = nil
+	}
+	recs, lastSeq, lastHash, torn, err := scanLog(data)
 	if err != nil {
 		return nil, nil, err
+	}
+	var newSize int64
+	if torn > 0 {
+		newSize = int64(len(data)) - torn
+		// Truncate by path BEFORE opening the append handle: on Windows an
+		// O_APPEND handle lacks FILE_WRITE_DATA, so f.Truncate is denied.
+		if err := os.Truncate(path, newSize); err != nil {
+			return nil, nil, fmt.Errorf("truncate torn tail: %w", err)
+		}
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, nil, err
 	}
 	var size int64
-	if fi, err := f.Stat(); err == nil {
+	if torn > 0 {
+		size = newSize
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return nil, nil, err
+		}
+	} else if fi, err := f.Stat(); err == nil {
 		size = fi.Size()
 	}
-	return &Store{path: path, file: f, lastSeq: lastSeq, lastHash: lastHash, bytes: size}, events, nil
+	events := make([]core.Event, len(recs))
+	for i, r := range recs {
+		events[i] = r.Event
+	}
+	return &Store{path: path, file: f, lastSeq: lastSeq, lastHash: lastHash, bytes: size, truncated: torn}, events, nil
 }
 
 func readVerify(path string) ([]core.Event, uint64, string, error) {
@@ -84,7 +114,8 @@ type Sequenced struct {
 }
 
 // ReadSequenced re-reads and verifies the log, returning records with their seq.
-// Narrative and other views use this to cite exact positions.
+// It is lenient about a torn tail (returns the valid prefix) and never writes:
+// read-only views must not mutate the log.
 func ReadSequenced(path string) ([]Sequenced, error) {
 	seqs, _, _, err := readSequenced(path)
 	return seqs, err
@@ -98,42 +129,74 @@ func readSequenced(path string) ([]Sequenced, uint64, string, error) {
 		}
 		return nil, 0, "", err
 	}
-	var out []Sequenced
-	var lastSeq uint64
-	lastHash := genesisPrev
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64*1024), 8<<20)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var r Record
-		if err := json.Unmarshal(line, &r); err != nil {
-			return nil, 0, "", fmt.Errorf("parse record at seq %d: %w", lastSeq+1, err)
-		}
-		if r.Seq != lastSeq+1 {
-			return nil, 0, "", fmt.Errorf("seq gap: got %d want %d", r.Seq, lastSeq+1)
-		}
-		want := chainHash(lastHash, r.Seq, r.Type, r.Payload)
-		if want != r.Hash {
-			return nil, 0, "", fmt.Errorf("hash mismatch at seq %d", r.Seq)
-		}
-		if r.Prev != lastHash {
-			return nil, 0, "", fmt.Errorf("prev mismatch at seq %d", r.Seq)
-		}
-		ev, err := core.Decode(r.Type, r.Payload)
-		if err != nil {
-			return nil, 0, "", err
-		}
-		out = append(out, Sequenced{Seq: r.Seq, Kind: r.Type, Event: ev})
-		lastSeq = r.Seq
-		lastHash = r.Hash
+	recs, lastSeq, lastHash, _, err := scanLog(data)
+	return recs, lastSeq, lastHash, err
+}
+
+// parseRecord validates one log line against the chain (seq continuity, hash,
+// prev link) and decodes its event. Returns the verified record and its hash.
+func parseRecord(line []byte, lastSeq uint64, lastHash string) (Sequenced, string, error) {
+	var r Record
+	if err := json.Unmarshal(line, &r); err != nil {
+		return Sequenced{}, "", fmt.Errorf("parse record at seq %d: %w", lastSeq+1, err)
 	}
-	if err := sc.Err(); err != nil {
-		return nil, 0, "", err
+	if r.Seq != lastSeq+1 {
+		return Sequenced{}, "", fmt.Errorf("seq gap: got %d want %d", r.Seq, lastSeq+1)
 	}
-	return out, lastSeq, lastHash, nil
+	want := chainHash(lastHash, r.Seq, r.Type, r.Payload)
+	if want != r.Hash {
+		return Sequenced{}, "", fmt.Errorf("hash mismatch at seq %d", r.Seq)
+	}
+	if r.Prev != lastHash {
+		return Sequenced{}, "", fmt.Errorf("prev mismatch at seq %d", r.Seq)
+	}
+	ev, err := core.Decode(r.Type, r.Payload)
+	if err != nil {
+		return Sequenced{}, "", err
+	}
+	return Sequenced{Seq: r.Seq, Kind: r.Type, Event: ev}, r.Hash, nil
+}
+
+// scanLog parses and verifies the log bytes. Interior corruption (a bad record
+// with more records after it) is a hard error. A torn/corrupt TAIL returns the
+// valid prefix plus tornBytes > 0 with err == nil; the caller decides whether to
+// truncate (Open) or ignore (read-only).
+//
+// A final line without a terminating '\n' is always treated as torn: the writer
+// always terminates a record with '\n', so an unterminated last line is an
+// incomplete write.
+func scanLog(data []byte) (recs []Sequenced, lastSeq uint64, lastHash string, tornBytes int64, err error) {
+	lastHash = genesisPrev
+	pos := 0
+	for pos < len(data) {
+		nl := bytes.IndexByte(data[pos:], '\n')
+		var line []byte
+		if nl < 0 {
+			line = data[pos:]
+		} else {
+			line = data[pos : pos+nl]
+		}
+		if len(line) == 0 {
+			return nil, 0, "", 0, fmt.Errorf("empty record line at offset %d", pos)
+		}
+		if nl < 0 {
+			return recs, lastSeq, lastHash, int64(len(data) - pos), nil
+		}
+		next := pos + nl + 1
+		s, hash, perr := parseRecord(line, lastSeq, lastHash)
+		if perr != nil {
+			if next >= len(data) {
+				// failure on the final line: a torn or corrupt tail, recoverable
+				// by cutting it off
+				return recs, lastSeq, lastHash, int64(len(data) - pos), nil
+			}
+			return nil, 0, "", 0, perr
+		}
+		recs = append(recs, s)
+		lastSeq, lastHash = s.Seq, hash
+		pos = next
+	}
+	return recs, lastSeq, lastHash, 0, nil
 }
 
 // AppendGroup appends every record of a group in ONE write so a crash mid-group
@@ -187,3 +250,7 @@ func (s *Store) Close() error {
 }
 func (s *Store) LastSeq() uint64 { return s.lastSeq }
 func (s *Store) Bytes() int64    { return s.bytes }
+
+// TruncatedBytes reports how many bytes of a torn tail were cut off when this
+// store was opened (0 if the log was clean). Boot logs a LogTruncated event.
+func (s *Store) TruncatedBytes() int64 { return s.truncated }

@@ -94,3 +94,77 @@ func TestReadModelDoesNotWrite(t *testing.T) {
 		t.Fatalf("expected exactly one reconciliation record: %d -> %d", len(before), len(final))
 	}
 }
+
+// A torn tail (crash mid-write) is recovered by the write path: store.Open cuts it
+// off and loadWrite logs a LogTruncated event (the one sanctioned cut). The read
+// path tolerates the torn tail WITHOUT writing or truncating.
+func TestTornTailRecoveredAndLogged(t *testing.T) {
+	dir := t.TempDir()
+	world := filepath.Join(dir, "world")
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := &paths{dir: stateDir, world: world}
+
+	s, _, err := store.Open(eventsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{
+		core.Genesis{OrganismID: "torn"},
+		core.Tick{Ts: 1, Dt: 1},
+	}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// append a torn partial record (crash mid-write)
+	raw, err := os.ReadFile(eventsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	torn := []byte(`{"seq":3,"type":"Tick","payload":{"ts":2`)
+	if err := os.WriteFile(eventsPath(stateDir), append(raw, torn...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// read path: returns the valid prefix, does NOT truncate the file
+	_, _, recs, err := readModel(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("readModel should return the 2 valid records, got %d", len(recs))
+	}
+	afterRead, err := os.ReadFile(eventsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterRead) != len(raw)+len(torn) {
+		t.Fatalf("readModel must not truncate the log")
+	}
+
+	// write path (under the lock): truncates the torn tail and logs LogTruncated
+	lock, err := store.AcquireLock(filepath.Join(stateDir, "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	_, st, s2, err := loadWrite(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if st.LogTruncations != 1 {
+		t.Fatalf("expected LogTruncations=1 after torn-tail boot, got %d", st.LogTruncations)
+	}
+	final, err := store.ReadSequenced(eventsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := final[len(final)-1]
+	if last.Kind != "LogTruncated" {
+		t.Fatalf("expected the last record to be LogTruncated, got %s", last.Kind)
+	}
+}

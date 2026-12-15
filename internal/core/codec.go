@@ -64,6 +64,9 @@ func Decode(kind string, payload []byte) (Event, error) {
 	case "ClockJump":
 		var v ClockJump
 		return v, json.Unmarshal(payload, &v)
+	case "LogTruncated":
+		var v LogTruncated
+		return v, json.Unmarshal(payload, &v)
 	case "PredictionChecked":
 		var v PredictionChecked
 		return v, json.Unmarshal(payload, &v)

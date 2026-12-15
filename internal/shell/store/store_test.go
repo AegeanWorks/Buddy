@@ -60,7 +60,7 @@ func TestSequenceGapDetected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 1, Dt: 1}, core.Tick{Ts: 2, Dt: 1}}, nil, true); err != nil {
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 1, Dt: 1}, core.Tick{Ts: 2, Dt: 1}, core.Tick{Ts: 3, Dt: 1}}, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -69,17 +69,161 @@ func TestSequenceGapDetected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// drop the first line -> seq becomes 2..0 gap
+	// drop the FIRST of three lines: the remaining records start at seq 2, which is
+	// an INTERIOR gap (more records follow) -> hard corruption error, not a tail.
 	lines := splitLines(b)
-	if len(lines) < 2 {
-		t.Fatalf("expected >=2 lines")
+	if len(lines) < 3 {
+		t.Fatalf("expected >=3 lines")
 	}
-	if err := os.WriteFile(path, lines[1], 0o644); err != nil {
+	if err := os.WriteFile(path, append(lines[1], lines[2]...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := store.Open(path); err == nil {
-		t.Fatalf("expected corruption error for seq gap")
+		t.Fatalf("expected corruption error for interior seq gap")
 	}
+}
+
+// A torn tail (crash mid-write) is the one sanctioned cut: Open succeeds with the
+// valid prefix, reports how many bytes were cut, and truncates the file so the
+// chain can continue cleanly.
+func TestTornTailTruncatedAndReported(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.log")
+	s, _, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{
+		core.Genesis{OrganismID: "g"},
+		core.Tick{Ts: 1, Dt: 1},
+		core.Tick{Ts: 2, Dt: 1},
+	}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// simulate a crash mid-write: a partial record with no terminating newline
+	torn := []byte(`{"seq":4,"type":"Tick","payload":{"ts":3`)
+	if err := os.WriteFile(path, append(append([]byte{}, valid...), torn...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, evs, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("Open should recover a torn tail, got %v", err)
+	}
+	defer s2.Close()
+	if len(evs) != 3 {
+		t.Fatalf("expected the 3 valid records, got %d", len(evs))
+	}
+	if got, want := s2.TruncatedBytes(), int64(len(torn)); got != want {
+		t.Fatalf("TruncatedBytes = %d, want %d", got, want)
+	}
+	// The file must now be exactly the valid prefix, so the next append chains on.
+	if err := s2.AppendGroup([]core.Event{core.Tick{Ts: 3, Dt: 1}}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+	s3, evs3, err := store.Open(path)
+	if err != nil || len(evs3) != 4 {
+		if s3 != nil {
+			s3.Close()
+		}
+		t.Fatalf("after truncation+append expected 4 valid events, got %d (err=%v)", len(evs3), err)
+	}
+	s3.Close()
+}
+
+// A corrupt final record (bad hash) is also a recoverable tail cut.
+func TestCorruptFinalRecordIsTailCut(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.log")
+	s, _, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 1, Dt: 1}, core.Tick{Ts: 2, Dt: 1}}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// flip a byte inside the LAST line (payload) so its hash no longer matches
+	idx := len(b) - 5
+	b[idx] ^= 0x01
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s2, evs, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("corrupt LAST record should be cut as tail, got %v", err)
+	}
+	defer s2.Close()
+	if len(evs) != 1 {
+		t.Fatalf("expected 1 valid record after tail cut, got %d", len(evs))
+	}
+	if s2.TruncatedBytes() == 0 {
+		t.Fatalf("expected TruncatedBytes > 0")
+	}
+}
+
+// Interior corruption (a bad record with valid records after it) is a hard error:
+// we do NOT silently cut the middle of history.
+func TestCorruptInteriorRecordFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.log")
+	s, _, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 1, Dt: 1}, core.Tick{Ts: 2, Dt: 1}, core.Tick{Ts: 3, Dt: 1}}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := splitLines(b)
+	if len(lines) < 3 {
+		t.Fatalf("expected 3 lines")
+	}
+	// corrupt a byte in the MIDDLE line
+	mid := lines[1]
+	mid[len(mid)-4] ^= 0x01
+	if err := os.WriteFile(path, append(append(lines[0], mid...), lines[2]...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Open(path); err == nil {
+		t.Fatalf("interior corruption must be a hard error")
+	}
+}
+
+// Lock: a second AcquireLock fails while held; Release frees it.
+func TestLockDoubleAcquireFailsAndReleaseFrees(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	l1, err := store.AcquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AcquireLock(path); err == nil {
+		t.Fatalf("second acquire must fail while lock is held")
+	}
+	if err := l1.Release(); err != nil {
+		t.Fatal(err)
+	}
+	l2, err := store.AcquireLock(path)
+	if err != nil {
+		t.Fatalf("acquire after release should succeed: %v", err)
+	}
+	_ = l2.Release()
 }
 
 func splitLines(b []byte) [][]byte {

@@ -229,3 +229,48 @@ func TestPredictionTimeoutResolvesWhileAsleep(t *testing.T) {
 		t.Fatalf("expected a timeout PredictionChecked while asleep, emitted=%v", emitted)
 	}
 }
+
+// Dead is terminal: a Resume event must never revive a sealed organism, and a
+// sealed organism emits no effects on a tick.
+func TestDeadIsTerminal(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "dead"
+	st, _, _ = core.Reduce(cfg, st, []core.Event{core.Dead{Ts: 1}})
+	if !st.Dead || st.Mode != core.ModeHalt {
+		t.Fatalf("expected Dead+Halt, got dead=%v mode=%d", st.Dead, st.Mode)
+	}
+	st, _, _ = core.Reduce(cfg, st, []core.Event{core.Resume{Cause: core.CauseOperator}})
+	if !st.Dead || st.Mode != core.ModeHalt {
+		t.Fatalf("Resume must not revive a sealed organism: dead=%v mode=%d", st.Dead, st.Mode)
+	}
+	_, _, reqs := core.Reduce(cfg, st, []core.Event{core.Tick{Ts: 100, Dt: int64(1e9)}})
+	if len(reqs) != 0 {
+		t.Fatalf("sealed organism must emit no effects, got %d", len(reqs))
+	}
+}
+
+// EffectDone is idempotent per effect ID: a duplicate must not double-count the
+// journal or re-satisfy curiosity.
+func TestDuplicateEffectDoneIsIdempotent(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "dup"
+	st.Curiosity.Deficit = 1.0
+	st.LastAction = core.ActionNoticed
+	ev := core.EffectDone{ID: "e-0123456789abcdef", OK: true, Hash: "h1"}
+
+	first, _, _ := core.Reduce(cfg, st, []core.Event{ev})
+	if len(first.JournalRefs) != 1 {
+		t.Fatalf("expected 1 journal ref, got %d", len(first.JournalRefs))
+	}
+	once := first.Curiosity.Deficit
+
+	second, _, _ := core.Reduce(cfg, first, []core.Event{ev})
+	if len(second.JournalRefs) != 1 {
+		t.Fatalf("duplicate EffectDone must not add a journal ref: %d", len(second.JournalRefs))
+	}
+	if second.Curiosity.Deficit != once {
+		t.Fatalf("duplicate EffectDone must not re-satisfy curiosity: %.3f -> %.3f", once, second.Curiosity.Deficit)
+	}
+}
