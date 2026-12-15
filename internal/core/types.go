@@ -77,6 +77,14 @@ type State struct {
 	Planned           uint64 `json:"planned"`
 	SleepCount        uint64 `json:"sleep_count"`
 
+	// Prediction accountability: Buddy forecasts its next meaningful action and
+	// verifies it, so it can report how well it knows itself.
+	PredPending    bool   `json:"pred_pending"`
+	PredAction     Action `json:"pred_action"`
+	PredDeadlineMs int64  `json:"pred_deadline_ms"`
+	PredHits       uint64 `json:"pred_hits"`
+	PredMisses     uint64 `json:"pred_misses"`
+
 	Dead bool `json:"dead"`
 }
 

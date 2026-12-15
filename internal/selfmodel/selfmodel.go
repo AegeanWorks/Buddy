@@ -26,6 +26,8 @@ type Facts struct {
 	Sleeps         uint64
 	Journals       uint64
 	IgnoredNovel   uint64
+	PredHits       uint64
+	PredMisses     uint64
 	Briefings      uint64
 	ResumeNotes    uint64
 	ChainSeq       uint64
@@ -50,6 +52,8 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		Sleeps:         st.SleepCount,
 		Journals:       uint64(len(st.JournalRefs)),
 		IgnoredNovel:   st.NovelIgnoredCount,
+		PredHits:       st.PredHits,
+		PredMisses:     st.PredMisses,
 		Briefings:      st.Briefings,
 		ResumeNotes:    st.ResumeNotes,
 		ChainSeq:       chainSeq,
@@ -77,6 +81,10 @@ func Render(f Facts, cfg config.Config) string {
 		state = "HALTED"
 	}
 	fmt.Fprintf(&b, "  self:  %s, log chain length %d\n", state, f.ChainSeq)
+	if total := f.PredHits + f.PredMisses; total > 0 {
+		acc := 100.0 * float64(f.PredHits) / float64(total)
+		fmt.Fprintf(&b, "  know:  predicted my own next action %d/%d correctly (%.0f%%)\n", f.PredHits, total, acc)
+	}
 	return b.String()
 }
 

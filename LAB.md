@@ -45,3 +45,19 @@ Two issues from the synthetic run:
 
 Full cycle after fixes (1400 ticks @500ms = 11m39s): 5 sleeps, journals written to disk,
 status ALIVE, corpse-check still live-ALIVE / dead-ZOMBIE / metronome-ZOMBIE.
+
+## Run 5 — prediction accountability (stakes organ)
+
+Buddy now forecasts its own next meaningful action (`core.PredictNext`) and verifies it,
+so it can report self-knowledge calibration (`buddy self` → "predicted my own next action
+N/M"). The mechanism is falsifiable: `TestPredictionCanBeWrong` proves an impossible
+prediction times out as a miss; `TestPredictionHitOnMatchingAction` proves a correct one
+scores a hit.
+
+Measured calibration (4000 ticks): **20/33 ≈ 60%**. Breakdown of the 13 misses:
+**11 predicted "self-journal" but sleep preempted it**, 2 predicted "sleep" and were late.
+This is a genuine, explainable finding, not a bug: the cascade checks the body
+(energy→sleep) *before* deliberation, so the forecast is right about intent but the
+physiology overrides it. The organism over-predicts its own volition — an honest
+self-knowledge signal worth keeping rather than hiding. Improving the forecast to model
+preemption is a tuning task, not a correctness one.

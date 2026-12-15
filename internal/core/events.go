@@ -79,17 +79,28 @@ type ClockJump struct {
 	Dt int64 `json:"dt"`
 }
 
-func (Genesis) Kind() string         { return "Genesis" }
-func (Tick) Kind() string            { return "Tick" }
-func (Perceived) Kind() string       { return "Perceived" }
-func (NovelIgnored) Kind() string    { return "NovelIgnored" }
-func (EffectRequested) Kind() string { return "EffectRequested" }
-func (EffectPlanned) Kind() string   { return "EffectPlanned" }
-func (EffectDone) Kind() string      { return "EffectDone" }
-func (Wake) Kind() string            { return "Wake" }
-func (Resume) Kind() string          { return "Resume" }
-func (Halted) Kind() string          { return "Halted" }
-func (Briefing) Kind() string        { return "Briefing" }
-func (ResumeNote) Kind() string      { return "ResumeNote" }
-func (Dead) Kind() string            { return "Dead" }
-func (ClockJump) Kind() string       { return "ClockJump" }
+// PredictionChecked is a LOG-ONLY record: it documents that a forecast was
+// verified, but it never mutates state when folded (the check itself is applied
+// inline during the Tick that resolves it). Exempt from reducer-delta by design.
+type PredictionChecked struct {
+	Matched   bool   `json:"matched"`
+	Predicted Action `json:"predicted"`
+	Actual    Action `json:"actual"`
+	Reason    string `json:"reason"` // "action" or "timeout"
+}
+
+func (Genesis) Kind() string           { return "Genesis" }
+func (Tick) Kind() string              { return "Tick" }
+func (Perceived) Kind() string         { return "Perceived" }
+func (NovelIgnored) Kind() string      { return "NovelIgnored" }
+func (EffectRequested) Kind() string   { return "EffectRequested" }
+func (EffectPlanned) Kind() string     { return "EffectPlanned" }
+func (EffectDone) Kind() string        { return "EffectDone" }
+func (Wake) Kind() string              { return "Wake" }
+func (Resume) Kind() string            { return "Resume" }
+func (Halted) Kind() string            { return "Halted" }
+func (Briefing) Kind() string          { return "Briefing" }
+func (ResumeNote) Kind() string        { return "ResumeNote" }
+func (Dead) Kind() string              { return "Dead" }
+func (ClockJump) Kind() string         { return "ClockJump" }
+func (PredictionChecked) Kind() string { return "PredictionChecked" }

@@ -94,6 +94,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			dtSec := float64(dt) / 1e9
 			s.LivedSeconds += dtSec
 
+			meaningful := ActionIdle
+			didMeaningful := false
+
 			switch s.Mode {
 			case ModeAwake:
 				// Curiosity deficit rises with time (boredom) and is satisfied by
@@ -107,6 +110,8 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					s.Mode = ModeAsleep
 					s.SleepCount++
 					s.LastAction = ActionSleep
+					meaningful = ActionSleep
+					didMeaningful = true
 				}
 			case ModeAsleep:
 				s.Energy.Deficit = drives.RestoreAsleep(s.Energy.Deficit, dtSec, cfg.AsleepRestorePerSec, cfg.TimeScale)
@@ -116,7 +121,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				}
 			}
 
-			if s.Mode == ModeAwake {
+			if s.Mode == ModeAwake && !didMeaningful {
 				s.IdleTicks++
 				s.IdleSeconds += dtSec
 				act, req := s.deliberate(cfg, e.Ts)
@@ -124,7 +129,16 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				if req != nil {
 					effects = append(effects, *req)
 					emit(*req)
+					meaningful = act
+					didMeaningful = true
 				}
+			}
+
+			// Prediction accountability: verify the outstanding forecast, then arm a
+			// fresh one for what comes next. Resolved inline (the Tick is the
+			// state-affecting event); PredictionChecked is a log-only record.
+			for _, ev := range s.observePrediction(meaningful, didMeaningful, e.Ts, cfg) {
+				emit(ev)
 			}
 
 		case Wake:
@@ -155,6 +169,44 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		}
 	}
 	return s, emitted, effects
+}
+
+// observePrediction resolves the outstanding forecast against what actually
+// happened (or a timeout), then arms a fresh forecast for the next meaningful
+// action. It mutates prediction state inline and returns LOG-ONLY
+// PredictionChecked records; those records never change state when folded.
+func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg config.Config) []Event {
+	var out []Event
+	if s.PredPending {
+		if did {
+			matched := actual == s.PredAction
+			if matched {
+				s.PredHits++
+			} else {
+				s.PredMisses++
+			}
+			out = append(out, PredictionChecked{Matched: matched, Predicted: s.PredAction, Actual: actual, Reason: "action"})
+			s.PredPending = false
+		} else if s.Mode == ModeAwake && nowMs > s.PredDeadlineMs {
+			s.PredMisses++
+			out = append(out, PredictionChecked{Matched: false, Predicted: s.PredAction, Actual: ActionIdle, Reason: "timeout"})
+			s.PredPending = false
+		}
+	}
+	if s.Mode == ModeAwake && !s.PredPending {
+		p := PredictNext(cfg, *s)
+		eta := p.ETASeconds
+		if eta < 0 || eta >= 1e9 {
+			eta = 3600
+		}
+		s.PredAction = p.Action
+		// Generous grace: the forecast is about WHICH action comes next, not a split
+		// second. A timeout means genuinely stuck, not a few seconds late — otherwise
+		// small ETAs produce false "misses" that make calibration meaningless.
+		s.PredDeadlineMs = nowMs + int64(eta*1000) + 60_000
+		s.PredPending = true
+	}
+	return out
 }
 
 func (s *State) deliberate(cfg config.Config, nowMs int64) (Action, *EffectRequested) {
