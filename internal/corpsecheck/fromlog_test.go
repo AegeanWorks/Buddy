@@ -115,7 +115,7 @@ func TestRegularTwoTypeMetronomeRejected(t *testing.T) {
 	if v.Pass {
 		t.Fatalf("a perfectly regular two-type sequence must be rejected as a metronome")
 	}
-	if v.IntervalCV >= 0.35 {
+	if v.IntervalCV >= 0.25 {
 		t.Fatalf("expected CV ~0 for regular gaps, got %.3f", v.IntervalCV)
 	}
 }

@@ -154,3 +154,16 @@ Ablation also has teeth: a negative control (noticing disabled) reports curiosit
 decorative again. At very sparse cadence (900) curiosity saturates between items and
 cannot gate - a parameter finding, so the ablation runs at a cadence where both drives
 reach a decision boundary.
+
+## Run 11 - scale-1 smoke exposed a flaky CV band
+
+Added the missing scale-1 smoke (realistic profile, 8000 ticks @0.5s = 66.7 min).
+Measured a cycle of 1132s (18.9 min) — awake 0.2->0.8 = 1080s + restore 36s (my first
+band guess of 24.6 min forgot the 0.2 wake threshold; corrected to 15..25 min). It
+completes 3 cycles and reads ALIVE.
+
+But the interval-CV gate was flaky at scale 1: CV across seeds 0.334, 0.340, 0.343,
+0.363, 0.380 - straddling the 0.35 threshold, so some natural runs were falsely called
+"metronome". A metronome is ~0 (and a jittered one <0.1). Lowered the band to **0.25**:
+robustly accepts natural timing, still rejects regular/jittered metronomes (the
+two-type regular fixture CV=0 still fails). Updated plan §6b and tests.

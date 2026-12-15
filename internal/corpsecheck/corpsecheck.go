@@ -94,8 +94,10 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 		v.Reasons = append(v.Reasons, "journal actions/hour outside 10..60")
 	}
 	// Interval variability: a metronome — of any composition — has near-constant
-	// gaps (CV ~0). Living timing is irregular. Only meaningful with >=3 gaps.
-	if len(times) >= 4 && v.IntervalCV < 0.35 {
+	// gaps (CV ~0). Living timing is irregular. Threshold 0.25: natural scale-1
+	// timing measures CV ~0.33-0.38 across seeds, a regular metronome is ~0, and a
+	// jittered metronome stays well under 0.1 — so 0.25 separates them robustly.
+	if len(times) >= 4 && v.IntervalCV < 0.25 {
 		v.Pass = false
 		v.Reasons = append(v.Reasons, "action intervals too regular (metronome signature)")
 	}
