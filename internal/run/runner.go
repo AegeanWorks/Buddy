@@ -99,6 +99,12 @@ func (r *Runner) Tick(now time.Time) error {
 	if err := r.store.AppendGroup(evs, emitted, fsync); err != nil {
 		return fmt.Errorf("append: %w", err)
 	}
+	if len(emitted) > 0 {
+		// Fold the reducer-emitted events into the live state exactly as replay
+		// will: they are in the log, so the live fold must include them too
+		// (otherwise, e.g., NovelIgnoredCount drifts from fold(log)).
+		_, _, _ = r.sess.Advance(emitted)
+	}
 	if len(reqs) > 1 {
 		return r.halt(core.HaltCaps, "too many effects in one tick", now)
 	}

@@ -39,9 +39,11 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	if len(evs) == 0 {
-		if err := s.AppendGroup([]core.Event{core.Genesis{OrganismID: "buddy-test", SoftIdentity: "curious"}}, nil, true); err != nil {
+		g := core.Genesis{OrganismID: "buddy-test", SoftIdentity: "curious"}
+		if err := s.AppendGroup([]core.Event{g}, nil, true); err != nil {
 			t.Fatal(err)
 		}
+		evs = []core.Event{g}
 	}
 	state, _, _ := core.Reduce(cfg, core.NewState(), evs)
 	sess := session.New(cfg, state)
