@@ -59,7 +59,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// notices it. Without this, novelty alone cleared noticeThr and the
 				// curiosity drive was decorative (ablation delta == 0).
 				sal := attention.Salience(cfg.WMismatch, mismatch, cfg.WNovelty, novelty*s.Curiosity.Deficit)
-				if sal >= cfg.NoticeThr {
+				if sal >= s.noticeThreshold(cfg) {
 					s.PendingNotice = e.Hash
 				} else {
 					emit(NovelIgnored{Hash: e.Hash, Salience: sal})
@@ -157,6 +157,17 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				emit(ev)
 			}
 
+			// Self-improvement: count meaningful actions and, at each window edge,
+			// tune the organism's own novelty sensitivity to hold its tempo inside the
+			// healthy band. Bounded by operator-set limits; every change is a logged
+			// ParamTuned event (P8: growth is logged evolution, not self-rewrite).
+			if didMeaningful {
+				s.TuneActions++
+			}
+			for _, ev := range s.tuneTempo(cfg) {
+				emit(ev)
+			}
+
 		case Wake:
 			if s.Mode == ModeAsleep {
 				s.Mode = ModeAwake
@@ -167,6 +178,13 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// emitted this; folding the record itself must not double-count.
 			if s.Mode == ModeAwake {
 				s.Mode = ModeAsleep
+			}
+
+		case ParamTuned:
+			// Replay-stable: the tuning itself was applied inline on the Tick that
+			// emitted this; folding the record sets the same value (idempotent).
+			if e.To > 0 {
+				s.NoticeThr = e.To
 			}
 
 		case Resume:
@@ -254,6 +272,59 @@ func (s *State) idlePastWindow(cfg config.Config) bool {
 		window = idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
 	}
 	return s.IdleSeconds >= window
+}
+
+// noticeThreshold is the organism's current novelty sensitivity: a learned value
+// once it has tuned, otherwise the operator default.
+func (s *State) noticeThreshold(cfg config.Config) float64 {
+	if s.NoticeThr > 0 {
+		return s.NoticeThr
+	}
+	return cfg.NoticeThr
+}
+
+// tuneTempo is the self-improvement rule: at each window edge it measures its own
+// meaningful-action rate. Too high -> become more selective (raise noticeThr);
+// too low -> become more attentive (lower it). Clamped to the operator bounds in
+// config, so the organism can tune itself but never widen its own limits.
+func (s *State) tuneTempo(cfg config.Config) []Event {
+	if cfg.TuneWindowS <= 0 {
+		return nil
+	}
+	since := s.LivedSeconds - s.TuneWinStartS
+	if since < cfg.TuneWindowS {
+		return nil
+	}
+	hours := since / 3600.0
+	rate := 0.0
+	if hours > 0 {
+		rate = float64(s.TuneActions) / hours
+	}
+	thr := s.noticeThreshold(cfg)
+	newThr := thr
+	reason := ""
+	switch {
+	case rate > cfg.TuneHighPerH:
+		newThr = thr + cfg.TuneLR
+		reason = "tempo-high"
+	case rate < cfg.TuneLowPerH:
+		newThr = thr - cfg.TuneLR
+		reason = "tempo-low"
+	}
+	if newThr < cfg.NoticeThrMin {
+		newThr = cfg.NoticeThrMin
+	}
+	if newThr > cfg.NoticeThrMax {
+		newThr = cfg.NoticeThrMax
+	}
+	s.TuneWinStartS = s.LivedSeconds
+	s.TuneActions = 0
+	if newThr == thr {
+		return nil
+	}
+	s.NoticeThr = newThr
+	s.TunedCount++
+	return []Event{ParamTuned{Param: "notice_thr", From: thr, To: newThr, Reason: reason}}
 }
 
 func (s *State) effectID(nowMs int64, salt string) string {

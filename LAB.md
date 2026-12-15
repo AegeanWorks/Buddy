@@ -194,3 +194,27 @@ Degraded/Recovered) and the incremental snapshot - both are B-tier, gated by tri
   the missing piece of the plan's `status`/`tail` surface.
 
 Still deferred (B-tier, gated): degradation ladder/BudgetTrip, snapshot, async effects, LLM.
+
+## Run 14 - self-improvement: bounded, logged parameter tuning (B2 adaptive params)
+
+The plan's self-improvement part was a one-line stub ("adaptive parameters as logged
+state"). Implemented the first concrete mechanism: self-tuning of novelty sensitivity
+(`notice_thr`) to hold the organism's own tempo in the healthy 10-60 actions/h band.
+
+- Learned parameter lives in State (`NoticeThr`, 0 = operator default), used instead of
+  cfg.NoticeThr when deciding to notice.
+- Rule (pure, deterministic): each `TuneWindowS` (600s) measure own meaningful-action
+  rate. Above `TuneHighPerH` (55) -> noticeThr += TuneLR (more selective); below
+  `TuneLowPerH` (12) -> noticeThr -= TuneLR (more attentive). Clamped to operator bounds
+  `[NoticeThrMin, NoticeThrMax]` = [0.2, 0.9] (P8: cannot widen its own governance).
+- Every change emits a `ParamTuned{param, from, to, reason}` event -> logged growth
+  (P8), replay-stable (fold is idempotent), surfaced in `buddy self` ("tuned: ...") and
+  cited in `buddy narrative` with its seq.
+- Ablation (`Ablate`) freezes tuning so drive->decision causality is not damped by the
+  adaptive loop compensating the perturbation.
+
+Measured improvement (the plan's own liveness criterion):
+- flood (novel every 10 ticks): frozen config 61.6/h -> FAIL; adaptive 55.8/h -> PASS
+  (noticed 91->53). Normal cadence (ne=900) unchanged at 52.6/h (no tuning).
+- Test: TestSelfTuningKeepsTempoInFlood (also asserts the frozen config fails, so the
+  gain is the tuning, not noise); bounds respected; replay equality holds.

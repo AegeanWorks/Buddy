@@ -38,6 +38,14 @@ type Config struct {
 
 	DtCapNs   int64 `json:"dt_cap_ns"`
 	SeedNotes int   `json:"seed_notes"`
+
+	// Self-tuning (P8: operator-set bounds the organism cannot widen).
+	NoticeThrMin float64 `json:"notice_thr_min"`
+	NoticeThrMax float64 `json:"notice_thr_max"`
+	TuneLR       float64 `json:"tune_lr"`
+	TuneWindowS  float64 `json:"tune_window_s"`
+	TuneLowPerH  float64 `json:"tune_low_per_h"`
+	TuneHighPerH float64 `json:"tune_high_per_h"`
 }
 
 func Default() Config {
@@ -66,6 +74,13 @@ func Default() Config {
 		MaxLogBytes:          64 << 20,
 		DtCapNs:              30 * 60 * 1e9,
 		SeedNotes:            3,
+
+		NoticeThrMin: 0.2,
+		NoticeThrMax: 0.9,
+		TuneLR:       0.05,
+		TuneWindowS:  600,
+		TuneLowPerH:  12,
+		TuneHighPerH: 55,
 	}
 }
 

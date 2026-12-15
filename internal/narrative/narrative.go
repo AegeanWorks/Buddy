@@ -62,7 +62,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, cfg.NoticeThr), genesisSeq)
 
 	// History — folded facts, citing the records that produced them.
-	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs []uint64
+	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs []uint64
 	for _, r := range recs {
 		switch r.Event.(type) {
 		case core.EffectDone:
@@ -75,6 +75,8 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			wakeSeqs = append(wakeSeqs, r.Seq)
 		case core.NovelIgnored:
 			ignoredSeqs = append(ignoredSeqs, r.Seq)
+		case core.ParamTuned:
+			tunedSeqs = append(tunedSeqs, r.Seq)
 		}
 	}
 
@@ -91,6 +93,14 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	}
 	if len(ignoredSeqs) > 0 {
 		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded (e.g. seq %d).", len(ignoredSeqs), ignoredSeqs[0]), ignoredSeqs...)
+	}
+	if len(tunedSeqs) > 0 {
+		thr := st.NoticeThr
+		if thr == 0 {
+			thr = cfg.NoticeThr
+		}
+		add(fmt.Sprintf("I have retuned my own sensitivity %d time(s); I now notice at salience>=%.2f (last change at seq %d).",
+			len(tunedSeqs), thr, tunedSeqs[len(tunedSeqs)-1]), tunedSeqs[len(tunedSeqs)-1])
 	}
 
 	// Present + forecast — from state, cited to the latest record.

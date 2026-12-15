@@ -33,6 +33,11 @@ func (a AblationResult) Decorative() bool { return a.MixDelta <= 0.02 }
 // gate): a physically satisfying drive that never reaches a decision boundary is
 // decorative in that regime, which is a real finding about the parameters.
 func Ablate(cfg config.Config, ticks, novelEvery int, seed string) map[string]AblationResult {
+	// Freeze self-tuning: ablation measures the direct drive->decision path. If the
+	// adaptive controller ran, it would compensate the perturbation (e.g. +10%
+	// curiosity raises the tempo, the controller raises the threshold) and damp the
+	// measured delta.
+	cfg.TuneWindowS = 0
 	base := SimulateSeeded(cfg, ArmLive, ticks, novelEvery, seed)
 
 	run := func(mutate func(*config.Config)) (mix, tick float64) {

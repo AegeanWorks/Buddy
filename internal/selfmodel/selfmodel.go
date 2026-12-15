@@ -28,6 +28,8 @@ type Facts struct {
 	IgnoredNovel   uint64
 	PredHits       uint64
 	PredMisses     uint64
+	TunedCount     uint64
+	NoticeThrNow   float64
 	Briefings      uint64
 	ResumeNotes    uint64
 	ChainSeq       uint64
@@ -54,6 +56,8 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		IgnoredNovel:   st.NovelIgnoredCount,
 		PredHits:       st.PredHits,
 		PredMisses:     st.PredMisses,
+		TunedCount:     st.TunedCount,
+		NoticeThrNow:   chooseThr(st.NoticeThr, cfg.NoticeThr),
 		Briefings:      st.Briefings,
 		ResumeNotes:    st.ResumeNotes,
 		ChainSeq:       chainSeq,
@@ -74,7 +78,7 @@ func Render(f Facts, cfg config.Config) string {
 		f.TicksLived, fmtDur(f.LivedSeconds), f.Sleeps, f.Journals, f.IgnoredNovel)
 	fmt.Fprintf(&b, "  now:   mode=%s energy=%.2f curiosity=%.2f\n", f.Mode, f.Energy, f.Curiosity)
 	fmt.Fprintf(&b, "  like:  sleeps at energy>%.2f, notices at salience>=%.2f, time_scale=%.0f\n",
-		cfg.EnergySleepAt, cfg.NoticeThr, cfg.TimeScale)
+		cfg.EnergySleepAt, f.NoticeThrNow, cfg.TimeScale)
 	fmt.Fprintf(&b, "  next:  %s in %s (%s)\n", f.NextAction, eta(f.NextETASeconds), f.NextReason)
 	state := "ALIVE"
 	if !f.Alive {
@@ -85,7 +89,18 @@ func Render(f Facts, cfg config.Config) string {
 		acc := 100.0 * float64(f.PredHits) / float64(total)
 		fmt.Fprintf(&b, "  know:  predicted my own next action %d/%d correctly (%.0f%%)\n", f.PredHits, total, acc)
 	}
+	if f.TunedCount > 0 {
+		fmt.Fprintf(&b, "  tuned: notice_thr %.2f (default %.2f) after %d adjustment(s)\n",
+			f.NoticeThrNow, cfg.NoticeThr, f.TunedCount)
+	}
 	return b.String()
+}
+
+func chooseThr(learned, fallback float64) float64 {
+	if learned > 0 {
+		return learned
+	}
+	return fallback
 }
 
 func modeName(m core.Mode) string {

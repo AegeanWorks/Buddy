@@ -59,6 +59,16 @@ type Slept struct {
 	Energy float64 `json:"energy"`
 }
 
+// ParamTuned is logged self-improvement (P8: growth is logged evolution). The
+// organism adjusted one of its own behavioural parameters, within operator-set
+// bounds; the event records from/to and why, so replay and audit see the change.
+type ParamTuned struct {
+	Param  string  `json:"param"`
+	From   float64 `json:"from"`
+	To     float64 `json:"to"`
+	Reason string  `json:"reason"`
+}
+
 type Resume struct {
 	Cause Cause `json:"cause"`
 }
@@ -105,6 +115,7 @@ func (EffectPlanned) Kind() string     { return "EffectPlanned" }
 func (EffectDone) Kind() string        { return "EffectDone" }
 func (Wake) Kind() string              { return "Wake" }
 func (Slept) Kind() string             { return "Slept" }
+func (ParamTuned) Kind() string        { return "ParamTuned" }
 func (Resume) Kind() string            { return "Resume" }
 func (Halted) Kind() string            { return "Halted" }
 func (Briefing) Kind() string          { return "Briefing" }

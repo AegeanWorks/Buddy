@@ -82,7 +82,8 @@ internal/shell/*   clock, perceive (sandboxed), effect (idempotent journal), sto
   composition cells, 10k-tick soak, crash-between-effect-and-append recovery, sandbox realpath.
 - **B2 (lite) done:** citation-backed narrative; **prediction accountability** (forecast its own
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
-  behavior agree); seedable 5-seed robustness for the aliveness gate.
+  behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
+  (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
   idempotent effect exists), snapshot/ladder (not triggered — boot is fast), LLM `think` (needs a model),
   commitment (needs more running data).

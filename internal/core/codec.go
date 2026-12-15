@@ -43,6 +43,9 @@ func Decode(kind string, payload []byte) (Event, error) {
 	case "Slept":
 		var v Slept
 		return v, json.Unmarshal(payload, &v)
+	case "ParamTuned":
+		var v ParamTuned
+		return v, json.Unmarshal(payload, &v)
 	case "Resume":
 		var v Resume
 		return v, json.Unmarshal(payload, &v)
