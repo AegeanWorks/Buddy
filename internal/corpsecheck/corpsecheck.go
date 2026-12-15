@@ -25,6 +25,7 @@ type Verdict struct {
 	DistinctActions int
 	MaxActionShare  float64
 	JournalPerHour  float64
+	IntervalCV      float64
 	Reasons         []string
 }
 
@@ -35,9 +36,11 @@ func isJournal(a core.Action) bool { return a == core.ActionNoticed || a == core
 func Evaluate(samples []Sample, windowHours float64) Verdict {
 	v := Verdict{Pass: true}
 	var actions []core.Action
+	var times []int64
 	for _, s := range samples {
 		if isJournal(s.Action) || s.Action == core.ActionSleep {
 			actions = append(actions, s.Action)
+			times = append(times, s.TsMs)
 		}
 	}
 	v.ActionCount = len(actions)
@@ -69,10 +72,14 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 	}
 	v.Entropy = h
 	v.JournalPerHour = float64(v.ActionCount) / math.Max(windowHours, 1e-9)
+	v.IntervalCV = intervalCV(times)
 
-	if v.DistinctActions < 3 {
+	// Variety: a zombie does one thing. Two is the honest floor for a real
+	// stimulus-poor world (self-journal + sleep); regularity, not the count, is
+	// what separates that from a metronome — hence the CV check below.
+	if v.DistinctActions < 2 {
 		v.Pass = false
-		v.Reasons = append(v.Reasons, "fewer than 3 distinct action types")
+		v.Reasons = append(v.Reasons, "fewer than 2 distinct action types (no variety)")
 	}
 	if maxShare > 0.85 {
 		v.Pass = false
@@ -86,7 +93,44 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 		v.Pass = false
 		v.Reasons = append(v.Reasons, "journal actions/hour outside 10..60")
 	}
+	// Interval variability: a metronome — of any composition — has near-constant
+	// gaps (CV ~0). Living timing is irregular. Only meaningful with >=3 gaps.
+	if len(times) >= 4 && v.IntervalCV < 0.35 {
+		v.Pass = false
+		v.Reasons = append(v.Reasons, "action intervals too regular (metronome signature)")
+	}
 	return v
+}
+
+// intervalCV is the coefficient of variation (std/mean) of consecutive action gaps.
+// Returns 0 for fewer than two gaps so the check simply doesn't fire.
+func intervalCV(times []int64) float64 {
+	if len(times) < 3 {
+		return 0
+	}
+	gaps := make([]float64, 0, len(times)-1)
+	for i := 1; i < len(times); i++ {
+		g := float64(times[i] - times[i-1])
+		if g < 0 {
+			g = 0
+		}
+		gaps = append(gaps, g)
+	}
+	mean := 0.0
+	for _, g := range gaps {
+		mean += g
+	}
+	mean /= float64(len(gaps))
+	if mean == 0 {
+		return 0
+	}
+	varsum := 0.0
+	for _, g := range gaps {
+		d := g - mean
+		varsum += d * d
+	}
+	std := math.Sqrt(varsum / float64(len(gaps)))
+	return std / mean
 }
 
 // Histogram returns counts sorted by action value (for debugging output).

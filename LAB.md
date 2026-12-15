@@ -110,3 +110,24 @@ Verified on a real 4000-tick run: synthetic gate OK; **real-log gate ALIVE** (26
 entropy 1.17, 46.8/h, distinct 3, max 58%); narrative now says "slept 15 / woken 15"
 from actual `Slept` records rather than guessing. Aliveness is now measurable on the
 organism's own history, not just on constructed arms.
+
+## Run 9 - interval-CV (a real quiet trace exposed an over-tuned band)
+
+The real-log gate flagged a legitimately alive, stimulus-poor run as ZOMBIE: it had
+only 2 action types (self-journal + sleep) against a ">=3 distinct" band tuned to the
+stimulus-rich synthetic arm. Naively lowering 3->2 would let a regular sleep+self
+metronome pass. The honest fix is the plan's own interval-CV check (§6b), which was
+specified but never coded.
+
+Added interval-CV to Evaluate (CV = std/mean of consecutive action gaps; reject
+< 0.35 once there are >=4 actions) and lowered the variety floor to 2. Now:
+
+- live (rich, irregular): ALIVE
+- dead: ZOMBIE  |  journal-only metronome: ZOMBIE (now also "intervals too regular")
+- regular two-type metronome (CV=0, entropy 1.0, 2 types): ZOMBIE - TestRegularTwoTypeMetronomeRejected
+- real quiet lived trace (2 types, irregular): ALIVE - TestRealLogGateOnLivedTrace
+- 5 seeds: all ALIVE
+
+The discriminator for "alive vs metronome" is irregularity of timing, not action count -
+so a boring real world is not falsely condemned and a clever two-type metronome cannot
+sneak past.

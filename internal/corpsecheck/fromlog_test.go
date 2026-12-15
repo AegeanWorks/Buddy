@@ -1,0 +1,121 @@
+package corpsecheck_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"buddy/internal/config"
+	"buddy/internal/core"
+	"buddy/internal/corpsecheck"
+	"buddy/internal/run"
+	"buddy/internal/session"
+	"buddy/internal/shell/clock"
+	"buddy/internal/shell/store"
+)
+
+// FromLog must reconstruct action samples from a real event log: journals from
+// EffectRequested (kind), sleeps from Slept, and a duration from Tick timestamps.
+func TestFromLogReconstructsActions(t *testing.T) {
+	recs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "x"}},
+		{Seq: 2, Kind: "Tick", Event: core.Tick{Ts: 1000}},
+		{Seq: 3, Kind: "EffectRequested", Event: core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "noticed"}},
+		{Seq: 4, Kind: "Tick", Event: core.Tick{Ts: 4000}},
+		{Seq: 5, Kind: "Slept", Event: core.Slept{Energy: 0.9}},
+		{Seq: 6, Kind: "Tick", Event: core.Tick{Ts: 7000}},
+		{Seq: 7, Kind: "EffectRequested", Event: core.EffectRequested{ID: "e2", Type: "write-journal", KindName: "self"}},
+		{Seq: 8, Kind: "Tick", Event: core.Tick{Ts: 10_000}},
+	}
+	samples, dur := corpsecheck.FromLog(recs)
+
+	if len(samples) != 3 {
+		t.Fatalf("expected 3 actions (noticed+sleep+self), got %d", len(samples))
+	}
+	if samples[0].Action != core.ActionNoticed {
+		t.Errorf("sample 0 = %v, want noticed", samples[0].Action)
+	}
+	if samples[1].Action != core.ActionSleep {
+		t.Errorf("sample 1 = %v, want sleep", samples[1].Action)
+	}
+	if samples[2].Action != core.ActionSelf {
+		t.Errorf("sample 2 = %v, want self", samples[2].Action)
+	}
+	if want := 9.0; dur != want { // (10000-1000)/1000
+		t.Errorf("duration = %.1fs, want %.1fs", dur, want)
+	}
+}
+
+// A real lived trace, evaluated from its own log, must read as ALIVE — the whole
+// point of -log mode. This drives the real runner so the log is genuine.
+func TestRealLogGateOnLivedTrace(t *testing.T) {
+	root := t.TempDir()
+	world := filepath.Join(root, "world")
+	for _, d := range []string{"inbox", "notes", "journal", "quarantine"} {
+		if err := os.MkdirAll(filepath.Join(world, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Default()
+	stPath := filepath.Join(root, "state", "events.log")
+	s, evs, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) == 0 {
+		if err := s.AppendGroup([]core.Event{core.Genesis{OrganismID: "lived"}}, nil, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, _, _ := core.Reduce(cfg, core.NewState(), evs)
+	sess := session.New(cfg, state)
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	r := run.New(cfg, sess, s, world, clk)
+	for i := 0; i < 4000; i++ {
+		if err := r.Tick(clk.Now()); err != nil {
+			t.Fatalf("tick %d: %v", i, err)
+		}
+		clk.Advance(500 * time.Millisecond)
+	}
+	s.Close()
+
+	recs, err := store.ReadSequenced(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples, durS := corpsecheck.FromLog(recs)
+	v := corpsecheck.Evaluate(samples, durS/3600.0)
+	t.Logf("real-log: actions=%d ent=%.2f distinct=%d max=%.2f /h=%.1f reasons=%v",
+		v.ActionCount, v.Entropy, v.DistinctActions, v.MaxActionShare, v.JournalPerHour, v.Reasons)
+	if !v.Pass {
+		t.Fatalf("a real lived trace should read ALIVE, got reasons=%v", v.Reasons)
+	}
+}
+
+// A perfectly regular self+sleep alternation has 2 action types (which now passes
+// the variety check) but must be rejected by the interval-CV check — proving the
+// gate has teeth against a two-type metronome, not just against dead/journal-only.
+func TestRegularTwoTypeMetronomeRejected(t *testing.T) {
+	var samples []corpsecheck.Sample
+	// 30 actions, alternating self/sleep every exactly 60s, over 0.5h.
+	for i := 0; i < 30; i++ {
+		a := core.ActionSelf
+		if i%2 == 1 {
+			a = core.ActionSleep
+		}
+		samples = append(samples, corpsecheck.Sample{Action: a, TsMs: int64(i) * 60_000})
+	}
+	v := corpsecheck.Evaluate(samples, 0.5)
+	t.Logf("regular two-type: pass=%v distinct=%d ent=%.2f cv=%.3f reasons=%v",
+		v.Pass, v.DistinctActions, v.Entropy, v.IntervalCV, v.Reasons)
+	if v.DistinctActions < 2 {
+		t.Fatalf("expected 2 distinct types, got %d", v.DistinctActions)
+	}
+	if v.Pass {
+		t.Fatalf("a perfectly regular two-type sequence must be rejected as a metronome")
+	}
+	if v.IntervalCV >= 0.35 {
+		t.Fatalf("expected CV ~0 for regular gaps, got %.3f", v.IntervalCV)
+	}
+}
