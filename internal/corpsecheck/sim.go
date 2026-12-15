@@ -21,9 +21,16 @@ const (
 // Simulate runs an arm entirely in memory (no disk) and returns a trace.
 // novelEvery > 0 injects a fresh inbox item every N ticks (exercises noticing).
 func Simulate(cfg config.Config, arm Arm, ticks int, novelEvery int) []Sample {
+	return SimulateSeeded(cfg, arm, ticks, novelEvery, "sim")
+}
+
+// SimulateSeeded is Simulate with an explicit organism ID ("seed"). Different IDs
+// change the deterministic idle-window jitter, so running several seeds proves the
+// aliveness gate is not tuned to one trajectory.
+func SimulateSeeded(cfg config.Config, arm Arm, ticks int, novelEvery int, seed string) []Sample {
 	clk := clock.NewFake(time.Unix(1_700_000_000, 0))
 	st := core.NewState()
-	st.OrganismID = "sim"
+	st.OrganismID = seed
 	sess := session.New(cfg, st)
 	samples := make([]Sample, 0, ticks)
 	prevMode := core.ModeAwake
