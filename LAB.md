@@ -258,3 +258,35 @@ FIXED (3 commits):
 STILL OPEN (recorded, not done): torn-last-line tail recovery/LogTruncated; several
 minor test-gap items from the test-gaps reviewer; PERF.md/CI perf gate; degradation
 ladder/BudgetTrip; secrets/PII redaction on ingest at scale.
+
+## Run 16 - torn-tail recovery, replay-equality, Dead-terminality, PERF.md
+
+Closed the top items left open after Run 15:
+
+- **Torn-tail recovery**: a crash mid-write left a partial last line, and store.Open
+  failed HARD (log bricked). scanLog now distinguishes a torn/corrupt TAIL (recoverable:
+  cut it off) from interior corruption (still fatal). Store.Open truncates the tail (by
+  path, before opening the O_APPEND handle: Windows denies f.Truncate on append handles)
+  and reports TruncatedBytes; loadWrite logs a LogTruncated event (the one sanctioned cut,
+  P8) and the narrative cites it; self shows a "scar" line. Read-only commands tolerate
+  the torn tail but never truncate. Tests: torn tail, corrupt-final (cut), interior (fatal),
+  and a CLI-level test that readModel doesn't truncate while loadWrite does + logs.
+- **Dead is terminal**: Resume no longer revives a sealed organism (was: Dead+Resume ->
+  Awake while Dead=true). Test added.
+- **EffectDone idempotent per ID**: duplicate EffectDone no longer double-counts
+  JournalRefs or re-satisfies curiosity (bounded AppliedIDs LRU 256). Test added.
+- **Replay-equality (live == fold(log))**: the runner embedded-emitted events in the
+  log but never folded them into the LIVE state, so a real run drifted from its own log
+  (NovelIgnoredCount; and harness reduced state before genesis). Fixed by folding emitted
+  events into the session; new TestRunnerLogReplayEqualsSessionState (4000 ticks incl.
+  notices, sleeps, journals, tuning) asserts DeepEqual(live, replay). Real bug caught.
+- **Narrative**: no claims cited to a nonexistent seq 0 (empty/no-genesis logs); claims
+  are only emitted with real citations; added LogTruncated claim + tests.
+- **Codec completeness test**: every event kind Encode->Decode round-trips; unknown kind
+  and malformed payload rejected.
+- **PERF.md**: recorded before/after for the stat-first perceive change (the plan requires
+  evidence): 200 unchanged files x 16 KiB -> 176 ms/op before (30k allocs) vs 0.095 ms/op
+  after (418 allocs) (~1850x, ~73x fewer allocs). Benchmark committed.
+
+Still open: degradation ladder/BudgetTrip, CI perf regression gate, log compaction,
+minor test gaps, ingest redaction at scale.
