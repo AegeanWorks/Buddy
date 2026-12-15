@@ -69,8 +69,8 @@ func TestLongSilenceIsZombie(t *testing.T) {
 func TestNoActionsMidwayIsStale(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()
-	// 1.5 windows elapsed (window=maxS seconds; ticks are 0.5s)
-	st.TickCount = uint64((cfg.IdleAfterMaxS * 3) / 2 * 2)
+	// 1.5 idle windows elapsed, no action yet
+	st.IdleSeconds = float64(cfg.IdleAfterMaxS) * 1.5
 	r := health.Assess(cfg, nil, st, 1000)
 	if r.Verdict != health.STALE {
 		t.Fatalf("expected STALE, got %s (%s)", r.Verdict, r.Reason)

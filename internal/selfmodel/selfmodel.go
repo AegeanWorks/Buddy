@@ -22,6 +22,7 @@ type Facts struct {
 	Energy         float64
 	Curiosity      float64
 	TicksLived     uint64
+	LivedSeconds   float64
 	Sleeps         uint64
 	Journals       uint64
 	IgnoredNovel   uint64
@@ -45,6 +46,7 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		Energy:         st.Energy.Deficit,
 		Curiosity:      st.Curiosity.Deficit,
 		TicksLived:     st.TickCount,
+		LivedSeconds:   st.LivedSeconds,
 		Sleeps:         st.SleepCount,
 		Journals:       uint64(len(st.JournalRefs)),
 		IgnoredNovel:   st.NovelIgnoredCount,
@@ -65,7 +67,7 @@ func Render(f Facts, cfg config.Config) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Buddy %s (%s)\n", f.OrganismID, f.SoftIdentity)
 	fmt.Fprintf(&b, "  lived: %d ticks (~%s), %d sleeps, %d journals kept, %d novelties ignored\n",
-		f.TicksLived, dur(f.TicksLived), f.Sleeps, f.Journals, f.IgnoredNovel)
+		f.TicksLived, fmtDur(f.LivedSeconds), f.Sleeps, f.Journals, f.IgnoredNovel)
 	fmt.Fprintf(&b, "  now:   mode=%s energy=%.2f curiosity=%.2f\n", f.Mode, f.Energy, f.Curiosity)
 	fmt.Fprintf(&b, "  like:  sleeps at energy>%.2f, notices at salience>=%.2f, time_scale=%.0f\n",
 		cfg.EnergySleepAt, cfg.NoticeThr, cfg.TimeScale)
@@ -106,8 +108,10 @@ func actionName(a core.Action) string {
 	}
 }
 
-func dur(ticks uint64) string {
-	sec := float64(ticks) * 0.5
+func fmtDur(sec float64) string {
+	if sec < 0 {
+		sec = 0
+	}
 	return (time.Duration(sec) * time.Second).Round(time.Second).String()
 }
 

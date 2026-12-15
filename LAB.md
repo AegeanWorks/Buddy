@@ -20,3 +20,12 @@ Three-arm falsifiability: live alive, dead & metronome rejected. Constants accep
 
 Note: sleep is counted as the *transition* into sleep (not every asleep tick); counting
 asleep ticks as "sleep actions" inflated the rate 10× and was a metric bug, not a design one.
+
+## Run 3 — dogfood (2500 ticks, stimuli injected, 2ms cadence)
+
+Surfaced a **cadence bug**: idle/lived timing assumed 0.5s per tick, so at a 2ms
+interval the organism reported "20m50s lived" for 5 real seconds and self-journalled on
+a fake clock. Fix: accumulate `IdleSeconds`/`LivedSeconds` from `dt` (the real) instead
+of `tickCount × 0.5`. Regression test `TestIdleIsCadenceIndependent` proves 2400×1ms and
+24×100ms produce identical elapsed time. The liveness bands are unchanged; time is now
+truthful regardless of cadence.

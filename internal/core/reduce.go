@@ -75,6 +75,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					s.JournalRefs = s.JournalRefs[len(s.JournalRefs)-journalRefCap:]
 				}
 				s.IdleTicks = 0
+				s.IdleSeconds = 0
 				if s.LastAction == ActionNoticed {
 					s.Curiosity.Deficit = drives.SatisfyCuriosity(s.Curiosity.Deficit, curiositySatisfyAmt)
 				}
@@ -91,6 +92,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				emit(ClockJump{Dt: e.Dt})
 			}
 			dtSec := float64(dt) / 1e9
+			s.LivedSeconds += dtSec
 
 			switch s.Mode {
 			case ModeAwake:
@@ -115,6 +117,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 
 			if s.Mode == ModeAwake {
 				s.IdleTicks++
+				s.IdleSeconds += dtSec
 				act, req := s.deliberate(cfg, e.Ts)
 				s.LastAction = act
 				if req != nil {
@@ -168,7 +171,7 @@ func (s *State) deliberate(cfg config.Config, nowMs int64) (Action, *EffectReque
 
 func (s *State) idlePastWindow(cfg config.Config) bool {
 	window := idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
-	return float64(s.IdleTicks)*0.5 >= window
+	return s.IdleSeconds >= window
 }
 
 func (s *State) effectID(nowMs int64, salt string) string {

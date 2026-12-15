@@ -83,8 +83,9 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	}
 
 	// Awake: compare the silence against the idle window that should have fired.
+	// Use real elapsed idle seconds (cadence-independent), not a tick count.
 	window := float64(cfg.IdleAfterMaxS)
-	elapsedS := float64(st.TickCount) * 0.5
+	elapsedS := st.IdleSeconds
 	if r.Meaningful == 0 {
 		if elapsedS <= window {
 			r.Verdict = ALIVE
