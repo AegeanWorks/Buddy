@@ -52,6 +52,13 @@ type Wake struct {
 	Cause Cause `json:"cause"`
 }
 
+// Slept marks the transition into Asleep. Emitting it makes the log
+// self-sufficient: sleep is a real, countable action in the trace (used by
+// narrative and by corpse-check over a real run), not an unrecorded mode flip.
+type Slept struct {
+	Energy float64 `json:"energy"`
+}
+
 type Resume struct {
 	Cause Cause `json:"cause"`
 }
@@ -97,6 +104,7 @@ func (EffectRequested) Kind() string   { return "EffectRequested" }
 func (EffectPlanned) Kind() string     { return "EffectPlanned" }
 func (EffectDone) Kind() string        { return "EffectDone" }
 func (Wake) Kind() string              { return "Wake" }
+func (Slept) Kind() string             { return "Slept" }
 func (Resume) Kind() string            { return "Resume" }
 func (Halted) Kind() string            { return "Halted" }
 func (Briefing) Kind() string          { return "Briefing" }

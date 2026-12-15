@@ -113,6 +113,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					s.LastAction = ActionSleep
 					meaningful = ActionSleep
 					didMeaningful = true
+					emit(Slept{Energy: s.Energy.Deficit})
 				}
 			case ModeAsleep:
 				s.Energy.Deficit = drives.RestoreAsleep(s.Energy.Deficit, dtSec, cfg.AsleepRestorePerSec, cfg.TimeScale)
@@ -150,6 +151,13 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		case Wake:
 			if s.Mode == ModeAsleep {
 				s.Mode = ModeAwake
+			}
+
+		case Slept:
+			// Replay-stable: entering sleep is already applied on the Tick that
+			// emitted this; folding the record itself must not double-count.
+			if s.Mode == ModeAwake {
+				s.Mode = ModeAsleep
 			}
 
 		case Resume:

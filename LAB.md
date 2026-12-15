@@ -97,3 +97,16 @@ accuracy must stay ≥90%).
 
 Framing worth keeping: *in a world that doesn't surprise me, I know exactly what I will
 do; surprises are the only thing that makes me wrong about myself.*
+
+## Run 8 — the log is now self-sufficient (Slept event + real-log gate)
+
+Gap found: sleep was only a mode change, never logged, so (a) the liveness gate could
+run only on synthetic arms, not on a real trace, and (b) narrative *approximated* sleeps
+from `Wake` counts. Added a first-class `Slept` event (emitted on entry to Asleep,
+replay-stable), and `corpse-check -log` which reconstructs action samples from a real
+event log.
+
+Verified on a real 4000-tick run: synthetic gate OK; **real-log gate ALIVE** (26 actions,
+entropy 1.17, 46.8/h, distinct 3, max 58%); narrative now says "slept 15 / woken 15"
+from actual `Slept` records rather than guessing. Aliveness is now measurable on the
+organism's own history, not just on constructed arms.

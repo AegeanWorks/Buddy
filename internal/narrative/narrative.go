@@ -62,13 +62,15 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, cfg.NoticeThr), genesisSeq)
 
 	// History — folded facts, citing the records that produced them.
-	var journalSeqs, wakeSeqs, ignoredSeqs []uint64
+	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs []uint64
 	for _, r := range recs {
 		switch r.Event.(type) {
 		case core.EffectDone:
 			if d := r.Event.(core.EffectDone); d.OK {
 				journalSeqs = append(journalSeqs, r.Seq)
 			}
+		case core.Slept:
+			sleepSeqs = append(sleepSeqs, r.Seq)
 		case core.Wake:
 			wakeSeqs = append(wakeSeqs, r.Seq)
 		case core.NovelIgnored:
@@ -82,8 +84,10 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	} else {
 		add("I have not journalled anything yet.", genesisSeq)
 	}
-	if len(wakeSeqs) > 0 {
-		add(fmt.Sprintf("I have slept and woken %d time(s); my last waking is logged at seq %d.", len(wakeSeqs), wakeSeqs[len(wakeSeqs)-1]), wakeSeqs[len(wakeSeqs)-1])
+	// Sleeps are now a first-class record (Slept), not inferred from Wake counts.
+	if len(sleepSeqs) > 0 {
+		add(fmt.Sprintf("I have slept %d time(s) and woken %d time(s); my last sleep is logged at seq %d.",
+			len(sleepSeqs), len(wakeSeqs), sleepSeqs[len(sleepSeqs)-1]), sleepSeqs[len(sleepSeqs)-1])
 	}
 	if len(ignoredSeqs) > 0 {
 		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded (e.g. seq %d).", len(ignoredSeqs), ignoredSeqs[0]), ignoredSeqs...)

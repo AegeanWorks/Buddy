@@ -299,11 +299,32 @@ func doRun(args []string) error {
 
 func doCorpseCheck(args []string) error {
 	fs := flag.NewFlagSet("corpse-check", flag.ExitOnError)
-	ticks := fs.Int("ticks", 20000, "ticks per arm")
+	ticks := fs.Int("ticks", 20000, "ticks per arm (synthetic mode)")
 	novel := fs.Int("novel-every", 900, "inject a novel item every N ticks")
+	useLog := fs.Bool("log", false, "evaluate a REAL run from -dir's event log instead of synthetic arms")
+	p := addPathFlags(fs)
 	_ = fs.Parse(args)
 
 	cfg := config.Default()
+
+	// Real-log mode: measure aliveness on an actual lived trace.
+	if *useLog {
+		recs, err := store.ReadSequenced(eventsPath(p.dir))
+		if err != nil {
+			return err
+		}
+		samples, durS := corpsecheck.FromLog(recs)
+		hours := durS / 3600.0
+		v := corpsecheck.Evaluate(samples, hours)
+		status := "ALIVE"
+		if !v.Pass {
+			status = "ZOMBIE"
+		}
+		fmt.Printf("real run  %-7s actions=%d entropy=%.2f distinct=%d max=%.2f per_h=%.1f over %.0fs %v\n",
+			status, v.ActionCount, v.Entropy, v.DistinctActions, v.MaxActionShare, v.JournalPerHour, durS, v.Reasons)
+		return nil
+	}
+
 	hours := float64(*ticks) * 0.5 / 3600.0
 	arms := []struct {
 		name string

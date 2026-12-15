@@ -7,6 +7,7 @@ import (
 	"buddy/internal/core"
 	"buddy/internal/session"
 	"buddy/internal/shell/clock"
+	"buddy/internal/shell/store"
 )
 
 // Arm selects which behaviour to simulate.
@@ -108,4 +109,38 @@ func itoa(i int) string {
 		i /= 10
 	}
 	return string(b[pos:])
+}
+
+// FromLog reconstructs action samples from a REAL event log so the liveness gate
+// can be run on an actual lived trace, not only synthetic arms. Actions in the
+// log: EffectRequested(kind) → journal action; Slept → sleep; EffectDone → the
+// completion of the pending journal action. Idle ticks are not recorded (idle is a
+// state, not an action), which matches the non-idle metric definition.
+func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64) {
+	var firstTs, lastTs int64
+	seen := false
+	note := func(ts int64) {
+		if !seen {
+			firstTs = ts
+			seen = true
+		}
+		lastTs = ts
+	}
+	for _, r := range recs {
+		switch e := r.Event.(type) {
+		case core.Tick:
+			note(e.Ts)
+		case core.Slept:
+			samples = append(samples, Sample{Action: core.ActionSleep, TsMs: lastTs})
+		case core.EffectRequested:
+			switch e.KindName {
+			case "noticed":
+				samples = append(samples, Sample{Action: core.ActionNoticed, TsMs: lastTs})
+			case "self":
+				samples = append(samples, Sample{Action: core.ActionSelf, TsMs: lastTs})
+			}
+		}
+	}
+	durationSeconds = float64(lastTs-firstTs) / 1000.0
+	return samples, durationSeconds
 }
