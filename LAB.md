@@ -218,3 +218,43 @@ Measured improvement (the plan's own liveness criterion):
   (noticed 91->53). Normal cadence (ne=900) unchanged at 52.6/h (no tuning).
 - Test: TestSelfTuningKeepsTempoInFlood (also asserts the frozen config fails, so the
   gain is the tuning, not noise); bounds respected; replay equality holds.
+
+## Run 15 - 12-agent swarm review (free models via model_benchmarks) + fixes
+
+Twelve reviewers on free ids (flint 1.1, glyph-cluster, beam-contributor, crux-alpha,
+big-pickle, deepseek-v4.1-flash-free, flint-free, mimo-v2.6-flash-free, muse-ember,
+subq-savant, nemotron-3.5-lightning-free, minimax-m3.1-flash) across 12 lenses: core
+reducer, runner/concurrency, store/persistence, security/sandbox, corpsecheck stats,
+self-tuning, selfmodel/narrative, performance, test gaps, plan conformance, Go/Windows/
+CLI, adversarial. Every finding verified against code before acting.
+
+FIXED (3 commits):
+- read-only commands (status/self/narrative) no longer append reconciliation records
+  without the lock; write path takes the lock BEFORE load+reconcile.
+- ignored (below-threshold) novelty no longer sets LastNoticed; repeats (seen hash) are
+  never re-noticed even under a lowered threshold.
+- forecast mirrors cascade: sleep preempts a pending notice; asleep ETA respects the
+  MaxSleepS watchdog; timeout resolves during sleep (no stale pending forecast).
+- NoticeThr sentinel replaced by ThrLearned (0.0 is a legal learned value); one shared
+  core.EffectiveNoticeThr; ParamTuned fold is idempotent and ParamTuned carries
+  rate/actions/window/clamped for audit.
+- self-tuning only runs while awake (sleep/halt no longer rewrite parameters); band
+  high=60 + LR=0.1 so healthy tempo stays quiet and flood adapts (61.6->52.6/h).
+- Config.Validate: bounds, finite floats, TuneLR>=0, band coherence, timescale>0.
+- perceive: stat-first (size+mtime signature: unchanged files are NOT hashed), cap
+  bounds EXAMINED entries (not emissions), state reaped for removed files, root
+  EvalSymlinks once, buffer reused. Was hashing every file every 500ms.
+- effect sink: validates type + ^e-[0-9a-f]{16}$ ID, journal dir realpath confined,
+  tmp file O_EXCL + fsync before rename, 0600 perms.
+- store AppendGroup: one Write for the whole group, state advanced only after success;
+  Close syncs. boot.RecoverOrphans sorted (deterministic seqs); bootrec batch-appends.
+- runner: refuses ticks when Halt/Dead (was ticking a halted organism), backward clock
+  no longer moves the reference (no false stall), first tick not a stall; safety
+  governor resets its minute window on a backward clock.
+- ablation down-arm was -18% (0.9/1.1) -> now -10% (0.9); corpsecheck rejects an
+  indeterminate window (<=0h), needs >=8 actions, CV gate from 3 actions; health uses
+  the frozen episode idle window; added `buddy resume` (Halt exit producer).
+
+STILL OPEN (recorded, not done): torn-last-line tail recovery/LogTruncated; several
+minor test-gap items from the test-gaps reviewer; PERF.md/CI perf gate; degradation
+ladder/BudgetTrip; secrets/PII redaction on ingest at scale.
