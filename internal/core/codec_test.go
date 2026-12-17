@@ -1,7 +1,9 @@
 package core_test
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"buddy/internal/core"
@@ -13,7 +15,7 @@ func TestCodecRoundTripAllKinds(t *testing.T) {
 	events := []core.Event{
 		core.Genesis{OrganismID: "b", SoftIdentity: "curious", ConfigHash: "cfg"},
 		core.Tick{Ts: 123, Dt: 456},
-		core.Perceived{Source: "inbox", Hash: "h", Size: 9, IsNovel: true},
+		core.Perceived{Source: "inbox", Hash: "h", Size: 9, IsNovel: true, Classification: "sensitive_unclassified"},
 		core.NovelIgnored{Hash: "h", Salience: 0.25},
 		core.EffectRequested{ID: "e-0123456789abcdef", Type: "write-journal", KindName: "noticed"},
 		core.EffectPlanned{ID: "e-0123456789abcdef", Type: "write-journal", Path: "/p", ContentHash: "c"},
@@ -28,6 +30,9 @@ func TestCodecRoundTripAllKinds(t *testing.T) {
 		core.Dead{Ts: 2, Reason: core.HaltSignal},
 		core.ClockJump{Dt: 5},
 		core.LogTruncated{BytesRemoved: 7, ResumedAtSeq: 4},
+		core.BudgetTrip{WorkMs: 900, BudgetMs: 500},
+		core.Degraded{Level: 2, SinceMs: 10, Reason: "over-budget"},
+		core.Recovered{Level: 1},
 		core.PredictionChecked{Matched: true, Predicted: core.ActionSelf, Actual: core.ActionSelf, Reason: "action"},
 	}
 	for _, in := range events {
@@ -40,14 +45,41 @@ func TestCodecRoundTripAllKinds(t *testing.T) {
 			t.Fatalf("decode %s: %v", kind, err)
 		}
 		if !reflect.DeepEqual(in, out) {
-			t.Errorf("%s roundtrip mismatch:\n in=%+v\nout=%+v", kind, in, out)
+			t.Fatalf("%s roundtrip mismatch:\n in=%+v\nout=%+v", kind, in, out)
 		}
+	}
+}
+
+// Preview is memory-only: it must never appear in the encoded payload, and
+// decoding keeps only the logged classification label.
+func TestPerceivedPreviewNeverSerialized(t *testing.T) {
+	in := core.Perceived{Source: "inbox", Hash: "h", Size: 3, IsNovel: true,
+		Classification: "sensitive_unclassified", Preview: "password=secret"}
+	kind, payload, err := core.Encode(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(payload), "password=secret") || strings.Contains(string(payload), "preview") {
+		t.Fatalf("preview leaked into payload: %s", payload)
+	}
+	out, err := core.Decode(kind, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.(core.Perceived)
+	if got.Preview != "" || got.Classification != "sensitive_unclassified" {
+		t.Fatalf("unexpected decoded Perceived: %+v", got)
 	}
 }
 
 func TestDecodeRejectsUnknownAndMalformed(t *testing.T) {
 	if _, err := core.Decode("NoSuchEvent", []byte(`{}`)); err == nil {
 		t.Fatal("unknown kind must be rejected")
+	} else {
+		var unk *core.UnknownKindError
+		if !errors.As(err, &unk) || unk.Kind != "NoSuchEvent" {
+			t.Fatalf("unknown kind must be typed UnknownKindError, got %T %v", err, err)
+		}
 	}
 	if _, err := core.Decode("Tick", []byte(`{not json`)); err == nil {
 		t.Fatal("malformed payload must be rejected")

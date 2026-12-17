@@ -112,10 +112,10 @@ func itoa(i int) string {
 }
 
 // FromLog reconstructs action samples from a REAL event log so the liveness gate
-// can be run on an actual lived trace, not only synthetic arms. Actions in the
-// log: EffectRequested(kind) → journal action; Slept → sleep; EffectDone → the
-// completion of the pending journal action. Idle ticks are not recorded (idle is a
-// state, not an action), which matches the non-idle metric definition.
+// can be run on an actual lived trace, not only synthetic arms. Actions are
+// COMPLETED effects: EffectRequested(kind) arms a pending journal action and
+// EffectDone{OK:true} for that id records it; a failed/unresolved request does
+// not count as life. Slept is a sleep sample. Idle ticks are not actions.
 func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64) {
 	var firstTs, lastTs int64
 	seen := false
@@ -126,6 +126,7 @@ func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64)
 		}
 		lastTs = ts
 	}
+	pending := map[string]core.Action{}
 	for _, r := range recs {
 		switch e := r.Event.(type) {
 		case core.Tick:
@@ -135,12 +136,29 @@ func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64)
 		case core.EffectRequested:
 			switch e.KindName {
 			case "noticed":
-				samples = append(samples, Sample{Action: core.ActionNoticed, TsMs: lastTs})
+				pending[e.ID] = core.ActionNoticed
 			case "self":
-				samples = append(samples, Sample{Action: core.ActionSelf, TsMs: lastTs})
+				pending[e.ID] = core.ActionSelf
+			default:
+				// Any other journal request still arms its ID so a later OK done is
+				// not silently lost (it counts as a self/journal action).
+				pending[e.ID] = core.ActionSelf
+			}
+		case core.EffectDone:
+			// Any done settles the pending entry: a failed done must not leave the
+			// ID armed for a later duplicate OK record to retroactively count.
+			if act, ok := pending[e.ID]; ok {
+				delete(pending, e.ID)
+				if e.OK {
+					samples = append(samples, Sample{Action: act, TsMs: lastTs})
+				}
 			}
 		}
 	}
 	durationSeconds = float64(lastTs-firstTs) / 1000.0
+	if durationSeconds <= 0 && len(samples) > 1 {
+		// Logs without Tick records: fall back to the sample span.
+		durationSeconds = float64(samples[len(samples)-1].TsMs-samples[0].TsMs) / 1000.0
+	}
 	return samples, durationSeconds
 }

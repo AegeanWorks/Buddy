@@ -62,7 +62,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		anchor = recs[0].Seq
 	}
 	if anchor > 0 {
-		add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, cfg.NoticeThr), anchor)
+		add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, core.EffectiveNoticeThr(cfg, st)), anchor)
 	}
 
 	// History — folded facts, citing the records that produced them.
@@ -88,7 +88,11 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 
 	if len(journalSeqs) > 0 {
 		latest := journalSeqs[len(journalSeqs)-1]
-		add(fmt.Sprintf("I have journalled %d time(s); my most recent entry is logged at seq %d.", len(journalSeqs), latest), latest)
+		count := st.JournalCount // deduped total (duplicate EffectDone IDs are folded once)
+		if count == 0 {
+			count = uint64(len(journalSeqs))
+		}
+		add(fmt.Sprintf("I have journalled %d time(s); my most recent entry is logged at seq %d.", count, latest), latest)
 	} else if anchor > 0 {
 		add("I have not journalled anything yet.", anchor)
 	}
@@ -98,7 +102,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			len(sleepSeqs), len(wakeSeqs), sleepSeqs[len(sleepSeqs)-1]), sleepSeqs[len(sleepSeqs)-1])
 	}
 	if len(ignoredSeqs) > 0 {
-		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded (e.g. seq %d).", len(ignoredSeqs), ignoredSeqs[0]), ignoredSeqs...)
+		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded (e.g. seq %d).", len(ignoredSeqs), ignoredSeqs[0]), ignoredSeqs[0])
 	}
 	if len(tunedSeqs) > 0 {
 		thr := core.EffectiveNoticeThr(cfg, st)
@@ -114,8 +118,15 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	if len(recs) > 0 {
 		latestSeq := recs[len(recs)-1].Seq
 		p := core.PredictNext(cfg, st)
+		mode := modeName(st.Mode)
+		if st.Dead {
+			mode = "sealed"
+		}
 		add(fmt.Sprintf("Right now I am %s with energy %.2f and curiosity %.2f; next I expect to %s.",
-			modeName(st.Mode), st.Energy.Deficit, st.Curiosity.Deficit, actionName(p.Action)), latestSeq)
+			mode, st.Energy.Deficit, st.Curiosity.Deficit, actionName(p.Action)), latestSeq)
+		if st.DegLevel > 0 {
+			add(fmt.Sprintf("I am running degraded at level %d after %d budget trip(s).", st.DegLevel, st.BudgetTrips), latestSeq)
+		}
 	}
 
 	return n

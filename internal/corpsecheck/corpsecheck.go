@@ -49,7 +49,7 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 		v.Reasons = append(v.Reasons, "no meaningful actions")
 		return v
 	}
-	if windowHours <= 0 {
+	if !(windowHours > 0) || math.IsNaN(windowHours) || math.IsInf(windowHours, 0) {
 		v.Pass = false
 		v.Reasons = append(v.Reasons, "indeterminate window (no elapsed time)")
 		return v

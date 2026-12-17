@@ -48,6 +48,9 @@ type Config struct {
 	TuneWindowS  float64 `json:"tune_window_s"`
 	TuneLowPerH  float64 `json:"tune_low_per_h"`
 	TuneHighPerH float64 `json:"tune_high_per_h"`
+
+	// Degradation ladder: consecutive healthy ticks needed to drop a level.
+	DegradeRecoverTicks int `json:"degrade_recover_ticks"`
 }
 
 func Default() Config {
@@ -83,6 +86,8 @@ func Default() Config {
 		TuneWindowS:  600,
 		TuneLowPerH:  12,
 		TuneHighPerH: 60,
+
+		DegradeRecoverTicks: 8,
 	}
 }
 
@@ -100,9 +105,12 @@ func (c Config) Validate() error {
 		name string
 		v    float64
 	}{
+		{"time_scale", c.TimeScale},
 		{"notice_thr", c.NoticeThr}, {"notice_thr_min", c.NoticeThrMin}, {"notice_thr_max", c.NoticeThrMax},
 		{"w_mismatch", c.WMismatch}, {"w_novelty", c.WNovelty}, {"energy_rate", c.EnergyRate},
-		{"curiosity_rate", c.CuriosityRate}, {"asleep_restore_per_sec", c.AsleepRestorePerSec},
+		{"curiosity_rate", c.CuriosityRate}, {"curiosity_decay_per_min", c.CuriosityDecayPerMin},
+		{"curiosity_idle_after_s", c.CuriosityIdleAfterS}, {"asleep_restore_per_sec", c.AsleepRestorePerSec},
+		{"wake_threshold", c.WakeThreshold}, {"energy_sleep_at", c.EnergySleepAt},
 		{"tune_lr", c.TuneLR}, {"tune_window_s", c.TuneWindowS}, {"tune_low_per_h", c.TuneLowPerH},
 		{"tune_high_per_h", c.TuneHighPerH},
 	} {
@@ -130,6 +138,41 @@ func (c Config) Validate() error {
 	}
 	if c.EnergyRate < 0 || c.CuriosityRate < 0 || c.AsleepRestorePerSec < 0 {
 		return fmt.Errorf("drive rates must be >= 0")
+	}
+	if c.FilesPerScan < 1 || c.MaxBytesPerFile < 1 || c.MaxLineLen < 1 {
+		return fmt.Errorf("perceive caps must be >= 1: files_per_scan=%d max_bytes_per_file=%d max_line_len=%d",
+			c.FilesPerScan, c.MaxBytesPerFile, c.MaxLineLen)
+	}
+	if c.SeenLRUCap < 1 {
+		return fmt.Errorf("seen_lru_cap must be >= 1, got %d", c.SeenLRUCap)
+	}
+	if c.DegradeRecoverTicks < 1 {
+		return fmt.Errorf("degrade_recover_ticks must be >= 1, got %d", c.DegradeRecoverTicks)
+	}
+	if c.WMismatch < 0 || c.WNovelty < 0 {
+		return fmt.Errorf("attention weights must be >= 0: w_mismatch=%v w_novelty=%v", c.WMismatch, c.WNovelty)
+	}
+	if c.WakeThreshold < 0 || c.WakeThreshold > 1 || c.EnergySleepAt < 0 || c.EnergySleepAt > 1 {
+		return fmt.Errorf("energy bounds must be in [0,1]: wake_threshold=%v energy_sleep_at=%v", c.WakeThreshold, c.EnergySleepAt)
+	}
+	if c.WakeThreshold > c.EnergySleepAt {
+		return fmt.Errorf("wake_threshold %v must be <= energy_sleep_at %v", c.WakeThreshold, c.EnergySleepAt)
+	}
+	if c.CuriosityDecayPerMin < 0 || c.CuriosityIdleAfterS < 0 {
+		return fmt.Errorf("curiosity decay fields must be >= 0")
+	}
+	if c.IdleAfterMinS < 1 || c.IdleAfterMaxS < c.IdleAfterMinS {
+		return fmt.Errorf("idle window invalid: min=%d max=%d (need 1<=min<=max)", c.IdleAfterMinS, c.IdleAfterMaxS)
+	}
+	if c.MaxSleepS < 1 {
+		return fmt.Errorf("max_sleep_s must be >= 1, got %d", c.MaxSleepS)
+	}
+	if c.MaxLogBytes < 1 || c.DtCapNs < 1 {
+		return fmt.Errorf("max_log_bytes and dt_cap_ns must be >= 1")
+	}
+	if c.ParseMs < 0 || c.EffectsPerMin < 1 || c.TickCapPerSec < 1 || c.SeedNotes < 0 {
+		return fmt.Errorf("limits invalid: parse_ms=%d effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",
+			c.ParseMs, c.EffectsPerMin, c.TickCapPerSec, c.SeedNotes)
 	}
 	return nil
 }

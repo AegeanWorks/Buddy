@@ -21,8 +21,12 @@ type AblationResult struct {
 	TickDelta float64
 }
 
-// Decorative reports whether the drive failed the causal threshold.
-func (a AblationResult) Decorative() bool { return a.MixDelta <= 0.02 }
+// Decorative reports whether the drive failed the causal threshold. The gate
+// requires BOTH perturbation directions to move the action mix: a mean above the
+// threshold with one direction at zero is not a causal dose-response.
+func (a AblationResult) Decorative() bool {
+	return a.MixDelta <= 0.02 || a.Up <= 0.02 || a.Down <= 0.02
+}
 
 // Ablate is the "decorative-drive killer": it replays the SAME deterministic
 // simulation with one drive's rate perturbed Â±10% and measures how much the

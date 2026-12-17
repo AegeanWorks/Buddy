@@ -67,10 +67,26 @@ func Decode(kind string, payload []byte) (Event, error) {
 	case "LogTruncated":
 		var v LogTruncated
 		return v, json.Unmarshal(payload, &v)
+	case "BudgetTrip":
+		var v BudgetTrip
+		return v, json.Unmarshal(payload, &v)
+	case "Degraded":
+		var v Degraded
+		return v, json.Unmarshal(payload, &v)
+	case "Recovered":
+		var v Recovered
+		return v, json.Unmarshal(payload, &v)
 	case "PredictionChecked":
 		var v PredictionChecked
 		return v, json.Unmarshal(payload, &v)
 	default:
-		return nil, fmt.Errorf("unknown event kind %q", kind)
+		return nil, &UnknownKindError{Kind: kind}
 	}
 }
+
+// UnknownKindError marks a well-formed record whose event kind this binary does
+// not know. Callers (e.g. store tail recovery) must NOT treat it as a torn write:
+// the record is durable data, only forward-incompatible.
+type UnknownKindError struct{ Kind string }
+
+func (e *UnknownKindError) Error() string { return fmt.Sprintf("unknown event kind %q", e.Kind) }

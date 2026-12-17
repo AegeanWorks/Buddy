@@ -28,6 +28,11 @@ const (
 	HaltSignal
 )
 
+// EffectReasonOrphaned marks an EffectDone synthesized by boot reconciliation for
+// a planned effect whose artifact is missing. It is non-halting (the live effect
+// never ran); any other failed EffectDone is terminal.
+const EffectReasonOrphaned = "orphaned"
+
 // Action is the outcome of one deliberation step.
 type Action uint8
 
@@ -61,6 +66,9 @@ type State struct {
 
 	JournalRefs []Ref `json:"journal_refs"`
 
+	// JournalCount is the total successful journal effects (JournalRefs is capped).
+	JournalCount uint64 `json:"journal_count"`
+
 	// Bounded dedupe of applied EffectDone ids (idempotent EffectDone).
 	AppliedIDs   map[string]bool `json:"applied_ids"`
 	AppliedOrder []string        `json:"applied_order"`
@@ -70,6 +78,7 @@ type State struct {
 	IdleSeconds   float64 `json:"idle_seconds"`  // real elapsed quiet time (dt-based), cadence-independent
 	IdleWindowS   float64 `json:"idle_window_s"` // frozen target for this idle episode (stable, not re-jittered)
 	LivedSeconds  float64 `json:"lived_seconds"` // real elapsed lifetime (dt-based)
+	AwakeSeconds  float64 `json:"awake_seconds"` // awake-only time (for tempo tuning)
 	AsleepSeconds float64 `json:"asleep_seconds"`
 	LastAction    Action  `json:"last_action"`
 
@@ -87,10 +96,20 @@ type State struct {
 	NovelIgnoredCount uint64 `json:"novel_ignored_count"`
 	ClockJumpCount    uint64 `json:"clock_jump_count"`
 	LogTruncations    uint64 `json:"log_truncations"`
-	Briefings         uint64 `json:"briefings"`
-	ResumeNotes       uint64 `json:"resume_notes"`
-	Planned           uint64 `json:"planned"`
-	SleepCount        uint64 `json:"sleep_count"`
+
+	// Degradation ladder (0 = healthy; 1 coalesce, 2 defer perceive, 3 disable
+	// optional analysis, 4 halt) and audit counters.
+	DegLevel       uint8  `json:"deg_level"`
+	BudgetTrips    uint64 `json:"budget_trips"`
+	DegradedCount  uint64 `json:"degraded_count"`
+	RecoveredCount uint64 `json:"recovered_count"`
+
+	// SensitiveIngest counts perceived items flagged sensitive_unclassified.
+	SensitiveIngest uint64 `json:"sensitive_ingest"`
+	Briefings       uint64 `json:"briefings"`
+	ResumeNotes     uint64 `json:"resume_notes"`
+	Planned         uint64 `json:"planned"`
+	SleepCount      uint64 `json:"sleep_count"`
 
 	// Prediction accountability: Buddy forecasts its next meaningful action and
 	// verifies it, so it can report how well it knows itself.

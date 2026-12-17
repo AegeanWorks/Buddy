@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -177,14 +178,33 @@ func scanLog(data []byte) (recs []Sequenced, lastSeq uint64, lastHash string, to
 			line = data[pos : pos+nl]
 		}
 		if len(line) == 0 {
+			// Trailing blank lines (one or more) are a torn tail; an interior blank
+			// line is corruption.
+			if nl >= 0 && len(bytes.TrimSpace(data[pos:])) == 0 {
+				return recs, lastSeq, lastHash, int64(len(data) - pos), nil
+			}
 			return nil, 0, "", 0, fmt.Errorf("empty record line at offset %d", pos)
 		}
 		if nl < 0 {
+			// A complete hash-valid record of an unknown newer kind is durable data,
+			// not a torn write, even if its trailing newline was lost.
+			if _, _, perr := parseRecord(line, lastSeq, lastHash); perr != nil {
+				var unk *core.UnknownKindError
+				if errors.As(perr, &unk) {
+					return nil, 0, "", 0, perr
+				}
+			}
 			return recs, lastSeq, lastHash, int64(len(data) - pos), nil
 		}
 		next := pos + nl + 1
 		s, hash, perr := parseRecord(line, lastSeq, lastHash)
 		if perr != nil {
+			// A well-formed record with an unknown event kind is durable data from a
+			// newer version, not a torn write: never silently cut it as a tail.
+			var unk *core.UnknownKindError
+			if errors.As(perr, &unk) {
+				return nil, 0, "", 0, perr
+			}
 			if next >= len(data) {
 				// failure on the final line: a torn or corrupt tail, recoverable
 				// by cutting it off
@@ -245,7 +265,10 @@ func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
 
 func (s *Store) Sync() error { return s.file.Sync() }
 func (s *Store) Close() error {
-	_ = s.file.Sync()
+	if err := s.file.Sync(); err != nil {
+		_ = s.file.Close()
+		return err
+	}
 	return s.file.Close()
 }
 func (s *Store) LastSeq() uint64 { return s.lastSeq }

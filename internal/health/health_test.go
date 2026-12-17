@@ -77,6 +77,64 @@ func TestNoActionsMidwayIsStale(t *testing.T) {
 	}
 }
 
+// Slept counts as meaningful; a failed EffectDone does not.
+func TestSleptMeaningfulFailedEffectNot(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	r := health.Assess(cfg, []store.Sequenced{
+		rec(1, core.Tick{Ts: 1000}),
+		rec(2, core.Slept{Energy: 0.9}),
+	}, st, 2000)
+	if r.Meaningful != 1 {
+		t.Fatalf("Slept should be meaningful: got %d", r.Meaningful)
+	}
+	r = health.Assess(cfg, []store.Sequenced{
+		rec(1, core.Tick{Ts: 1000}),
+		rec(2, core.EffectDone{ID: "e", OK: false, Reason: "disk"}),
+	}, st, 2000)
+	if r.Meaningful != 0 {
+		t.Fatalf("failed EffectDone must not count as meaningful: got %d", r.Meaningful)
+	}
+}
+
+// A future tick timestamp (forward wall-clock jump) must not read as fresh.
+func TestFutureTickIsStaleNotAlive(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	r := health.Assess(cfg, []store.Sequenced{rec(1, core.Tick{Ts: 1_000_000})}, st, 1000)
+	if r.Verdict != health.STALE {
+		t.Fatalf("expected STALE for future tick, got %s (%s)", r.Verdict, r.Reason)
+	}
+}
+
+// A process that dies while asleep must read ZOMBIE once wall silence passes
+// the wake ETA, not ASLEEP forever.
+func TestStoppedAsleepBecomesZombie(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Mode = core.ModeAsleep
+	recs := []store.Sequenced{rec(1, core.Tick{Ts: 1000})}
+	now := int64(1000 + 60*60*1000) // an hour of wall silence
+	r := health.Assess(cfg, recs, st, now)
+	if r.Verdict != health.ZOMBIE {
+		t.Fatalf("expected ZOMBIE for stopped sleeper, got %s (%s)", r.Verdict, r.Reason)
+	}
+}
+
+// Wall-clock silence since the last tick overrides a frozen folded IdleSeconds
+// (a killed process stops advancing its counters).
+func TestWallSilenceOverridesFrozenIdle(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.IdleSeconds = 1
+	recs := []store.Sequenced{rec(1, core.Tick{Ts: 1000})}
+	now := int64(1000 + int64(3*cfg.IdleAfterMaxS)*1000)
+	r := health.Assess(cfg, recs, st, now)
+	if r.Verdict != health.ZOMBIE {
+		t.Fatalf("expected ZOMBIE from wall silence, got %s (%s)", r.Verdict, r.Reason)
+	}
+}
+
 func TestDeadIsSealedNotHalted(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

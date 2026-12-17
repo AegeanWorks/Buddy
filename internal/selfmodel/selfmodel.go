@@ -25,6 +25,7 @@ type Facts struct {
 	LivedSeconds   float64
 	Sleeps         uint64
 	Journals       uint64
+	Dead           bool
 	IgnoredNovel   uint64
 	PredHits       uint64
 	PredMisses     uint64
@@ -44,16 +45,21 @@ type Facts struct {
 // length (supplied by the shell; selfmodel itself is pure).
 func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 	p := core.PredictNext(cfg, st)
+	mode := modeName(st.Mode)
+	if st.Dead {
+		mode = "sealed"
+	}
 	f := Facts{
 		OrganismID:     st.OrganismID,
 		SoftIdentity:   st.SoftIdentity,
-		Mode:           modeName(st.Mode),
+		Mode:           mode,
 		Energy:         st.Energy.Deficit,
 		Curiosity:      st.Curiosity.Deficit,
 		TicksLived:     st.TickCount,
 		LivedSeconds:   st.LivedSeconds,
 		Sleeps:         st.SleepCount,
-		Journals:       uint64(len(st.JournalRefs)),
+		Journals:       st.JournalCount,
+		Dead:           st.Dead,
 		IgnoredNovel:   st.NovelIgnoredCount,
 		PredHits:       st.PredHits,
 		PredMisses:     st.PredMisses,
@@ -83,7 +89,9 @@ func Render(f Facts, cfg config.Config) string {
 		cfg.EnergySleepAt, f.NoticeThrNow, cfg.TimeScale)
 	fmt.Fprintf(&b, "  next:  %s in %s (%s)\n", f.NextAction, eta(f.NextETASeconds), f.NextReason)
 	state := "ALIVE"
-	if !f.Alive {
+	if f.Dead {
+		state = "SEALED"
+	} else if !f.Alive {
 		state = "HALTED"
 	}
 	fmt.Fprintf(&b, "  self:  %s, log chain length %d\n", state, f.ChainSeq)
@@ -130,13 +138,19 @@ func actionName(a core.Action) string {
 }
 
 func fmtDur(sec float64) string {
-	if sec < 0 {
-		sec = 0
+	if sec <= 0 {
+		return "0s"
+	}
+	if sec >= 1e9 || sec != sec { // unknown / NaN would overflow time.Duration
+		return "unknown"
 	}
 	return (time.Duration(sec) * time.Second).Round(time.Second).String()
 }
 
 func eta(sec float64) string {
+	if sec != sec { // NaN
+		return "unknown"
+	}
 	if sec <= 0 {
 		return "now"
 	}

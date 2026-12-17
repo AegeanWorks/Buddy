@@ -37,7 +37,7 @@ type Report struct {
 
 func isMeaningful(kind string) bool {
 	switch kind {
-	case "EffectDone", "Wake":
+	case "EffectDone", "Wake", "Slept":
 		return true
 	}
 	return false
@@ -56,7 +56,11 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 		if t, ok := rec.Event.(core.Tick); ok && t.Ts > latestTickMs {
 			latestTickMs = t.Ts
 		}
-		if isMeaningful(rec.Kind) {
+		meaningful := isMeaningful(rec.Kind)
+		if d, ok := rec.Event.(core.EffectDone); ok && !d.OK {
+			meaningful = false
+		}
+		if meaningful {
 			r.Meaningful++
 			lastMeaningfulMs = latestTickMs // the tick on which this action happened
 		}
@@ -84,8 +88,36 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 		return r
 	}
 	if st.Mode == core.ModeAsleep {
+		// A future tick timestamp (clock jumped backward / clock skew) must not be
+		// mistaken for fresh sleep: silence would be negative and ASLEEP forever.
+		if latestTickMs > 0 && nowMs+5000 < latestTickMs {
+			r.Verdict = STALE
+			r.Reason = "clock jumped; tick timestamps are in the future"
+			return r
+		}
+		// A stopped sleeping process freezes the folded mode; compare wall silence
+		// against the predicted wake ETA so a corpse does not read ASLEEP forever.
+		if latestTickMs > 0 {
+			silenceS := float64(nowMs-latestTickMs) / 1000.0
+			eta := r.NextExpectedS
+			if eta < 0 || eta > 1e9 {
+				eta = 0
+			}
+			limit := 2*eta + 300
+			if silenceS > limit {
+				r.Verdict = ZOMBIE
+				r.Reason = "stopped while asleep (silent past wake ETA)"
+				return r
+			}
+		}
 		r.Verdict = ASLEEP
 		r.Reason = "resting; will wake when energy recovers"
+		return r
+	}
+	// A timestamp in the future (forward wall-clock jump) must not read as fresh.
+	if latestTickMs > 0 && nowMs+5000 < latestTickMs {
+		r.Verdict = STALE
+		r.Reason = "clock jumped; tick timestamps are in the future"
 		return r
 	}
 
@@ -97,6 +129,13 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 		window = float64(cfg.IdleAfterMaxS)
 	}
 	elapsedS := st.IdleSeconds
+	// A stopped process freezes the folded idle counter, so prefer wall-clock
+	// silence since the last recorded tick when the log has one.
+	if latestTickMs > 0 && nowMs > latestTickMs {
+		if wall := float64(nowMs-latestTickMs) / 1000.0; wall > elapsedS {
+			elapsedS = wall
+		}
+	}
 	if r.Meaningful == 0 {
 		if elapsedS <= window {
 			r.Verdict = ALIVE

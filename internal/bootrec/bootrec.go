@@ -19,10 +19,6 @@ func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check
 	if len(recs) == 0 {
 		return 0, 0, nil
 	}
-	_, em, _ := sess.Advance(recs)
-	if err := s.AppendGroup(recs, em, true); err != nil {
-		return recovered, orphaned, err
-	}
 	for _, e := range recs {
 		if d, ok := e.(core.EffectDone); ok {
 			if d.OK {
@@ -31,6 +27,18 @@ func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check
 				orphaned++
 			}
 		}
+	}
+	if orphaned > 0 {
+		// A planned effect whose artifact is missing/mismatched must not continue
+		// silently: halting is part of the same fsynced recovery group.
+		recs = append(recs, core.Halted{Reason: core.HaltAppend})
+	}
+	_, em, _ := sess.Advance(recs)
+	if err := s.AppendGroup(recs, em, true); err != nil {
+		return recovered, orphaned, err
+	}
+	if len(em) > 0 {
+		_, _, _ = sess.Advance(em)
 	}
 	return recovered, orphaned, nil
 }

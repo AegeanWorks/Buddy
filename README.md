@@ -10,7 +10,7 @@ hash-chained log, shell-owned effects, sandboxed world.
 
 ## Build & test
 
-Go 1.22+ (developed on 1.27). If `go` is not on PATH on Windows:
+Go 1.27+ (see `go.mod`). If `go` is not on PATH on Windows:
 
 ```
 $env:PATH = "$env:LOCALAPPDATA\Programs\go\bin;$env:PATH"
@@ -49,12 +49,13 @@ Idle with an empty inbox long enough and it self-initiates:
 | command | what |
 |---------|------|
 | `init` | create state dir, genesis event, world dirs |
-| `run` | the living tick (Ctrl-C or `-ticks N` to stop) |
+| `run` | the living tick (`-ticks N` stops resumable; Ctrl-C seals Dead) |
+| `resume` | operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead) |
 | `status` | liveness verdict + folded state (one human signal first) |
 | `tail` | last N log records (`-n`, seq + kind + payload) |
 | `self` | the deterministic self-record + forward forecast (no LLM) |
 | `narrative` | citation-backed self-story: every claim cites a log `seq` |
-| `simulate` | N synthetic ticks through the Session seam |
+| `simulate` | run N ticks with the real runner + fake clock (journals actually written) |
 | `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE; also the drive-ablation gate (each drive must change the action mix); add `-log` to measure a real run from `-dir`'s log |
 
 ## Layout
@@ -62,6 +63,8 @@ Idle with an empty inbox long enough and it self-initiates:
 ```
 cmd/buddy          CLI
 internal/core      pure reducer + types + codec + forward forecast (no os/net/time/rand — enforced by test)
+internal/config    configuration defaults, validation and hash (immutable per organism)
+internal/health    liveness verdict (ALIVE/STALE/ZOMBIE/HALTED/ASLEEP/DEAD) and age/ETA
 internal/drives    pure energy/curiosity physiology
 internal/attention pure salience + novelty formulas
 internal/machine   FSM transition table (Awake/Asleep/Halt)
@@ -84,9 +87,13 @@ internal/shell/*   clock, perceive (sandboxed), effect (idempotent journal), sto
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
+- **Hardening done (Runs 12–18):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+  torn-tail recovery (`LogTruncated`), replay-equality + codec completeness, minimal ingest
+  redaction (`sensitive_unclassified`, preview memory-only), degradation ladder
+  (`BudgetTrip`/`Degraded`/`Recovered`), perf regression gates.
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
-  idempotent effect exists), snapshot/ladder (not triggered — boot is fast), LLM `think` (needs a model),
-  commitment (needs more running data).
+  idempotent effect exists), snapshot/log compaction (boot is fast; capacity trigger near for a
+  long-running log), LLM `think` (needs a model), commitment (needs more running data).
 
 ## Invariants (tested)
 

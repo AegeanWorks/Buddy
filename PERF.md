@@ -44,14 +44,29 @@ the tick budget (was 350× the 500 ms heartbeat).
 | Component | Budget | Current evidence |
 |---|---|---|
 | tick compute (reduce) | median < 1 ms | pure in-memory, no I/O (not separately benchmarked) |
-| perceive steady-state Sense | ≤ 2 ms | ~0.095 ms @ 200 files × 16 KiB (bench above) |
-| tick wall (incl. fsync only on effect ticks) | p50 < 20 ms | not gated in CI yet |
-| boot replay | < 2 s | not gated in CI yet |
+| perceive steady-state Sense | ≤ 2 ms | ~0.1–0.2 ms @ 200 files × 16 KiB (bench above) |
+| tick wall (incl. fsync only on effect ticks) | p50 < 20 ms | `go test` p95 gate <100 ms steady-state tick (~0.7 ms p95, ~2 ms worst) |
+| boot replay | < 2 s | `go test` gate <2 s read+verify+decode+fold (~12 ms) |
+
+## Perf regression gates (in `go test ./internal/run`)
+
+| Gate | Test | Budget | Measured |
+|---|---|---|---|
+| steady-state tick (200 unchanged files × 16 KiB) | `TestPerceiveSteadyStateBudgetGate` | p95 non-effect tick < 100 ms (worst sample logged, not gated) | p95 ~0.7 ms, worst ~2.2 ms over 50 ticks |
+| boot read+replay (~4k generated events) | `TestReplayBootBudgetGate` | < 2 s (read+verify+decode+fold) | ~12 ms |
+| perceive steady-state Sense | `BenchmarkSenseUnchangedInbox` (benchmark only, not a gate) | ≤ 2 ms | ~0.1–0.2 ms |
 
 ## Known gaps (recorded, not yet done)
 
-- No CI perf regression gate yet (a committed baseline + threshold).
-- No benchmark yet for: full `Reduce` tick, `store.AppendGroup` + fsync, boot replay
-  from a large log, `FromLog`/corpsecheck.
-- The log grows ~2–4 records/tick (~50–140 MB/day at 500 ms) → hits `MaxLogBytes`
-  (64 MiB) in about a day; needs compaction/checkpoint (B-tier).
+- No benchmark yet for: full `Reduce` tick in isolation, `store.AppendGroup` + fsync,
+  `FromLog`/corpsecheck, and the cold-ingest (changed-file) path. `ParseMs` is declared
+  but not enforced.
+- `TestReplayBootBudgetGate` times read+verify+decode+fold (not `store.Open`/reconcile),
+  and runs on ~4k events, not a log near `MaxLogBytes`.
+- Degradation/terminal events add fsyncs outside the effect path; tick-wall wording
+  "fsync only on effect ticks" ignores those.
+- Event growth: calm runs are ~1 record/tick (`Tick` every 500 ms = 172,800 records/day),
+  stimulated runs ~2–4 records/tick; `MaxLogBytes` (64 MiB) is reachable in about a day,
+  so compaction/checkpoint is required before long unattended runs.
+- A capped scan rotates a fair cursor so files past the first batch are eventually
+  examined; `os.ReadDir` itself still reads/sorts the whole directory per scan.

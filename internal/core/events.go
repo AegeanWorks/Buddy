@@ -20,6 +20,11 @@ type Perceived struct {
 	Hash    string `json:"hash"`
 	Size    int64  `json:"size"`
 	IsNovel bool   `json:"is_novel"`
+
+	// Classification is the ingest label (e.g. "sensitive_unclassified"); only
+	// this label is logged. Preview is memory-only (json:"-") per P9.
+	Classification string `json:"classification,omitempty"`
+	Preview        string `json:"-"`
 }
 
 type NovelIgnored struct {
@@ -109,6 +114,27 @@ type LogTruncated struct {
 	ResumedAtSeq uint64 `json:"resumed_at_seq"`
 }
 
+// BudgetTrip is a LOGGED budget overrun: a tick ran over its work budget and the
+// degradation ladder reacted. Never silent.
+type BudgetTrip struct {
+	WorkMs   int64 `json:"work_ms"`
+	BudgetMs int64 `json:"budget_ms"`
+}
+
+// Degraded enters a rung of the degradation ladder (reversible; see Recovered).
+// Level: 1=coalesce ticks, 2=defer (rate-limit) perceive, 3=disable optional
+// analysis, 4=halt.
+type Degraded struct {
+	Level   uint8  `json:"level"`
+	SinceMs int64  `json:"since_ms"`
+	Reason  string `json:"reason"`
+}
+
+// Recovered drops back down the ladder after healthy ticks (level 0 = healthy).
+type Recovered struct {
+	Level uint8 `json:"level"`
+}
+
 // PredictionChecked is a LOG-ONLY record: it documents that a forecast was
 // verified, but it never mutates state when folded (the check itself is applied
 // inline during the Tick that resolves it). Exempt from reducer-delta by design.
@@ -136,4 +162,7 @@ func (ResumeNote) Kind() string        { return "ResumeNote" }
 func (Dead) Kind() string              { return "Dead" }
 func (ClockJump) Kind() string         { return "ClockJump" }
 func (LogTruncated) Kind() string      { return "LogTruncated" }
+func (BudgetTrip) Kind() string        { return "BudgetTrip" }
+func (Degraded) Kind() string          { return "Degraded" }
+func (Recovered) Kind() string         { return "Recovered" }
 func (PredictionChecked) Kind() string { return "PredictionChecked" }

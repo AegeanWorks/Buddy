@@ -240,3 +240,55 @@ func splitLines(b []byte) [][]byte {
 	}
 	return out
 }
+
+// A lock file left by a dead PID must be reclaimed, not brick the state dir.
+func TestStaleLockReclaimed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	if err := os.WriteFile(path, []byte("999999"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l, err := store.AcquireLock(path)
+	if err != nil {
+		t.Fatalf("stale lock should be reclaimed: %v", err)
+	}
+	defer l.Release()
+	if pid := readPID(t, path); pid <= 0 {
+		t.Fatalf("lock should record our pid, got %d", pid)
+	}
+}
+
+func readPID(t *testing.T, path string) int {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, c := range string(b) {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+// Release must not remove a lock that another owner has since replaced.
+func TestLockReleaseOwnershipGuarded(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	l, err := store.AcquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("424242"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("release removed a lock owned by another pid: %v", err)
+	}
+}

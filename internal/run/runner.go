@@ -29,6 +29,11 @@ type Runner struct {
 	last     time.Time
 	interval time.Duration
 	stalls   uint64
+
+	// Degradation ladder (shell-level, logged via BudgetTrip/Degraded/Recovered).
+	workBudget   time.Duration // 0 => use interval
+	degradeLevel int
+	healthyTicks int
 }
 
 func New(cfg config.Config, sess *session.Session, st *store.Store, world string, clk clock.Clock) *Runner {
@@ -43,6 +48,10 @@ func New(cfg config.Config, sess *session.Session, st *store.Store, world string
 		clk:      clk,
 		last:     now,
 		interval: 500 * time.Millisecond,
+
+		// Restore the ladder rung from folded state so shell behavior and the
+		// reducer agree after a restart/resume (no split brain).
+		degradeLevel: int(sess.St.DegLevel),
 	}
 }
 
@@ -57,6 +66,31 @@ func (r *Runner) SetInterval(d time.Duration) {
 // Stalls reports how many Awake ticks arrived late (> 2x interval).
 func (r *Runner) Stalls() uint64 { return r.stalls }
 
+// SetWorkBudget overrides the per-tick work budget used by the degradation
+// ladder. Zero (the default) means "use the tick interval". A negative budget
+// trips on any tick (tests use it to simulate an over-budget environment).
+func (r *Runner) SetWorkBudget(d time.Duration) {
+	r.workBudget = d
+}
+
+// DegradeLevel reports the current degradation rung (0 = healthy).
+func (r *Runner) DegradeLevel() int { return r.degradeLevel }
+
+// Cadence returns the shell scheduling interval for the current ladder rung.
+// Level >= 1 (coalesce ticks) doubles the interval so the shell does less work
+// per unit time instead of falling further behind; higher rungs act inside Tick.
+func (r *Runner) Cadence(base time.Duration) time.Duration {
+	if base <= 0 {
+		base = r.interval
+	}
+	if r.degradeLevel >= 1 {
+		return 2 * base
+	}
+	return base
+}
+
+const maxDegradeLevel = 4
+
 // Tick runs one iteration at time now. It returns a non-nil error only on a fatal
 // append failure (the caller should shut down with a non-zero exit).
 func (r *Runner) Tick(now time.Time) error {
@@ -65,6 +99,9 @@ func (r *Runner) Tick(now time.Time) error {
 	if r.sess.St.Dead {
 		return fmt.Errorf("halted: organism is sealed (Dead); waiting for a fresh state dir")
 	}
+	// Keep the shell rung synced with folded state (e.g. an operator Resume in the
+	// same process clears DegLevel in core; the shell must not stay at rung 4).
+	r.degradeLevel = int(r.sess.St.DegLevel)
 	if r.sess.St.Mode == core.ModeHalt {
 		return fmt.Errorf("halted: waiting for resume")
 	}
@@ -72,6 +109,7 @@ func (r *Runner) Tick(now time.Time) error {
 	if r.cfg.MaxLogBytes > 0 && r.store.Bytes() >= r.cfg.MaxLogBytes {
 		return r.halt(core.HaltBudget, "log size cap reached", now)
 	}
+	start := time.Now()
 	if r.sess.St.Mode == core.ModeAwake && r.sess.St.TickCount > 0 && !r.last.IsZero() {
 		gap := now.Sub(r.last)
 		if gap > 2*r.interval {
@@ -82,7 +120,15 @@ func (r *Runner) Tick(now time.Time) error {
 				gap.Round(time.Millisecond), r.interval, r.sess.St.TickCount)
 		}
 	}
-	sensed := r.perc.Sense()
+	// Under pressure (ladder level >= 2) perceive is RATE-LIMITED, never disabled:
+	// the organism keeps sensing every Nth tick so it cannot become a zombie that
+	// cannot see its world.
+	var sensed []core.Event
+	skipSense := r.degradeLevel >= 2 && r.degradeLevel < maxDegradeLevel &&
+		r.sess.St.TickCount%uint64(r.degradeLevel) != 0
+	if !skipSense {
+		sensed = r.perc.Sense()
+	}
 	evs := make([]core.Event, 0, len(sensed)+1)
 	evs = append(evs, sensed...)
 	dt := now.Sub(r.last)
@@ -115,7 +161,11 @@ func (r *Runner) Tick(now time.Time) error {
 		body := r.render(req, now)
 		plan, err := r.eff.Plan(req, body)
 		if err != nil {
-			return r.halt(core.HaltVeto, err.Error(), now)
+			reason := core.HaltAppend
+			if effect.IsDenied(err) {
+				reason = core.HaltVeto
+			}
+			return r.halt(reason, err.Error(), now)
 		}
 		// Log the plan BEFORE running (crash-safe recovery by hash).
 		if err := r.store.AppendGroup([]core.Event{plan}, nil, true); err != nil {
@@ -124,10 +174,133 @@ func (r *Runner) Tick(now time.Time) error {
 		_, _, _ = r.sess.Advance([]core.Event{plan})
 		res := r.eff.Run(req, plan, body)
 		done := core.EffectDone{ID: req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason}
+		if !res.OK {
+			// P2: a denied/failed live effect halts, never continues silently. The
+			// failure and the Halt are appended as ONE fsynced group so a crash
+			// between them cannot leave a failed organism awake. Policy/confinement
+			// denials are logged as HaltVeto; I/O failures as HaltAppend.
+			reason := core.HaltAppend
+			if res.Denied {
+				reason = core.HaltVeto
+			}
+			halt := core.Halted{Reason: reason}
+			_, em2, _ := r.sess.Advance([]core.Event{done, halt})
+			if err := r.store.AppendGroup([]core.Event{done, halt}, em2, true); err != nil {
+				return fmt.Errorf("append failed effect + halt: %w", err)
+			}
+			if len(em2) > 0 {
+				_, _, _ = r.sess.Advance(em2)
+			}
+			return fmt.Errorf("halted: effect failed (%s)", res.Reason)
+		}
 		_, em2, _ := r.sess.Advance([]core.Event{done})
 		if err := r.store.AppendGroup([]core.Event{done}, em2, true); err != nil {
 			return fmt.Errorf("append done (effect ran): %w", err)
 		}
+		if len(em2) > 0 {
+			_, _, _ = r.sess.Advance(em2)
+		}
+	}
+	return r.observeBudget(time.Since(start), now)
+}
+
+// observeBudget is the degradation ladder: a tick whose work exceeded the budget
+// logs a BudgetTrip and climbs a rung (coalesce -> defer perceive -> disable
+// analysis -> halt); healthy ticks walk back down after DegradeRecoverTicks in a
+// row, logging Recovered. It is reversible and never silent.
+func (r *Runner) observeBudget(work time.Duration, now time.Time) error {
+	budget := r.workBudget
+	if budget == 0 {
+		budget = r.interval
+	}
+	if budget == 0 {
+		return nil
+	}
+	if work > budget {
+		return r.trip(work, budget, "over-budget", now)
+	}
+	if r.degradeLevel > 0 {
+		healthy := r.healthyTicks + 1
+		if healthy >= r.cfg.DegradeRecoverTicks {
+			// mutate memory only after the append succeeds (no divergence on failure)
+			next := r.degradeLevel - 1
+			if err := r.logEvent(core.Recovered{Level: uint8(next)}, now); err != nil {
+				return err
+			}
+			r.degradeLevel = next
+			r.healthyTicks = 0
+			return nil
+		}
+		r.healthyTicks = healthy
+	}
+	return nil
+}
+
+// NoteScheduleLag records a dropped scheduler grid slot (the shell fell more than
+// one interval behind) as a logged BudgetTrip and climbs the same ladder.
+func (r *Runner) NoteScheduleLag(late, budget time.Duration, now time.Time) error {
+	if r.sess.St.Dead || r.sess.St.Mode == core.ModeHalt {
+		return nil
+	}
+	return r.trip(late, budget, "scheduler-lag", now)
+}
+
+// trip logs a BudgetTrip and climbs one rung; reaching level 4 halts.
+func (r *Runner) trip(work, budget time.Duration, reason string, now time.Time) error {
+	if err := r.logEvent(core.BudgetTrip{
+		WorkMs:   work.Milliseconds(),
+		BudgetMs: budget.Milliseconds(),
+	}, now); err != nil {
+		return err
+	}
+	if r.degradeLevel >= maxDegradeLevel {
+		// Rung 4 is terminal until rescued: enforce the halt if a resume lifted the
+		// mode without lowering the rung.
+		if r.sess.St.Mode != core.ModeHalt {
+			return r.halt(core.HaltBudget, "degradation ladder at rung 4", now)
+		}
+		return nil
+	}
+	r.healthyTicks = 0
+	next := r.degradeLevel + 1
+	if next >= maxDegradeLevel {
+		// Degraded{4} folds Mode=Halt in the reducer, so halt() would see an
+		// already-halted organism and skip the terminal record. Append the rung-4
+		// Degraded and Halted{HaltBudget} as ONE fsynced group instead.
+		evs := []core.Event{
+			core.Degraded{Level: uint8(next), SinceMs: now.UnixMilli(), Reason: reason},
+			core.Halted{Reason: core.HaltBudget},
+		}
+		_, em, _ := r.sess.Advance(evs)
+		if err := r.store.AppendGroup(evs, em, true); err != nil {
+			return fmt.Errorf("append rung-4 halt: %w", err)
+		}
+		if len(em) > 0 {
+			_, _, _ = r.sess.Advance(em)
+		}
+		r.degradeLevel = next
+		return fmt.Errorf("halted: degradation ladder reached halt (%s)", reasonString(core.HaltBudget))
+	}
+	if err := r.logEvent(core.Degraded{
+		Level:   uint8(next),
+		SinceMs: now.UnixMilli(),
+		Reason:  reason,
+	}, now); err != nil {
+		return err
+	}
+	r.degradeLevel = next
+	return nil
+}
+
+// logEvent appends a shell-originated event as its own fsynced group and folds it
+// (and anything it emits) into the live session so live state matches the log.
+func (r *Runner) logEvent(ev core.Event, now time.Time) error {
+	_, em, _ := r.sess.Advance([]core.Event{ev})
+	if err := r.store.AppendGroup([]core.Event{ev}, em, true); err != nil {
+		return fmt.Errorf("append %s: %w", ev.Kind(), err)
+	}
+	if len(em) > 0 {
+		_, _, _ = r.sess.Advance(em)
 	}
 	return nil
 }
@@ -140,6 +313,9 @@ func (r *Runner) halt(reason core.HaltReason, why string, now time.Time) error {
 	_, em, _ := r.sess.Advance([]core.Event{h})
 	if err := r.store.AppendGroup([]core.Event{h}, em, true); err != nil {
 		return fmt.Errorf("halt append: %w", err)
+	}
+	if len(em) > 0 {
+		_, _, _ = r.sess.Advance(em)
 	}
 	return fmt.Errorf("halted: %s (%s)", why, reasonString(reason))
 }

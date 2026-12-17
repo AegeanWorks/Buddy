@@ -3,6 +3,7 @@ package bootrec_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"buddy/internal/bootrec"
@@ -79,5 +80,63 @@ func TestCrashBetweenEffectAndAppend(t *testing.T) {
 	state3, _, _ := core.Reduce(cfg, core.NewState(), evs3)
 	if len(state3.JournalRefs) != 1 {
 		t.Fatalf("recovery not durable in log: %d refs", len(state3.JournalRefs))
+	}
+}
+
+// An orphaned effect (artifact missing) must halt in the same recovery group:
+// a denied/IO-failed effect cannot be silently converted into "continue awake".
+func TestOrphanedEffectHaltsAndReplaysEqual(t *testing.T) {
+	root := t.TempDir()
+	world := filepath.Join(root, "world")
+	if err := os.MkdirAll(filepath.Join(world, "journal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	stPath := filepath.Join(root, "state", "events.log")
+	s, _, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{
+		core.Genesis{OrganismID: "buddy-orphan"},
+		core.EffectPlanned{ID: "e-0000000000000f01", Type: "write-journal", Path: filepath.Join(world, "journal", "missing.md"), ContentHash: "h"},
+	}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s2, _, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := store.ReadSequenced(stPath)
+	slice := make([]core.Event, 0, len(evs))
+	for _, r := range evs {
+		slice = append(slice, r.Event)
+	}
+	state, _, _ := core.Reduce(cfg, core.NewState(), slice)
+	sess := session.New(cfg, state)
+	recovered, orphaned, err := bootrec.Reconcile(sess, s2, slice, func(string, string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+	if recovered != 0 || orphaned != 1 {
+		t.Fatalf("expected 0 recovered / 1 orphaned, got %d/%d", recovered, orphaned)
+	}
+	if sess.St.Mode != core.ModeHalt {
+		t.Fatalf("orphaned effect must halt the organism, got mode %d", sess.St.Mode)
+	}
+	recs, err := store.ReadSequenced(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := make([]core.Event, 0, len(recs))
+	for _, r := range recs {
+		all = append(all, r.Event)
+	}
+	replayed, _, _ := core.Reduce(cfg, core.NewState(), all)
+	if !reflect.DeepEqual(replayed, sess.St) {
+		t.Fatalf("live state differs from replay\n live=%+v\n replay=%+v", sess.St, replayed)
 	}
 }

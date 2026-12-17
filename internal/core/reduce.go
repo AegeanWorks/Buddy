@@ -37,10 +37,16 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Perceived:
+			if e.Classification == "sensitive_unclassified" {
+				s.SensitiveIngest++
+			}
 			if e.IsNovel {
 				// Only claim it if it is a newly-seen hash (not in the LRU) and salient.
 				_, seenBefore := s.Seen[e.Hash]
 				if !seenBefore {
+					if s.Seen == nil {
+						s.Seen = map[string]uint64{}
+					}
 					s.SeenOrder = append(s.SeenOrder, e.Hash)
 					if len(s.SeenOrder) > cfg.SeenLRUCap {
 						drop := s.SeenOrder[0]
@@ -93,7 +99,14 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.AppliedOrder = s.AppliedOrder[1:]
 				delete(s.AppliedIDs, drop)
 			}
+			if !e.OK {
+				// Any failed effect — live or boot-orphaned — is terminal in replay
+				// too, so a crash that persisted the failed EffectDone but lost the
+				// trailing Halted record cannot leave the organism awake.
+				s.enterHalt()
+			}
 			if e.OK {
+				s.JournalCount++
 				s.JournalRefs = append(s.JournalRefs, Ref{Hash: e.Hash, Seq: s.TickCount})
 				if len(s.JournalRefs) > journalRefCap {
 					s.JournalRefs = s.JournalRefs[len(s.JournalRefs)-journalRefCap:]
@@ -118,6 +131,12 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 			dtSec := float64(dt) / 1e9
 			s.LivedSeconds += dtSec
+			// Awake-only time for the tuning window; also pause the window clock
+			// while optional analysis is disabled (level >= 3) so degraded time
+			// cannot dilute the measured tempo after recovery.
+			if s.Mode == ModeAwake && s.DegLevel < 3 {
+				s.AwakeSeconds += dtSec
+			}
 
 			meaningful := ActionIdle
 			didMeaningful := false
@@ -184,10 +203,10 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// Tuning only runs while awake: sleep time must not read as an idle
 			// "tempo too low" window, and a halted organism must not keep rewriting
 			// its own parameters.
-			if didMeaningful {
+			if didMeaningful && s.DegLevel < 3 {
 				s.TuneActions++
 			}
-			if s.Mode == ModeAwake {
+			if s.Mode == ModeAwake && s.DegLevel < 3 {
 				for _, ev := range s.tuneTempo(cfg) {
 					emit(ev)
 				}
@@ -208,20 +227,32 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		case ParamTuned:
 			// Replay-stable: the tuning itself was applied inline on the Tick that
 			// emitted this; folding the record sets the same value (idempotent).
+			// Clamp to the operator bounds: a corrupt/foreign record must not widen
+			// the organism's own governance (P8).
 			if e.Param == "notice_thr" {
-				s.NoticeThr = e.To
+				v := e.To
+				if v < cfg.NoticeThrMin {
+					v = cfg.NoticeThrMin
+				}
+				if v > cfg.NoticeThrMax {
+					v = cfg.NoticeThrMax
+				}
+				s.NoticeThr = v
 				s.ThrLearned = true
 			}
 
 		case Resume:
 			// Resume exits Halt only: a sealed (Dead) organism is terminal and can
-			// never be revived by a resume event.
+			// never be revived by a resume event. It also lowers the degradation
+			// ladder so a resumed organism starts healthy (a rung-4 halt cannot be
+			// bypassed by leaving DegLevel at 4).
 			if s.Mode == ModeHalt && !s.Dead {
 				s.Mode = ModeAwake
+				s.DegLevel = 0
 			}
 
 		case Halted:
-			s.Mode = ModeHalt
+			s.enterHalt()
 
 		case Briefing:
 			s.Briefings++
@@ -232,12 +263,43 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		case Dead:
 			s.Mode = ModeHalt
 			s.Dead = true
+			s.PredPending = false
 
 		case ClockJump:
 			s.ClockJumpCount++
 
 		case LogTruncated:
 			s.LogTruncations++
+
+		case BudgetTrip:
+			s.BudgetTrips++
+
+		case Degraded:
+			// Fold is monotone: Degraded only raises the rung, so a duplicate or
+			// out-of-order record can never regress the ladder.
+			lvl := e.Level
+			if lvl > 4 {
+				lvl = 4
+			}
+			if lvl > s.DegLevel {
+				s.DegLevel = lvl
+			}
+			s.DegradedCount++
+			if s.DegLevel >= 4 {
+				s.enterHalt()
+			}
+
+		case Recovered:
+			// Recovered only lowers the rung (clamped to 0..4); a stray record from
+			// a healthy state must not raise DegLevel.
+			lvl := e.Level
+			if lvl > 4 {
+				lvl = 4
+			}
+			if lvl < s.DegLevel {
+				s.DegLevel = lvl
+			}
+			s.RecoveredCount++
 		}
 	}
 	return s, emitted, effects
@@ -247,6 +309,14 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 // happened (or a timeout), then arms a fresh forecast for the next meaningful
 // action. It mutates prediction state inline and returns LOG-ONLY
 // PredictionChecked records; those records never change state when folded.
+// enterHalt centralizes halt side effects so every terminal path (Halted record,
+// live failed effect, rung-4 degradation) leaves identical state: Halt mode and
+// no stale pending forecast (an operator halt is not a missed prediction).
+func (s *State) enterHalt() {
+	s.Mode = ModeHalt
+	s.PredPending = false
+}
+
 func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg config.Config) []Event {
 	var out []Event
 	if s.PredPending {
@@ -271,7 +341,7 @@ func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg conf
 	// meaningful action, because its EffectDone arrives on the NEXT event and resets
 	// the idle clock — arming now would orphan the forecast (it would time out). This
 	// was the source of spurious "predicted self, stayed idle" timeouts.
-	if s.Mode == ModeAwake && !s.PredPending && !did {
+	if s.Mode == ModeAwake && !s.PredPending && !did && s.DegLevel < 3 {
 		p := PredictNext(cfg, *s)
 		eta := p.ETASeconds
 		if eta < 0 || eta >= 1e9 {
@@ -330,7 +400,7 @@ func (s *State) tuneTempo(cfg config.Config) []Event {
 	if cfg.TuneWindowS <= 0 {
 		return nil
 	}
-	since := s.LivedSeconds - s.TuneWinStartS
+	since := s.AwakeSeconds - s.TuneWinStartS
 	if since < cfg.TuneWindowS {
 		return nil
 	}
@@ -364,7 +434,7 @@ func (s *State) tuneTempo(cfg config.Config) []Event {
 		}
 		newThr = cfg.NoticeThrMax
 	}
-	s.TuneWinStartS = s.LivedSeconds
+	s.TuneWinStartS = s.AwakeSeconds
 	s.TuneActions = 0
 	if newThr == thr {
 		return nil

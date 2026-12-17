@@ -22,11 +22,13 @@ func TestFromLogReconstructsActions(t *testing.T) {
 		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "x"}},
 		{Seq: 2, Kind: "Tick", Event: core.Tick{Ts: 1000}},
 		{Seq: 3, Kind: "EffectRequested", Event: core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "noticed"}},
-		{Seq: 4, Kind: "Tick", Event: core.Tick{Ts: 4000}},
-		{Seq: 5, Kind: "Slept", Event: core.Slept{Energy: 0.9}},
-		{Seq: 6, Kind: "Tick", Event: core.Tick{Ts: 7000}},
-		{Seq: 7, Kind: "EffectRequested", Event: core.EffectRequested{ID: "e2", Type: "write-journal", KindName: "self"}},
-		{Seq: 8, Kind: "Tick", Event: core.Tick{Ts: 10_000}},
+		{Seq: 4, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: true}},
+		{Seq: 5, Kind: "Tick", Event: core.Tick{Ts: 4000}},
+		{Seq: 6, Kind: "Slept", Event: core.Slept{Energy: 0.9}},
+		{Seq: 7, Kind: "Tick", Event: core.Tick{Ts: 7000}},
+		{Seq: 8, Kind: "EffectRequested", Event: core.EffectRequested{ID: "e2", Type: "write-journal", KindName: "self"}},
+		{Seq: 9, Kind: "EffectDone", Event: core.EffectDone{ID: "e2", OK: true}},
+		{Seq: 10, Kind: "Tick", Event: core.Tick{Ts: 10_000}},
 	}
 	samples, dur := corpsecheck.FromLog(recs)
 
@@ -93,6 +95,22 @@ func TestRealLogGateOnLivedTrace(t *testing.T) {
 	}
 }
 
+// Uncompleted or failed effects must not count as life: a log full of failed
+// journal requests must not be certified ALIVE.
+func TestFromLogIgnoresFailedAndUnresolvedEffects(t *testing.T) {
+	recs := []store.Sequenced{
+		{Seq: 1, Kind: "Tick", Event: core.Tick{Ts: 1000}},
+		{Seq: 2, Kind: "EffectRequested", Event: core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "noticed"}},
+		{Seq: 3, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: false, Reason: "disk"}},
+		{Seq: 4, Kind: "EffectRequested", Event: core.EffectRequested{ID: "e2", Type: "write-journal", KindName: "self"}},
+		{Seq: 5, Kind: "Tick", Event: core.Tick{Ts: 60_000}},
+	}
+	samples, _ := corpsecheck.FromLog(recs)
+	if len(samples) != 0 {
+		t.Fatalf("failed/unresolved effects must not produce samples, got %d", len(samples))
+	}
+}
+
 // A perfectly regular self+sleep alternation has 2 action types (which now passes
 // the variety check) but must be rejected by the interval-CV check — proving the
 // gate has teeth against a two-type metronome, not just against dead/journal-only.
@@ -117,5 +135,20 @@ func TestRegularTwoTypeMetronomeRejected(t *testing.T) {
 	}
 	if v.IntervalCV >= 0.25 {
 		t.Fatalf("expected CV ~0 for regular gaps, got %.3f", v.IntervalCV)
+	}
+}
+
+// A failed done settles the pending ID: a later duplicate OK done for the same
+// id must not retroactively count the failed action as life.
+func TestFromLogFailedDoneSettlesPending(t *testing.T) {
+	recs := []store.Sequenced{
+		{Seq: 1, Kind: "Tick", Event: core.Tick{Ts: 1000}},
+		{Seq: 2, Kind: "EffectRequested", Event: core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "noticed"}},
+		{Seq: 3, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: false, Reason: "disk"}},
+		{Seq: 4, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: true}},
+	}
+	samples, _ := corpsecheck.FromLog(recs)
+	if len(samples) != 0 {
+		t.Fatalf("failed done must settle pending, got %d samples", len(samples))
 	}
 }

@@ -36,6 +36,11 @@ func PredictNext(cfg config.Config, s State) Prediction {
 		return Prediction{ActionSleep, eta, "asleep; waking when rested"}
 	}
 
+	// The body acts before deliberation: the reducer sleeps whenever energy is
+	// STRICTLY over the threshold, even when the accumulation rate is zero.
+	if s.Energy.Deficit > cfg.EnergySleepAt {
+		return Prediction{ActionSleep, 0, "tired now; sleep preempts"}
+	}
 	energyRate := cfg.EnergyRate * scale
 	timeToSleep := 1e9
 	if energyRate > 0 {
@@ -44,8 +49,6 @@ func PredictNext(cfg config.Config, s State) Prediction {
 			timeToSleep = 0
 		}
 	}
-	// The body acts before deliberation: if energy is already over the sleep
-	// threshold, sleep comes first even when a notice is pending.
 	if timeToSleep <= 0 {
 		return Prediction{ActionSleep, 0, "tired now; sleep preempts"}
 	}

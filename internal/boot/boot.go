@@ -45,7 +45,7 @@ func RecoverOrphans(events []core.Event, check ArtifactChecker) []core.Event {
 		if check != nil && check(p.Path, p.ContentHash) {
 			out = append(out, core.EffectDone{ID: id, OK: true, Path: p.Path, Hash: p.ContentHash, Reason: "recovered"})
 		} else {
-			out = append(out, core.EffectDone{ID: id, OK: false, Path: p.Path, Reason: "orphaned"})
+			out = append(out, core.EffectDone{ID: id, OK: false, Path: p.Path, Reason: core.EffectReasonOrphaned})
 		}
 	}
 	return out

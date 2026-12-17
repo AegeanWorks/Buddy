@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"buddy/internal/config"
 	"buddy/internal/core"
 	"buddy/internal/shell/effect"
 	"buddy/internal/shell/store"
@@ -166,5 +168,53 @@ func TestTornTailRecoveredAndLogged(t *testing.T) {
 	last := final[len(final)-1]
 	if last.Kind != "LogTruncated" {
 		t.Fatalf("expected the last record to be LogTruncated, got %s", last.Kind)
+	}
+}
+
+// checkConfigHash: matching hash passes, mismatch fails, legacy empty hash passes.
+func TestCheckConfigHash(t *testing.T) {
+	cfg := config.Default()
+	h, err := cfg.Hash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkConfigHash(cfg, []core.Event{core.Genesis{OrganismID: "b", ConfigHash: h}}); err != nil {
+		t.Fatalf("matching hash must pass: %v", err)
+	}
+	if err := checkConfigHash(cfg, []core.Event{core.Genesis{OrganismID: "b", ConfigHash: "other"}}); err == nil {
+		t.Fatal("mismatched hash must fail")
+	}
+	if err := checkConfigHash(cfg, []core.Event{core.Genesis{OrganismID: "b"}}); err != nil {
+		t.Fatalf("legacy empty hash must pass: %v", err)
+	}
+}
+
+// Simulated ticks must land at ~real now, not in the future: otherwise `status`
+// reports a false "clock jumped; tick timestamps are in the future" afterwards.
+func TestSimulateDoesNotStampFutureTicks(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	world := filepath.Join(dir, "world")
+	if err := doInit([]string{"-dir", state, "-world", world}); err != nil {
+		t.Fatal(err)
+	}
+	if err := doSimulate([]string{"-dir", state, "-world", world, "-n", "200"}); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := store.ReadSequenced(eventsPath(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lastTick int64
+	for _, r := range recs {
+		if tk, ok := r.Event.(core.Tick); ok {
+			lastTick = tk.Ts
+		}
+	}
+	if lastTick == 0 {
+		t.Fatal("no ticks logged")
+	}
+	if limit := time.Now().UnixMilli() + 1000; lastTick > limit {
+		t.Fatalf("last simulated tick %d is >1s in the future (now %d)", lastTick, time.Now().UnixMilli())
 	}
 }

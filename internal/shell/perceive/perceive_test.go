@@ -3,6 +3,7 @@ package perceive_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"buddy/internal/config"
@@ -88,14 +89,24 @@ func TestSenseCapsExaminedEntries(t *testing.T) {
 	cfg := config.Default()
 	cfg.FilesPerScan = 2
 	p := perceive.New(w, cfg)
-	evs := p.Sense()
-	if len(evs) > 2 {
-		t.Fatalf("FilesPerScan=2 must bound examined entries; got %d events", len(evs))
+	total := 0
+	// Fair rotation: every scan examines at most 2 entries, and successive scans
+	// eventually perceive files past the first lexical batch (no starvation).
+	for scan := 0; scan < 3; scan++ {
+		evs := p.Sense()
+		if len(evs) > 2 {
+			t.Fatalf("scan %d: FilesPerScan=2 must bound examined entries; got %d events", scan, len(evs))
+		}
+		total += len(evs)
 	}
-	// A second scan with no changes must emit nothing (stat-first: unchanged files
-	// are skipped without hashing or re-emitting).
-	if n := len(p.Sense()); n != 0 {
-		t.Fatalf("unchanged inbox should emit nothing, got %d", n)
+	if total != 5 {
+		t.Fatalf("expected all 5 files perceived across rotated scans, got %d", total)
+	}
+	// After a full rotation with no changes, stat-first emits nothing.
+	for scan := 0; scan < 4; scan++ {
+		if n := len(p.Sense()); n != 0 {
+			t.Fatalf("scan %d: unchanged inbox should emit nothing, got %d", scan, n)
+		}
 	}
 }
 
@@ -123,5 +134,163 @@ func TestSenseReemitsChangedContent(t *testing.T) {
 	h2 := second[0].(core.Perceived).Hash
 	if h1 == h2 {
 		t.Fatalf("hash did not change after content change")
+	}
+}
+
+func TestSenseRedactionFlagsSecretsAndStripsControlChars(t *testing.T) {
+	w := world(t)
+	content := "hello \x01 world\npassword=supersecretvalue\na@b.com\n"
+	if err := os.WriteFile(filepath.Join(w, "inbox", "s.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := perceive.New(w, config.Default())
+	evs := p.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(evs))
+	}
+	ev := evs[0].(core.Perceived)
+	if ev.Classification != "sensitive_unclassified" {
+		t.Fatalf("expected sensitive classification, got %q", ev.Classification)
+	}
+	if strings.ContainsRune(ev.Preview, '\x01') {
+		t.Fatalf("preview still contains control char: %q", ev.Preview)
+	}
+	// Preview is memory-only: the logged JSON must not contain the raw secret.
+	_, payload, err := core.Encode(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(payload), "supersecretvalue") {
+		t.Fatalf("raw preview leaked into logged payload: %s", payload)
+	}
+	if !strings.Contains(string(payload), "sensitive_unclassified") {
+		t.Fatalf("classification missing from logged payload: %s", payload)
+	}
+}
+
+func TestSensePreviewCapped(t *testing.T) {
+	w := world(t)
+	cfg := config.Default()
+	cfg.MaxLineLen = 8
+	if err := os.WriteFile(filepath.Join(w, "inbox", "a.txt"), []byte("abcdefghijklmnop"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := perceive.New(w, cfg)
+	ev := p.Sense()[0].(core.Perceived)
+	if len(ev.Preview) != 8 {
+		t.Fatalf("preview should be capped at 8 bytes, got %q", ev.Preview)
+	}
+}
+
+func TestSensePlainContentStillLoggedWithoutPreview(t *testing.T) {
+	w := world(t)
+	if err := os.WriteFile(filepath.Join(w, "inbox", "plain.txt"), []byte("just a plain note"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := perceive.New(w, config.Default())
+	ev := p.Sense()[0].(core.Perceived)
+	if ev.Classification != "" {
+		t.Fatalf("plain content must not be flagged, got %q", ev.Classification)
+	}
+	_, payload, _ := core.Encode(ev)
+	if strings.Contains(string(payload), "just a plain note") {
+		t.Fatalf("preview leaked into log payload: %s", payload)
+	}
+}
+
+// A hard link in the inbox is a regular file pointing at content outside the
+// world; perceive must refuse it (link count > 1).
+func TestSenseRefusesHardLink(t *testing.T) {
+	w := world(t)
+	outside := filepath.Join(filepath.Dir(w), "secret.txt")
+	if err := os.WriteFile(outside, []byte("outside secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, filepath.Join(w, "inbox", "hard.txt")); err != nil {
+		t.Skip("hard links not permitted on this platform:", err)
+	}
+	p := perceive.New(w, config.Default())
+	if evs := p.Sense(); len(evs) != 0 {
+		t.Fatalf("hard-linked inbox file must be refused, got %d events", len(evs))
+	}
+}
+
+// A capped inbox must still reap deleted entries and must not re-emit surviving
+// unexamined files as novel after rotation.
+func TestSenseCappedReapsDeletedWithoutReemittingSurvivors(t *testing.T) {
+	w := world(t)
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		if err := os.WriteFile(filepath.Join(w, "inbox", n+".txt"), []byte(n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Default()
+	cfg.FilesPerScan = 2
+	p := perceive.New(w, cfg)
+	emitted := 0
+	for i := 0; i < 3; i++ {
+		emitted += len(p.Sense())
+	}
+	if emitted != 5 {
+		t.Fatalf("expected 5 initial perceptions, got %d", emitted)
+	}
+	if err := os.Remove(filepath.Join(w, "inbox", "c.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		if evs := p.Sense(); len(evs) != 0 {
+			t.Fatalf("surviving files must not be re-emitted, got %d", len(evs))
+		}
+	}
+	// Recreate the deleted name: it must be perceived as novel again (state reaped).
+	if err := os.WriteFile(filepath.Join(w, "inbox", "c.txt"), []byte("c"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := 0
+	for i := 0; i < 3; i++ {
+		got += len(p.Sense())
+	}
+	if got != 1 {
+		t.Fatalf("recreated file should be perceived exactly once, got %d", got)
+	}
+}
+
+// Secret beyond the preview cap still classifies the file, while the preview
+// stays capped and omits the secret.
+func TestSenseSecretBeyondPreviewCapClassified(t *testing.T) {
+	w := world(t)
+	cfg := config.Default()
+	cfg.MaxLineLen = 16
+	content := strings.Repeat("a", 100) + " password=supersecretvalue"
+	if err := os.WriteFile(filepath.Join(w, "inbox", "late.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ev := perceive.New(w, cfg).Sense()[0].(core.Perceived)
+	if ev.Classification != "sensitive_unclassified" {
+		t.Fatalf("secret beyond preview cap not classified: %q", ev.Classification)
+	}
+	if len(ev.Preview) > 16 || strings.Contains(ev.Preview, "supersecret") {
+		t.Fatalf("preview leaked/capped wrong: %q", ev.Preview)
+	}
+}
+
+// FilesPerScan bounds ENTRIES (directories included): with cap=1 and a dir
+// sorting before a file, the dir consumes the scan and the file is perceived on
+// the next rotated scan instead of the same tick.
+func TestSenseCapCountsDirectoryEntries(t *testing.T) {
+	w := world(t)
+	if err := os.Mkdir(filepath.Join(w, "inbox", "a_dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w, "inbox", "b.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.FilesPerScan = 1
+	p := perceive.New(w, cfg)
+	first := len(p.Sense())
+	second := len(p.Sense())
+	if first != 0 || second != 1 {
+		t.Fatalf("expected dir to consume first capped scan (0 then 1), got %d then %d", first, second)
 	}
 }

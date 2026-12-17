@@ -6,6 +6,7 @@ package effect
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ func New(world string) *Effector { return &Effector{world: world} }
 
 type Result struct {
 	OK     bool
+	Denied bool // policy/confinement denial rather than an I/O failure
 	Path   string
 	Hash   string
 	Reason string
@@ -31,15 +33,29 @@ type Result struct {
 
 var idRe = regexp.MustCompile(`^e-[0-9a-f]{16}$`)
 
+// deniedError marks a policy/confinement denial (as opposed to raw OS I/O).
+type deniedError struct{ msg string }
+
+func (e *deniedError) Error() string { return e.msg }
+
+func deny(msg string) error { return &deniedError{msg: msg} }
+
+// IsDenied reports whether err is a policy/confinement denial rather than an I/O
+// failure (the runner maps denials to HaltVeto and I/O failures to HaltAppend).
+func IsDenied(err error) bool {
+	var d *deniedError
+	return errors.As(err, &d)
+}
+
 // checkRequest validates the closed request at the sink as well (defence in depth):
 // only the allowlisted type and a server-generated hex ID are accepted, so a
 // crafted ID cannot influence the filename or path.
 func checkRequest(req core.EffectRequested) error {
 	if req.Type != "write-journal" {
-		return fmt.Errorf("effect type %q not allowlisted", req.Type)
+		return deny(fmt.Sprintf("effect type %q not allowlisted", req.Type))
 	}
 	if !idRe.MatchString(req.ID) {
-		return fmt.Errorf("invalid effect id %q", req.ID)
+		return deny(fmt.Sprintf("invalid effect id %q", req.ID))
 	}
 	return nil
 }
@@ -48,15 +64,22 @@ func checkRequest(req core.EffectRequested) error {
 // confined under the world (a junction/symlink could redirect writes outside).
 func (e *Effector) journalDir() (string, error) {
 	dir := filepath.Join(e.world, "journal")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+	// Lstat first: never create anything if the path already exists (it may be a
+	// symlink/junction that must be rejected, not followed).
+	if _, err := os.Lstat(dir); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
 	}
 	li, err := os.Lstat(dir)
 	if err != nil {
 		return "", err
 	}
 	if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
-		return "", fmt.Errorf("journal dir %s is not a plain directory", dir)
+		return "", deny(fmt.Sprintf("journal dir %s is not a plain directory", dir))
 	}
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -68,7 +91,7 @@ func (e *Effector) journalDir() (string, error) {
 	}
 	rel, err := filepath.Rel(root, resolved)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("journal dir escapes world: %s", resolved)
+		return "", deny(fmt.Sprintf("journal dir escapes world: %s", resolved))
 	}
 	return dir, nil
 }
@@ -86,7 +109,7 @@ func (e *Effector) Plan(req core.EffectRequested, body string) (core.EffectPlann
 	name := req.ID + ".md"
 	path := filepath.Join(dir, name)
 	if rel, err := filepath.Rel(dir, filepath.Clean(path)); err != nil || rel == ".." || strings.ContainsAny(rel, `/\`) {
-		return core.EffectPlanned{}, fmt.Errorf("journal path escapes sandbox: %s", path)
+		return core.EffectPlanned{}, deny(fmt.Sprintf("journal path escapes sandbox: %s", path))
 	}
 	sum := sha256.Sum256([]byte(body))
 	return core.EffectPlanned{ID: req.ID, Type: req.Type, Path: path, ContentHash: hex.EncodeToString(sum[:])}, nil
@@ -97,20 +120,38 @@ func (e *Effector) Plan(req core.EffectRequested, body string) (core.EffectPlann
 // is fsynced before the rename so a crash cannot leave an empty/partial journal.
 func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body string) Result {
 	if err := checkRequest(req); err != nil {
-		return Result{OK: false, Path: plan.Path, Reason: err.Error()}
+		return Result{OK: false, Denied: true, Path: plan.Path, Reason: err.Error()}
 	}
 	dir, err := e.journalDir()
 	if err != nil {
-		return Result{OK: false, Path: plan.Path, Reason: err.Error()}
+		return Result{OK: false, Denied: IsDenied(err), Path: plan.Path, Reason: err.Error()}
 	}
 	if rel, err := filepath.Rel(dir, filepath.Clean(plan.Path)); err != nil || rel == ".." || strings.ContainsAny(rel, `/\`) {
-		return Result{OK: false, Path: plan.Path, Reason: "plan path outside journal dir"}
+		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan path outside journal dir"}
 	}
-	if existing, err := os.ReadFile(plan.Path); err == nil {
+	// Cross-validate the plan against the request and body: a tampered plan (e.g.
+	// decoded from the log at boot) must not point at another effect's file or
+	// fake idempotency with a foreign hash.
+	wantName := req.ID + ".md"
+	bodySum := sha256.Sum256([]byte(body))
+	wantHash := hex.EncodeToString(bodySum[:])
+	if plan.ID != req.ID || plan.Type != req.Type || filepath.Clean(plan.Path) != filepath.Join(dir, wantName) {
+		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan does not match request"}
+	}
+	if plan.ContentHash != wantHash {
+		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan content hash does not match body"}
+	}
+	existing, rerr := os.ReadFile(plan.Path)
+	switch {
+	case rerr == nil:
 		sum := sha256.Sum256(existing)
 		if hex.EncodeToString(sum[:]) == plan.ContentHash {
 			return Result{OK: true, Path: plan.Path, Hash: plan.ContentHash}
 		}
+		// Existing content differs: never silently overwrite another journal.
+		return Result{OK: false, Path: plan.Path, Reason: "journal conflict: existing content differs"}
+	case !errors.Is(rerr, os.ErrNotExist):
+		return Result{OK: false, Path: plan.Path, Reason: "read existing: " + rerr.Error()}
 	}
 	tmp := plan.Path + fmt.Sprintf(".tmp-%d", time.Now().UnixNano())
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -131,6 +172,12 @@ func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body s
 	if err := os.Rename(tmp, plan.Path); err != nil {
 		_ = os.Remove(tmp)
 		return Result{OK: false, Path: plan.Path, Reason: "rename: " + err.Error()}
+	}
+	// Sync the directory so the rename itself is durable (best effort: Windows
+	// does not support directory handles the same way).
+	if d, derr := os.Open(dir); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
 	}
 	return Result{OK: true, Path: plan.Path, Hash: plan.ContentHash}
 }

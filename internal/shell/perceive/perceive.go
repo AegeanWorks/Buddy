@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"buddy/internal/config"
@@ -26,13 +27,23 @@ type Perceiver struct {
 	sig      map[string]fileSig // name -> metadata signature when last hashed
 	lastHash map[string]string  // name -> last emitted hash
 	buf      []byte
+	scan     []byte // reusable overlap+chunk scratch for redaction scanning
+	cursor   int    // rotation start for capped scans (fair progress)
 }
 
 func New(world string, cfg config.Config) *Perceiver {
 	inbox := filepath.Join(world, "inbox")
 	root := ""
-	if r, err := filepath.EvalSymlinks(inbox); err == nil {
-		root = r
+	// Refuse a symlinked/junctioned inbox root: it must be a real directory inside
+	// the world (otherwise replacing world/inbox redirects perception elsewhere).
+	if li, err := os.Lstat(inbox); err == nil && li.Mode()&os.ModeSymlink == 0 && li.IsDir() {
+		if r, err := filepath.EvalSymlinks(inbox); err == nil {
+			if w, werr := filepath.EvalSymlinks(world); werr == nil {
+				if rel, rerr := filepath.Rel(w, r); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+					root = r
+				}
+			}
+		}
 	}
 	return &Perceiver{
 		world:    world,
@@ -52,26 +63,56 @@ func New(world string, cfg config.Config) *Perceiver {
 // tick unbounded.
 func (p *Perceiver) Sense() []core.Event {
 	inbox := filepath.Join(p.world, "inbox")
+	if p.root == "" || p.cfg.FilesPerScan < 1 {
+		return nil
+	}
 	entries, err := os.ReadDir(inbox)
 	if err != nil {
 		return nil
 	}
 	var out []core.Event
 	examined := 0
+	capped := false
+	// Fair rotation: a capped scan starts at a rotating cursor so files past the
+	// first lexical batch are eventually examined instead of being starved.
+	nFiles := len(entries)
+	start := 0
+	if nFiles > p.cfg.FilesPerScan {
+		if p.cursor >= nFiles {
+			p.cursor = 0
+		}
+		start = p.cursor
+	} else {
+		p.cursor = 0
+	}
+	// Existence set from ALL entries (not just examined ones) so a capped scan can
+	// still reap deleted files without dropping state for unexamined survivors.
 	current := make(map[string]bool, len(entries))
 	for _, e := range entries {
+		if !e.IsDir() {
+			current[e.Name()] = true
+		}
+	}
+	rawReached := 0
+	for k := 0; k < len(entries); k++ {
+		// The cap bounds ENTRIES examined (dirs included), so a dir-heavy inbox
+		// cannot make a tick walk the whole listing.
+		if examined >= p.cfg.FilesPerScan {
+			capped = true
+			break
+		}
+		e := entries[(start+k)%len(entries)]
+		examined++
+		rawReached = k + 1
 		if e.IsDir() {
 			continue
 		}
-		if examined >= p.cfg.FilesPerScan {
-			break
-		}
-		examined++
 		name := e.Name()
-		current[name] = true
 
 		info, err := e.Info()
 		if err != nil {
+			// transient failure: drop cached state so a later tick retries
+			delete(p.sig, name)
 			continue
 		}
 		if info.Size() > p.cfg.MaxBytesPerFile {
@@ -83,10 +124,12 @@ func (p *Perceiver) Sense() []core.Event {
 		}
 		full, ok := p.confine(inbox, name)
 		if !ok {
+			delete(p.sig, name)
 			continue
 		}
-		h, err := p.hashFile(full)
+		h, preview, sensitive, err := p.hashFile(full)
 		if err != nil {
+			delete(p.sig, name)
 			continue
 		}
 		p.sig[name] = sig
@@ -94,9 +137,21 @@ func (p *Perceiver) Sense() []core.Event {
 			continue // metadata changed, content identical: nothing new to report
 		}
 		p.lastHash[name] = h
-		out = append(out, core.Perceived{Source: "inbox", Hash: h, Size: info.Size(), IsNovel: true})
+		ev := core.Perceived{Source: "inbox", Hash: h, Size: info.Size(), IsNovel: true, Preview: preview}
+		if sensitive {
+			ev.Classification = "sensitive_unclassified"
+		}
+		out = append(out, ev)
 	}
-	// Reap state for files that left the inbox so the maps stay bounded.
+	// Advance the cursor by the raw entry offset reached so the next capped scan
+	// starts where this one stopped; a complete pass resets to the start.
+	if capped {
+		p.cursor = (start + rawReached) % nFiles
+	} else {
+		p.cursor = 0
+	}
+	// Reap state for files that left the inbox (absent from the full listing).
+	// Existing-but-unexamined files are in current and keep their state.
 	for name := range p.sig {
 		if !current[name] {
 			delete(p.sig, name)
@@ -129,6 +184,11 @@ func (p *Perceiver) confine(root, name string) (string, bool) {
 	if li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() {
 		return "", false
 	}
+	// A hard link is a regular file with a second name outside the world: refuse
+	// multi-link files so a linked secret cannot be read through the inbox.
+	if hasMultipleLinks(cleaned) {
+		return "", false
+	}
 	resolved, err := filepath.EvalSymlinks(cleaned)
 	if err != nil {
 		return "", false
@@ -146,29 +206,107 @@ func (p *Perceiver) confine(root, name string) (string, bool) {
 	return cleaned, true
 }
 
-func (p *Perceiver) hashFile(path string) (string, error) {
+// hashFile streams the content through SHA-256 and simultaneously builds a
+// memory-only preview (capped + control chars stripped) for ingest redaction.
+// The preview never enters the event log; only the classification label does.
+func (p *Perceiver) hashFile(path string) (hash string, preview string, sensitive bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	defer f.Close()
 	h := sha256.New()
 	var read int64
+	limit := p.cfg.MaxLineLen
+	if limit <= 0 {
+		limit = 4096
+	}
+	var raw []byte
+	seenSensitive := false
+	// Small overlap so a secret spanning two read chunks is still classified.
+	overlap := []byte(nil)
 	for {
 		n, err := f.Read(p.buf)
 		if n > 0 {
 			read += int64(n)
 			if read > p.cfg.MaxBytesPerFile {
-				return "", os.ErrInvalid
+				return "", "", false, os.ErrInvalid
 			}
-			h.Write(p.buf[:n])
+			chunk := p.buf[:n]
+			h.Write(chunk)
+			if !seenSensitive {
+				// Reuse one scratch buffer (overlap + chunk) instead of allocating a
+				// file-sized stream of slices on every read.
+				p.scan = append(p.scan[:0], overlap...)
+				p.scan = append(p.scan, chunk...)
+				scan := p.scan
+				if sensitiveContent(scan) {
+					seenSensitive = true
+				}
+				const keep = 256
+				if len(scan) > keep {
+					overlap = append(overlap[:0], scan[len(scan)-keep:]...)
+				} else {
+					overlap = append(overlap[:0], scan...)
+				}
+			}
+			if len(raw) < limit {
+				need := limit - len(raw)
+				if n < need {
+					need = n
+				}
+				raw = append(raw, chunk[:need]...)
+			}
 		}
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return "", err
+			return "", "", false, err
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil)), sanitizePreview(raw), seenSensitive, nil
+}
+
+// sanitizePreview strips control characters (except tab/newline which become
+// spaces) from bytes for inspection without rendering raw binary input.
+func sanitizePreview(b []byte) string {
+	out := make([]byte, 0, len(b))
+	for _, c := range b {
+		switch {
+		case c == '\n' || c == '\r' || c == '\t':
+			out = append(out, ' ')
+		case c < 0x20 || c == 0x7f:
+			// strip other control chars
+		default:
+			out = append(out, c)
+		}
+	}
+	return string(out)
+}
+
+var secretPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
+	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
+	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`),
+	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
+	regexp.MustCompile(`(?i)"?(password|passwd|secret|token|api[_-]?key)"?\s*[:=]\s*"?\S+`),
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`),
+	regexp.MustCompile(`ASIA[0-9A-Z]{16}`),
+}
+
+var piiPattern = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+
+// sensitiveContent flags secret patterns and email-shaped PII. Ingest never
+// trusts content; flagging is the minimum for "sensitive_unclassified".
+func sensitiveContent(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, re := range secretPatterns {
+		if re.Match(b) {
+			return true
+		}
+	}
+	return piiPattern.Match(b)
 }

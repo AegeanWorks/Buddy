@@ -1,7 +1,8 @@
 # LAB — tuning log
 
 Pre-registered liveness bands (see plan §6b): journal actions/hour 10–60; ≥3 distinct
-action types; no action >85%; action entropy ≥0.8 bits; dead & metronome arms must fail.
+action types (amended to ≥2 in Run 9); no action >85%; action entropy ≥0.8 bits;
+dead & metronome arms must fail.
 
 ## Run 1 — initial constants (scale 10, idle 90–150s)
 
@@ -290,3 +291,42 @@ Closed the top items left open after Run 15:
 
 Still open: degradation ladder/BudgetTrip, CI perf regression gate, log compaction,
 minor test gaps, ingest redaction at scale.
+
+## Run 17 - degradation ladder (BudgetTrip / Degraded / Recovered)
+
+Closed the audit-checklist ladder (B-tier): a tick whose work exceeds its budget
+(work_budget, default = tick interval) logs a visible BudgetTrip and climbs one
+rung; healthy ticks walk back down after `degrade_recover_ticks` (default 8) in a
+row, logging Recovered. Every transition is a logged event folded in the reducer.
+
+- **Level 1 coalesce:** shell cadence doubles (`Runner.Cadence`), so the loop does
+  less work instead of piling up; a dropped timer grid slot is logged through
+  `Runner.NoteScheduleLag` (same ladder, `scheduler-lag` reason).
+- **Level 2 defer perceive:** perceive is RATE-LIMITED (every Nth tick), never
+  disabled, so the organism cannot become a zombie that cannot see its world.
+- **Level 3 disable optional analysis:** reducer skips self-tuning and arming new
+  forecasts (gated by folded `DegLevel`, so replay stays identical to live).
+- **Level 4 halt:** logs BudgetTrip then halts with `HaltBudget`.
+- Timer grid replaces `time.Ticker` in `run` (a Ticker silently drops ticks).
+- Tests: climb-and-halt counters, recovery, cadence, level-2 still senses a novel
+  item, level-3 disables analysis and resumes, live == fold(log) under degradation.
+
+## Run 18 - ingest redaction + perf regression gates (remaining swarm items)
+
+Closed the two remaining v1/audit gaps from the Run 15 swarm:
+
+- **Minimal ingest redaction (P9):** perceiving a changed file now also builds a
+  memory-only preview capped at `max_line_len` with control chars stripped, and
+  flags secret patterns (AWS keys, PEM private keys, GitHub/SK tokens, password/
+  secret/token assignments) and email-shaped PII as `sensitive_unclassified`.
+  Only the classification label is logged (`Perceived.Classification`); the raw
+  preview field is `json:"-"` and never persisted. Reducer counts flagged items in
+  `State.SensitiveIngest`. Tests prove raw secrets do not leak into the encoded
+  event.
+- **Perf regression gates:** `TestPerceiveSteadyStateBudgetGate` (200 unchanged
+  files x 16 KiB, p95 steady-state non-effect tick < 100 ms; measured ~0.7 ms p95,
+  ~2.2 ms worst) and `TestReplayBootBudgetGate` (~4k generated events,
+  read+verify+decode+fold < 2 s; measured ~12 ms). PERF.md table updated.
+
+Still open (recorded): log compaction/checkpoint (B-tier, trigger: log near cap),
+remaining minor test-gap suggestions.
