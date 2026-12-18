@@ -47,6 +47,9 @@ type Config struct {
 	// archives the segment, writes a snapshot, and starts a fresh active log.
 	// 0 disables rotation (the log cap then halts as before).
 	SnapshotRecords int `json:"snapshot_records"`
+	// ArchiveKeep bounds retained archive segments after rotation: >0 keeps the
+	// newest N (older ones are pruned after the snapshot is durable); 0 keeps all.
+	ArchiveKeep int `json:"archive_keep"`
 
 	DtCapNs int64 `json:"dt_cap_ns"`
 	// SeedNotes is the number of first-run notes init writes into world/notes/
@@ -90,6 +93,7 @@ func Default() Config {
 		TickCapPerSec:        2,
 		MaxLogBytes:          64 << 20,
 		SnapshotRecords:      200000,
+		ArchiveKeep:          0,
 		DtCapNs:              30 * 60 * 1e9,
 		SeedNotes:            3,
 
@@ -193,6 +197,9 @@ func (c Config) Validate() error {
 	}
 	if c.SnapshotRecords < 0 {
 		return fmt.Errorf("snapshot_records must be >= 0 (0 disables rotation), got %d", c.SnapshotRecords)
+	}
+	if c.ArchiveKeep < 0 {
+		return fmt.Errorf("archive_keep must be >= 0 (0 keeps all archives), got %d", c.ArchiveKeep)
 	}
 	if c.ParseMs < 0 || c.EffectsPerMin < 1 || c.TickCapPerSec < 1 || c.SeedNotes < 0 {
 		return fmt.Errorf("limits invalid: parse_ms=%d effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",

@@ -85,7 +85,7 @@ func LoadRead(stateDir string) (Loaded, error) {
 			ActiveRecords: len(r.Records),
 		}, nil
 	}
-	archived, seq, hash, err := readArchivedRecords(stateDir)
+	archived, seq, hash, err := readArchivedRecords(stateDir, Base{})
 	if err != nil {
 		return Loaded{}, err
 	}
@@ -135,7 +135,7 @@ func LoadWrite(stateDir string) (Loaded, *Store, error) {
 			ActiveRecords: len(active),
 		}, s, nil
 	}
-	archived, seq, hash, err := readArchivedRecords(stateDir)
+	archived, seq, hash, err := readArchivedRecords(stateDir, Base{})
 	if err != nil {
 		return Loaded{}, nil, err
 	}

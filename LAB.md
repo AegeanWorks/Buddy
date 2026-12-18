@@ -804,3 +804,40 @@ voluntary commitment in State, logged as evolution and resolvable by outcome.
 - **Still open (next runs):** archive retention pruning, kill-file/console
   governance, perf/fuzz/chaos gaps, async delivery protocol (untriggered: only
   one inline idempotent effect exists), LLM `think` (deferred by request).
+
+## Run 33 - bounded archive retention (`archive_keep`) with anchored base
+
+Closes the remaining disk-growth gap from Run 30: archives can now be bounded
+while boot/read views stay verifiable.
+
+- **Config:** `archive_keep` (default 0 = keep all for P8 evidence; >0 keeps only
+  the newest N archived segments after each rotation). Adding the field changes
+  ConfigHash, so pre-Run-33 logs need a fresh `init` (same policy as Runs 22/30).
+- **Snapshot anchor:** `Snapshot` (and its checksum body) gains optional
+  `archive_base_seq` / `archive_base_hash` (omitempty, so pre-Retention snapshot
+  checksums stay valid). Rotate derives the anchor from the oldest retained
+  segment's first record (`seq-1`, `Prev`), validates it, writes the snapshot
+  atomically, and only then deletes older archive files; a crash before deletion
+  leaves harmless extra files that loaders skip (`Last <= base/seq`).
+- **Store/loaders:** `Rotate(snap, archiveKeep)` re-validates the snapshot before
+  closing/renaming the active segment; `readArchivedRecords(stateDir, base)`
+  starts from the anchored base (or genesis root), skipping pruned/predating
+  segments; `ReadAllSequenced` reads the snapshot anchor for views; boot
+  (`LoadRead`/`LoadWrite`) unchanged (snapshot + tail). Tradeoff documented:
+  after pruning, a corrupt/missing snapshot cannot full-replay from genesis and
+  fails closed (tested).
+- **CLI:** `corpse-check -log` now validates config against the snapshot when one
+  exists (pruned archives may no longer contain Genesis); other read views use
+  the anchored `ReadAllSequenced`.
+- **Runner/CLI wiring:** Runner passes `cfg.ArchiveKeep` to rotation; `init
+  --force` already archives the whole archive dir; status/tail/self/narrative
+  work from the retained chain.
+- **Tests:** store retention fixture (3 rotations, keep=2): oldest archive
+  pruned, snapshot anchor seq/hash correct, `ReadAllSequenced` chain starts at
+  seq 5, snapshot+tail fold equals full state, corrupt snapshot with pruned
+  archives fails closed; runner fixture (`SnapshotRecords=5`, `ArchiveKeep=1`):
+  one retained segment, anchor nonzero, snapshot+tail fold equals live state,
+  read history starts at retained archive. Existing rotation/crash tests still
+  pass.
+- **Still open (next runs):** kill-file/console governance, perf/fuzz/chaos gaps,
+  async delivery protocol (untriggered), LLM `think` (deferred by request).

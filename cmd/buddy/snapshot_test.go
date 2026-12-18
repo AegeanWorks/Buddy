@@ -53,7 +53,7 @@ func TestCLIRotatedStateReadAndWritePaths(t *testing.T) {
 	}
 	st, _, _ = core.Reduce(cfg, st, []core.Event{arch})
 	snap := store.Snapshot{Version: store.SnapshotVersion, Seq: s.LastSeq(), Hash: s.LastHash(), ConfigHash: hash, State: st}
-	if err := s.Rotate(snap); err != nil {
+	if err := s.Rotate(snap, 0); err != nil {
 		t.Fatal(err)
 	}
 	tail := core.Tick{Ts: 3, Dt: 1}
@@ -124,7 +124,7 @@ func TestCLILoadWriteRecoversAndRefreshesBehindSnapshot(t *testing.T) {
 	}
 	st2, _, _ := core.Reduce(cfg, core.NewState(), head)
 	snap := store.Snapshot{Version: store.SnapshotVersion, Seq: s.LastSeq(), Hash: s.LastHash(), ConfigHash: hash, State: st2}
-	if err := s.Rotate(snap); err != nil {
+	if err := s.Rotate(snap, 0); err != nil {
 		t.Fatal(err)
 	}
 	tail := []core.Event{core.Tick{Ts: 2, Dt: 1}, core.Tick{Ts: 3, Dt: 1}}
@@ -205,7 +205,7 @@ func TestInitForceArchivesRotatedState(t *testing.T) {
 	}
 	st, _, _ := core.Reduce(cfg, core.NewState(), head)
 	snap := store.Snapshot{Version: store.SnapshotVersion, Seq: s.LastSeq(), Hash: s.LastHash(), ConfigHash: hash, State: st}
-	if err := s.Rotate(snap); err != nil {
+	if err := s.Rotate(snap, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

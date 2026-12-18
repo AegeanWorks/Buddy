@@ -69,6 +69,54 @@ func TestRunnerRotatesAtSnapshotRecordsAndReplaysEqual(t *testing.T) {
 	}
 }
 
+// With ArchiveKeep configured the runner prunes older archived segments after
+// each rotation, while snapshot+tail replay and read-view history stay coherent.
+func TestRunnerArchiveKeepPrunesOldSegments(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.SnapshotRecords = 5
+	h.cfg.ArchiveKeep = 1
+	r := h.runner()
+	for i := 0; i < 25; i++ {
+		if err := r.Tick(h.clk.Now()); err != nil {
+			t.Fatalf("tick %d: %v", i, err)
+		}
+		h.clk.Advance(500 * time.Millisecond)
+	}
+	stateDir := filepath.Join(h.root, "state")
+	archs, err := store.ListArchives(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archs) != 1 {
+		t.Fatalf("archive_keep=1 should retain 1 segment, got %d", len(archs))
+	}
+	snap, err := store.LoadSnapshot(stateDir)
+	if err != nil || snap == nil {
+		t.Fatalf("expected snapshot, err=%v", err)
+	}
+	if snap.ArchiveBaseSeq != archs[0].First-1 || snap.ArchiveBaseSeq == 0 {
+		t.Fatalf("archive anchor seq=%d, want %d (nonzero)", snap.ArchiveBaseSeq, archs[0].First-1)
+	}
+	if h.sess.St.ArchivedSegments < 2 {
+		t.Fatalf("expected >=2 rotations logged, ArchivedSegments=%d", h.sess.St.ArchivedSegments)
+	}
+	loaded, err := store.LoadRead(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folded, _, _ := core.Reduce(h.cfg, loaded.Snapshot.State, loaded.Events)
+	if !reflect.DeepEqual(folded, h.sess.St) {
+		t.Fatal("snapshot+tail fold after pruned rotations != live state")
+	}
+	recs, err := store.ReadAllSequenced(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) == 0 || recs[0].Seq != archs[0].First {
+		t.Fatalf("read history should start at retained archive seq %d, got first=%v", archs[0].First, recs)
+	}
+}
+
 // When the active segment reaches MaxLogBytes while rotation is enabled, the
 // runner archives it instead of halting; the cap only halts with rotation off.
 func TestRunnerRotatesBeforeLogCapInsteadOfHalting(t *testing.T) {

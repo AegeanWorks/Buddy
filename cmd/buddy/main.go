@@ -410,6 +410,20 @@ func checkSnapshotConfigHash(cfg config.Config, snap *store.Snapshot) error {
 	return nil
 }
 
+// checkConfigForState verifies the immutable config against the snapshot when
+// one exists (pruned archives may no longer carry the Genesis record), else
+// against the genesis-rooted event list.
+func checkConfigForState(p *paths, cfg config.Config, evs []core.Event) error {
+	snap, err := store.LoadSnapshot(p.dir)
+	if err != nil {
+		return err
+	}
+	if snap != nil {
+		return checkSnapshotConfigHash(cfg, snap)
+	}
+	return checkConfigHash(cfg, evs)
+}
+
 // checkConfigHash verifies the log's Genesis config hash matches the running
 // config: config is immutable per organism (P8). Older logs without a hash pass.
 func checkConfigHash(cfg config.Config, evs []core.Event) error {
@@ -834,7 +848,7 @@ func doCorpseCheck(args []string) error {
 		for _, r := range recs {
 			evs = append(evs, r.Event)
 		}
-		if err := checkConfigHash(cfg, evs); err != nil {
+		if err := checkConfigForState(p, cfg, evs); err != nil {
 			return err
 		}
 		v, durS := corpsecheck.EvaluateLog(recs)

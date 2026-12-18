@@ -266,7 +266,7 @@ func (r *Runner) maybeRotate() error {
 		ConfigHash: cfgHash,
 		State:      r.sess.St,
 	}
-	if err := r.store.Rotate(snap); err != nil {
+	if err := r.store.Rotate(snap, r.cfg.ArchiveKeep); err != nil {
 		return fmt.Errorf("rotate: %w", err)
 	}
 	return nil

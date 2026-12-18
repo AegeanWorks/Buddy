@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -107,15 +108,26 @@ func eventsOf(recs []Sequenced) []core.Event {
 }
 
 // readArchivedRecords verifies and concatenates every archived segment starting
-// from the genesis root. It returns records plus the archive head.
-func readArchivedRecords(stateDir string) ([]Sequenced, uint64, string, error) {
+// from base (the genesis root for an unpruned chain, or the snapshot's anchored
+// archive base after retention pruning). Archives entirely at or before the
+// base are skipped.
+func readArchivedRecords(stateDir string, base Base) ([]Sequenced, uint64, string, error) {
 	archives, err := ListArchives(stateDir)
 	if err != nil {
 		return nil, 0, "", err
 	}
 	var out []Sequenced
-	seq, hash := uint64(0), genesisPrev
+	seq, hash := base.Seq, base.Hash
+	if seq == 0 {
+		hash = genesisPrev
+	}
 	for _, a := range archives {
+		if a.Last <= seq {
+			continue // pruned/predating the anchor
+		}
+		if a.First <= seq {
+			return nil, 0, "", fmt.Errorf("archive %s straddles archive base seq %d", a.Path, seq)
+		}
 		if a.First != seq+1 {
 			return nil, 0, "", fmt.Errorf("archive chain gap: %s starts at %d, want %d", a.Path, a.First, seq+1)
 		}
@@ -136,11 +148,21 @@ func readArchivedRecords(stateDir string) ([]Sequenced, uint64, string, error) {
 	return out, seq, hash, nil
 }
 
-// ReadAllSequenced verifies and returns every record from the archived segments
-// and the active log in seq order. Used by read-only views (status/narrative/
-// corpse-check/tail) that need the full history; boot uses snapshot + tail.
+// ReadAllSequenced verifies and returns every record from the retained archived
+// segments and the active log in seq order. Used by read-only views (status/
+// narrative/corpse-check/tail) that need the history; boot uses snapshot + tail.
+// When retention pruned the genesis-rooted segments, the snapshot's archive base
+// anchors the oldest retained segment.
 func ReadAllSequenced(stateDir string) ([]Sequenced, error) {
-	archived, seq, hash, err := readArchivedRecords(stateDir)
+	base := Base{}
+	snap, serr := LoadSnapshot(stateDir)
+	if serr != nil && !errors.Is(serr, ErrSnapshotCorrupt) {
+		return nil, serr
+	}
+	if snap != nil {
+		base = Base{Seq: snap.ArchiveBaseSeq, Hash: snap.ArchiveBaseHash}
+	}
+	archived, seq, hash, err := readArchivedRecords(stateDir, base)
 	if err != nil {
 		return nil, err
 	}

@@ -16,14 +16,14 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-12 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+13 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (1): 11
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (4): 3, 6, 7, 10
+- **other** (5): 3, 6, 7, 10, 13
 - **security** (1): 4
 - **state** (4): 1, 2, 9, 12
 
@@ -112,3 +112,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: B2 "stakes & thought" reserved a deterministic commitment slot; the organism needs continuity of intention across sleep/interruption and a visible follow-through record, without introducing free-text goals or LLM control
 - **Decision**: one active commitment in State (closed action + hash/"self" target + awake-seconds deadline); selecting a notice or self-initiating emits `Committed`, OK journal completion emits `CommitmentKept`, failed effect or awake deadline emits `CommitmentBroken`; deadline expiry clears the matching pending notice; narrative cites kept/broken totals and self-model renders active intentions
 - **Consequences**: intentions survive sleep without consuming the deadline, kept/broken commitments are auditable and replay-stable, golden/liveness behaviour is unchanged; tests cover kept, sleep-preserved, deadline-broken and failed effects; boundary targets remain closed values (no free text from perception)
+
+### ADR-013: Bounded archive retention anchored in the snapshot
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: Run 30 kept every archived segment so disk usage grew without bound, while the plan lists forgetting archives under B/C; pruning genesis-rooted segments would break full-replay fallback and genesis-based config checks
+- **Decision**: config `archive_keep` (0 default keeps all; >0 retains the newest N segments); `Snapshot` gains optional `archive_base_seq`/`archive_base_hash` (omitempty, checksum-compatible) anchoring the oldest retained archive via its first record's Prev; `Rotate(snap, archiveKeep)` pre-validates, writes the anchored snapshot durably, then deletes older archives; `readArchivedRecords`/`ReadAllSequenced` start at the anchor and skip pruned files; `checkConfigForState` uses snapshot ConfigHash in corpse-check when Genesis was pruned; boot stays snapshot+tail and fails closed if the snapshot is corrupt after pruning
+- **Consequences**: unbounded disk growth is now operator-bounded without altering default P8 retention; ConfigHash changes (new `archive_keep`), so pre-Run-33 logs need a fresh init (no released organisms); the full-replay fallback is only available while genesis-rooted archives remain

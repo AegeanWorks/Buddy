@@ -72,8 +72,10 @@ the tick budget (was ~35% of the 500 ms heartbeat at 200 files).
   (default 200k) or `max_log_bytes` and continues from a checksummed snapshot, so
   the active segment stays bounded and the cap no longer halts a rotation-enabled
   run; with `snapshot_records=0` the old `HaltBudget` behavior remains. Archived
-  segments are retained (no pruning/deletion policy yet), so disk usage still grows
-  over long unattended runs.
+  segments are retained by default; setting `archive_keep` > 0 bounds them (Run 33),
+  trading the genesis-rooted full-replay fallback for bounded disk (a corrupt
+  snapshot with pruned archives fails closed). Long unattended runs without
+  `archive_keep` still grow archived disk usage.
 - A capped scan rotates a fair cursor so files past the first batch are eventually
   examined; `os.ReadDir` still reads/sorts the whole directory per scan, and the
   full-listing existence map is O(inbox size) per tick — the cap bounds examination,

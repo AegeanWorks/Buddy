@@ -1,11 +1,14 @@
 package store
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,15 +34,23 @@ type Snapshot struct {
 	Hash       string     `json:"hash"`
 	ConfigHash string     `json:"config_hash"`
 	State      core.State `json:"state"`
-	Checksum   string     `json:"checksum"`
+	// ArchiveBaseSeq/Hash anchor the oldest retained archive when retention
+	// pruning (archive_keep) removes the genesis-rooted segments. Omitted when
+	// the archive chain still starts at seq 1 (omitempty keeps pre-retention
+	// snapshots checksum-compatible).
+	ArchiveBaseSeq  uint64 `json:"archive_base_seq,omitempty"`
+	ArchiveBaseHash string `json:"archive_base_hash,omitempty"`
+	Checksum        string `json:"checksum"`
 }
 
 type snapshotBody struct {
-	Version    int        `json:"version"`
-	Seq        uint64     `json:"seq"`
-	Hash       string     `json:"hash"`
-	ConfigHash string     `json:"config_hash"`
-	State      core.State `json:"state"`
+	Version         int        `json:"version"`
+	Seq             uint64     `json:"seq"`
+	Hash            string     `json:"hash"`
+	ConfigHash      string     `json:"config_hash"`
+	State           core.State `json:"state"`
+	ArchiveBaseSeq  uint64     `json:"archive_base_seq,omitempty"`
+	ArchiveBaseHash string     `json:"archive_base_hash,omitempty"`
 }
 
 const snapshotFileName = "snapshot.json"
@@ -49,11 +60,13 @@ func SnapshotPath(stateDir string) string { return filepath.Join(stateDir, snaps
 
 func snapshotChecksum(s Snapshot) (string, error) {
 	b, err := json.Marshal(snapshotBody{
-		Version:    s.Version,
-		Seq:        s.Seq,
-		Hash:       s.Hash,
-		ConfigHash: s.ConfigHash,
-		State:      s.State,
+		Version:         s.Version,
+		Seq:             s.Seq,
+		Hash:            s.Hash,
+		ConfigHash:      s.ConfigHash,
+		State:           s.State,
+		ArchiveBaseSeq:  s.ArchiveBaseSeq,
+		ArchiveBaseHash: s.ArchiveBaseHash,
 	})
 	if err != nil {
 		return "", err
@@ -77,6 +90,12 @@ func (s Snapshot) Validate() error {
 	}
 	if s.Seq == 0 || !validChainHash(s.Hash) || !validChainHash(s.ConfigHash) {
 		return fmt.Errorf("%w: incomplete snapshot envelope", ErrSnapshotCorrupt)
+	}
+	if s.ArchiveBaseSeq > 0 && !validChainHash(s.ArchiveBaseHash) {
+		return fmt.Errorf("%w: invalid archive base anchor", ErrSnapshotCorrupt)
+	}
+	if s.ArchiveBaseSeq == 0 && s.ArchiveBaseHash != "" {
+		return fmt.Errorf("%w: archive base hash without seq", ErrSnapshotCorrupt)
 	}
 	want, err := snapshotChecksum(s)
 	if err != nil {
@@ -174,17 +193,55 @@ func quarantineSnapshot(stateDir string) (string, error) {
 	return dest, nil
 }
 
+// archiveBase reads the first record of an archive segment and returns the
+// chain position just before it (its seq-1 and Prev hash).
+func archiveBase(path string) (Base, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Base{}, err
+	}
+	defer f.Close()
+	line, rerr := bufio.NewReader(f).ReadBytes('\n')
+	if rerr != nil && rerr != io.EOF {
+		return Base{}, rerr
+	}
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return Base{}, fmt.Errorf("archive %s is empty", path)
+	}
+	var first struct {
+		Seq  uint64 `json:"seq"`
+		Prev string `json:"prev"`
+	}
+	if err := json.Unmarshal(line, &first); err != nil {
+		return Base{}, fmt.Errorf("archive %s first record: %w", path, err)
+	}
+	if first.Seq < 1 {
+		return Base{}, fmt.Errorf("archive %s first record has invalid seq %d", path, first.Seq)
+	}
+	base := Base{Seq: first.Seq - 1, Hash: first.Prev}
+	if base.Seq > 0 && !validChainHash(base.Hash) {
+		return Base{}, fmt.Errorf("archive %s first record has invalid prev hash", path)
+	}
+	if base.Seq == 0 && base.Hash != "" {
+		return Base{}, fmt.Errorf("archive %s first record prev should be empty at seq 1", path)
+	}
+	return base, nil
+}
+
 // Rotate archives the active segment and starts a fresh active log that
 // continues from snap. The caller must have appended every final record
 // (including SegmentArchived) before calling Rotate.
 //
-// Order: close old segment -> rename into archive/ -> fsync dirs -> write
-// snapshot atomically -> open new active file. A crash between the rename and
+// Order: close old segment -> rename into archive/ -> fsync dirs -> prune old
+// archives after snapshot durable (archiveKeep > 0 keeps the newest N) -> write
+// snapshot atomically (anchoring the oldest retained archive) -> open new active
+// file. A crash between the rename and
 // the snapshot leaves the old snapshot plus an archive carrying records beyond
 // it; the loader replays those post-snapshot archive records. A crash before
 // the new active file is created is recovered by LoadWrite recreating it at the
 // snapshot head.
-func (s *Store) Rotate(snap Snapshot) error {
+func (s *Store) Rotate(snap Snapshot, archiveKeep int) error {
 	if s.poisoned {
 		return fmt.Errorf("store poisoned: refusing to rotate")
 	}
@@ -195,11 +252,11 @@ func (s *Store) Rotate(snap Snapshot) error {
 	if snap.Version == 0 {
 		snap.Version = SnapshotVersion
 	}
-	sum, err := snapshotChecksum(snap)
+	preSum, err := snapshotChecksum(snap)
 	if err != nil {
 		return err
 	}
-	snap.Checksum = sum
+	snap.Checksum = preSum
 	if err := snap.Validate(); err != nil {
 		return err
 	}
@@ -230,8 +287,43 @@ func (s *Store) Rotate(snap Snapshot) error {
 	}
 	_ = syncDir(archiveDir)
 	_ = syncDir(stateDir)
+
+	archives, err := ListArchives(stateDir)
+	if err != nil {
+		return err
+	}
+	// Retain the newest archiveKeep segments; archiveKeep <= 0 keeps all.
+	var drop []Archive
+	if archiveKeep > 0 && len(archives) > archiveKeep {
+		drop = archives[:len(archives)-archiveKeep]
+		archives = archives[len(archives)-archiveKeep:]
+	}
+	if len(archives) > 0 {
+		base, berr := archiveBase(archives[0].Path)
+		if berr != nil {
+			return berr
+		}
+		snap.ArchiveBaseSeq = base.Seq
+		snap.ArchiveBaseHash = base.Hash
+	}
+	sum, err := snapshotChecksum(snap)
+	if err != nil {
+		return err
+	}
+	snap.Checksum = sum
+	if err := snap.Validate(); err != nil {
+		return err
+	}
 	if err := WriteSnapshot(stateDir, snap); err != nil {
 		return err
+	}
+	for _, a := range drop {
+		if err := os.Remove(a.Path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("prune archive %s: %w", a.Path, err)
+		}
+	}
+	if len(drop) > 0 {
+		_ = syncDir(archiveDir)
 	}
 	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {

@@ -51,7 +51,7 @@ func buildRotated(t *testing.T) (string, config.Config, core.State) {
 	appendRecs(t, s, arch)
 	st, _, _ = core.Reduce(cfg, st, []core.Event{arch})
 	snap := store.Snapshot{Version: store.SnapshotVersion, Seq: s.LastSeq(), Hash: s.LastHash(), ConfigHash: hash, State: st}
-	if err := s.Rotate(snap); err != nil {
+	if err := s.Rotate(snap, 0); err != nil {
 		t.Fatal(err)
 	}
 	tail := []core.Event{
@@ -280,7 +280,7 @@ func TestLoadRecoversCrashAfterSnapshotBeforeNewActive(t *testing.T) {
 	appendRecs(t, stOpen, arch)
 	st, _, _ = core.Reduce(cfg, st, []core.Event{arch})
 	snap := store.Snapshot{Version: store.SnapshotVersion, Seq: stOpen.LastSeq(), Hash: stOpen.LastHash(), ConfigHash: hash, State: st}
-	if err := stOpen.Rotate(snap); err != nil {
+	if err := stOpen.Rotate(snap, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := stOpen.Close(); err != nil {
@@ -302,6 +302,106 @@ func TestLoadRecoversCrashAfterSnapshotBeforeNewActive(t *testing.T) {
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Retention pruning: Rotate(archiveKeep=2) keeps the newest two segments and
+// anchors the oldest retained segment's base in the snapshot, so boot
+// (snapshot+tail) and read views (ReadAllSequenced from the anchor) stay valid.
+func TestArchiveRetentionPrunesOldestAndAnchorsBase(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := config.Default()
+	hash := cfgHash(t, cfg)
+	s, _, err := store.Open(filepath.Join(stateDir, "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []core.Event
+	st := core.NewState()
+	add := func(ev ...core.Event) {
+		if err := s.AppendGroup(ev, nil, true); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, ev...)
+		st, _, _ = core.Reduce(cfg, st, ev)
+	}
+	add(core.Genesis{OrganismID: "retain", SoftIdentity: "curious", ConfigHash: hash},
+		core.Tick{Ts: 1, Dt: int64(500e6)}, core.Tick{Ts: 2, Dt: int64(500e6)})
+	for rot := 1; rot <= 3; rot++ {
+		if rot > 1 {
+			add(core.Tick{Ts: int64(100 * rot), Dt: int64(500e6)}, core.Tick{Ts: int64(100*rot + 1), Dt: int64(500e6)})
+		}
+		first := s.BaseSeq() + 1
+		last := s.LastSeq() + 1
+		recs := int(s.Records()) + 1
+		add(core.SegmentArchived{Segment: store.SegmentFileName(first, last), FirstSeq: first, LastSeq: last, Records: recs})
+		snap := store.Snapshot{Version: store.SnapshotVersion, Seq: s.LastSeq(), Hash: s.LastHash(), ConfigHash: hash, State: st}
+		if err := s.Rotate(snap, 2); err != nil {
+			t.Fatalf("rotation %d: %v", rot, err)
+		}
+	}
+	// Tail record in the active segment after the last rotation.
+	add(core.Tick{Ts: 999, Dt: int64(500e6)})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	archs, err := store.ListArchives(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archs) != 2 {
+		t.Fatalf("archive_keep=2 should retain 2 segments, got %d (%+v)", len(archs), archs)
+	}
+	if archs[0].First != 5 {
+		t.Fatalf("oldest retained archive should start at seq 5, got %d", archs[0].First)
+	}
+	if _, err := os.Stat(filepath.Join(store.ArchiveDir(stateDir), store.SegmentFileName(1, 4))); !os.IsNotExist(err) {
+		t.Fatalf("oldest archive seg-1-4 should be pruned, stat err=%v", err)
+	}
+	snap, err := store.LoadSnapshot(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap == nil || snap.ArchiveBaseSeq != 4 || snap.ArchiveBaseHash == "" {
+		t.Fatalf("snapshot archive anchor = %+v", snap)
+	}
+
+	// Read views start at the retained anchor and verify the chain.
+	recs, err := store.ReadAllSequenced(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != len(all)-4 || recs[0].Seq != 5 || recs[len(recs)-1].Seq != uint64(len(all)) {
+		t.Fatalf("ReadAllSequenced: len=%d first=%d last=%d, want len=%d first=5 last=%d",
+			len(recs), recs[0].Seq, recs[len(recs)-1].Seq, len(all)-4, len(all))
+	}
+	for i, r := range recs {
+		if r.Seq != uint64(5+i) {
+			t.Fatalf("retained chain gap at index %d: seq=%d want %d", i, r.Seq, 5+i)
+		}
+	}
+
+	// Boot uses snapshot + active tail and reproduces the full folded state.
+	loaded, err := store.LoadRead(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Snapshot == nil || loaded.LastSeq != uint64(len(all)) {
+		t.Fatalf("LoadRead after pruning: snap=%v last=%d want last=%d", loaded.Snapshot != nil, loaded.LastSeq, len(all))
+	}
+	folded, _, _ := core.Reduce(cfg, loaded.Snapshot.State, loaded.Events)
+	if !reflect.DeepEqual(folded, st) {
+		t.Fatal("snapshot+tail fold after pruning != full folded state")
+	}
+
+	// With the genesis-rooted archives pruned, a corrupt snapshot cannot full-
+	// replay from genesis: the loader fails closed instead of guessing.
+	if err := os.WriteFile(store.SnapshotPath(stateDir), []byte(`{"bad":true`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadRead(stateDir); err == nil {
+		t.Fatal("corrupt snapshot with pruned archives must not full-replay silently")
 	}
 }
 
