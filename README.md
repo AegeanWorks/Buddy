@@ -123,7 +123,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–30):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–31):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -143,7 +143,10 @@ Buddy/
   segment archival (`SegmentArchived`, checksummed `snapshot.json`, `archive/seg-*.log`)
   rotates the active segment at `snapshot_records` (default 200k) or `max_log_bytes`,
   loading boot from snapshot + tail with full-replay/quarantine fallback on a corrupt
-  snapshot (Run 30; `snapshot_records=0` disables rotation and keeps the old cap halt).
+  snapshot (Run 30; `snapshot_records=0` disables rotation and keeps the old cap halt),
+  plus periodic/coma liveness gates (action-kind autocorrelation, spectral peakiness,
+  identical `(action, template)` runs, 5-min awake gap, journal-hash repeats, and
+  log-derived inbox notice latency; Run 31).
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
   idempotent effect exists), archive retention pruning (segments are retained as P8 evidence),
   LLM `think` (needs a model), commitment (needs more running data).
@@ -157,7 +160,10 @@ Buddy/
 - **Corruption** — a `seq` gap or hash mismatch is detected on open.
 - **Sandbox** — inbox reads refuse escapes/symlinks; journal writes confined to `world/journal/`.
 - **Idempotent effect** — a journal whose hash already matches is not rewritten.
-- **Aliveness** — `corpse-check` fails a dead and a metronome build, passes the live one.
+- **Aliveness** — `corpse-check` fails a dead and a metronome build, passes the live one,
+  and rejects periodic/coma traces (autocorrelation, spectral peakiness, identical-template
+  runs, 5-min awake gaps, repeated journal content hashes) plus minutes-late or never
+  noticed inbox stimuli (log mode).
 - **State machine** — every `Mode` change goes through `internal/machine`'s ordered table
   (`Awake`/`Asleep`/`Halt`; `Dead` is a sealed flag, never a Mode) and all 18 mode×trigger
   pairs are exercised.

@@ -1,6 +1,7 @@
 package corpsecheck
 
 import (
+	"fmt"
 	"time"
 
 	"buddy/internal/config"
@@ -85,7 +86,16 @@ func SimulateSeeded(cfg config.Config, arm Arm, ticks int, novelEvery int, seed 
 			}
 		}
 
-		samples = append(samples, Sample{Action: action, Mode: mode, TsMs: now.UnixMilli()})
+		tmpl := ""
+		switch action {
+		case core.ActionNoticed:
+			tmpl = "noticed"
+		case core.ActionSelf:
+			tmpl = "self"
+		case core.ActionSleep:
+			tmpl = "sleep"
+		}
+		samples = append(samples, Sample{Action: action, Mode: mode, TsMs: now.UnixMilli(), TemplateHash: templateHash(tmpl)})
 		clk.Advance(500 * time.Millisecond)
 	}
 	return samples
@@ -111,12 +121,35 @@ func itoa(i int) string {
 	return string(b[pos:])
 }
 
+// LogStats are log-derived stimulus/response statistics that need record
+// content beyond the (action, mode, timestamp) sample stream.
+type LogStats struct {
+	NoticeLatencyMaxS float64
+	NoticeCount       int
+}
+
+type pendingEffect struct {
+	action      core.Action
+	template    string
+	contentHash string
+	noticeHash  string
+}
+
 // FromLog reconstructs action samples from a REAL event log so the liveness gate
 // can be run on an actual lived trace, not only synthetic arms. Actions are
 // COMPLETED effects: EffectRequested(kind) arms a pending journal action and
 // EffectDone{OK:true} for that id records it; a failed/unresolved request does
 // not count as life. Slept is a sleep sample. Idle ticks are not actions.
 func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64) {
+	samples, durationSeconds, _ = FromLogWithStats(recs)
+	return samples, durationSeconds
+}
+
+// FromLogWithStats also returns the inbox stimulus->response latency stats:
+// time from a novel item's hash first being seen to its notice (completed
+// journal) or NovelIgnored, and the age of any hash still unresolved at the end
+// of the trace (a never-responded stimulus).
+func FromLogWithStats(recs []store.Sequenced) (samples []Sample, durationSeconds float64, stats LogStats) {
 	var firstTs, lastTs int64
 	seen := false
 	note := func(ts int64) {
@@ -126,14 +159,69 @@ func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64)
 		}
 		lastTs = ts
 	}
-	pending := map[string]core.Action{}
+	pending := map[string]*pendingEffect{}
+	firstSeen := map[string]int64{}
+	resolved := map[string]bool{}
+	announced := map[string]bool{}
+	var pendingNew []string
+	var novelQueue []string
+	resolve := func(hash string, at int64) {
+		if hash == "" {
+			return
+		}
+		ts, ok := firstSeen[hash]
+		if !ok || resolved[hash] {
+			return
+		}
+		resolved[hash] = true
+		for i, h := range novelQueue {
+			if h == hash {
+				novelQueue = append(novelQueue[:i], novelQueue[i+1:]...)
+				break
+			}
+		}
+		if at < ts {
+			at = ts
+		}
+		if d := float64(at-ts) / 1000.0; d > stats.NoticeLatencyMaxS {
+			stats.NoticeLatencyMaxS = d
+		}
+		stats.NoticeCount++
+	}
+	mode := core.ModeAwake
 	for _, r := range recs {
 		switch e := r.Event.(type) {
 		case core.Tick:
 			note(e.Ts)
+			// Perceived events are logged before the Tick of the same batch:
+			// timestamp them at that Tick so a same-tick notice has latency 0.
+			for _, h := range pendingNew {
+				if _, ok := firstSeen[h]; !ok {
+					firstSeen[h] = e.Ts
+					novelQueue = append(novelQueue, h)
+				}
+			}
+			pendingNew = nil
 		case core.Slept:
+			mode = core.ModeAsleep
 			if seen {
-				samples = append(samples, Sample{Action: core.ActionSleep, TsMs: lastTs})
+				samples = append(samples, Sample{Action: core.ActionSleep, Mode: core.ModeAsleep, TsMs: lastTs, TemplateHash: templateHash("sleep")})
+			}
+		case core.Wake:
+			mode = core.ModeAwake
+			if seen {
+				// An awake marker lets the rolling-window clock restart at wake
+				// (it is not a meaningful action and is ignored by the action bands).
+				samples = append(samples, Sample{Action: core.ActionIdle, Mode: core.ModeAwake, TsMs: lastTs})
+			}
+		case core.Perceived:
+			if e.IsNovel && !announced[e.Hash] {
+				announced[e.Hash] = true
+				pendingNew = append(pendingNew, e.Hash)
+			}
+		case core.NovelIgnored:
+			if seen {
+				resolve(e.Hash, lastTs)
 			}
 		case core.EffectRequested:
 			if _, dup := pending[e.ID]; dup {
@@ -141,27 +229,78 @@ func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64)
 			}
 			switch e.KindName {
 			case "noticed":
-				pending[e.ID] = core.ActionNoticed
+				p := &pendingEffect{action: core.ActionNoticed, template: templateHash("noticed")}
+				if len(novelQueue) > 0 {
+					p.noticeHash = novelQueue[0]
+					novelQueue = novelQueue[1:]
+				}
+				pending[e.ID] = p
 			case "self":
-				pending[e.ID] = core.ActionSelf
+				pending[e.ID] = &pendingEffect{action: core.ActionSelf, template: templateHash("self")}
 			default:
 				// Unknown/forward-incompatible journal kind: do not arm it. The
 				// reducer only emits "noticed"/"self"; an unknown kind must not
 				// count as a self-journal action in the liveness metric.
 			}
+		case core.EffectPlanned:
+			if p, ok := pending[e.ID]; ok {
+				p.contentHash = e.ContentHash
+			}
 		case core.EffectDone:
 			// Any done settles the pending entry: a failed done must not leave the
 			// ID armed for a later duplicate OK record to retroactively count.
-			if act, ok := pending[e.ID]; ok {
+			if p, ok := pending[e.ID]; ok {
 				delete(pending, e.ID)
 				if e.OK && seen {
-					samples = append(samples, Sample{Action: act, TsMs: lastTs})
+					samples = append(samples, Sample{
+						Action: p.action, Mode: mode, TsMs: lastTs,
+						TemplateHash: p.template, JournalHash: p.contentHash,
+					})
+					if p.noticeHash != "" {
+						resolve(p.noticeHash, lastTs)
+					}
 				}
 			}
 		}
 	}
+	if !seen {
+		return samples, 0, stats
+	}
+	// Any novel hash never resolved by the trace's end ages as "never noticed";
+	// a trace long past it fails the latency gate.
+	for h, ts := range firstSeen {
+		if resolved[h] {
+			continue
+		}
+		if d := float64(lastTs-ts) / 1000.0; d > stats.NoticeLatencyMaxS {
+			stats.NoticeLatencyMaxS = d
+		}
+		stats.NoticeCount++
+	}
+	// Perceived items logged before the final Tick with no following Tick are
+	// still unresolved recent stimuli (age ~0, cannot trip the latency band).
+	for _, h := range pendingNew {
+		if _, ok := firstSeen[h]; ok {
+			continue
+		}
+		stats.NoticeCount++
+	}
 	// Duration is derived from Tick timestamps only; a log without ticks yields 0
 	// (Evaluate reports an indeterminate window).
 	durationSeconds = float64(lastTs-firstTs) / 1000.0
-	return samples, durationSeconds
+	return samples, durationSeconds, stats
+}
+
+// EvaluateLog reconstructs a real log's samples and stimulus/response stats and
+// applies the complete liveness gate, including inbox notice latency.
+func EvaluateLog(recs []store.Sequenced) (Verdict, float64) {
+	samples, durS, stats := FromLogWithStats(recs)
+	v := Evaluate(samples, durS/3600.0)
+	v.NoticeLatencyS = stats.NoticeLatencyMaxS
+	v.NoticeCount = stats.NoticeCount
+	if stats.NoticeCount > 0 && stats.NoticeLatencyMaxS > noticeLatencyLimitS {
+		v.Pass = false
+		v.Reasons = append(v.Reasons, fmt.Sprintf("inbox notice latency %.1fs exceeds %.0fs", stats.NoticeLatencyMaxS, noticeLatencyLimitS))
+	}
+	return v, durS
 }

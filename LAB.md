@@ -727,3 +727,49 @@ Still open (recorded): log compaction/checkpoint (B-tier, trigger: log near cap)
 - **Still open:** archive retention pruning/deletion (archives are kept for P8
   evidence; disk still grows), async protocol (B1 untriggered), LLM `think` and
   commitment slot (B2), remaining minor perf/test gaps listed in PERF.md.
+
+## Run 31 - periodicity & coma detectors, log-derived notice latency, 5-min rolling window
+
+Closes the remaining §3B "Periodicity & coma-blindness" and §7 periodic-zombie
+audit items without touching the LLM organ.
+
+- **Sample fields:** `TemplateHash` (journal template identity "noticed"/"self"/
+  "sleep") and `JournalHash` (concrete EffectPlanned content hash) let liveness
+  metrics see more than action kind; `FromLogWithStats` reconstructs them from
+  EffectRequested/EffectPlanned/EffectDone and tracks mode from Slept/Wake.
+- **Periodic-zombie detectors (Evaluate):**
+  - lag-1 autocorrelation of the meaningful action-kind sequence (fail `|r1| >=
+    0.75`); a clean two-type alternation measures -0.97.
+  - one-sided periodogram peakiness over the evaluation window (fail `>= 0.85`);
+    pure alternation and a diluted self,self,sleep rhythm measure 1.00, while the
+    quiet two-type real trace measures 0.68 (limit sits above natural sleep
+    alternation).
+  - longest identical `(action, template_hash)` run (fail `> 8`); live/scale-1
+    runs measure 2-4, the journal metronome 500.
+  - 5-minute rolling awake liveness window: `maxAwakeGapS` measures time between
+    meaningful actions while Awake excluding sleep spans and restarts the clock at
+    Wake (FromLog emits an Idle awake marker for Wake events); fail `> 300s` (5 min
+    / `2*idleAfterMinS`). Live arms 79-104s, scale-1 219s, quiet real trace
+    116.5s; a 360s awake gap fails.
+  - journal `content_hash` repetition: more than 2 occurrences of the same
+    journal content hash fails.
+- **Stimulus->response latency (EvaluateLog):** `inbox_notice_latency_s` = time
+  from a novel hash first being seen (the Tick of its batch) to its completed
+  notice journal or `NovelIgnored`; unresolved hashes age to trace end ("never
+  noticed"). Gate: max > 120s fails. Measured fixtures: same-tick 0s, late 180s
+  fails, unresolved 199s fails. CLI `corpse-check -log` prints the new metrics
+  (`ac`, `peak`, `run`, `gap`, `latency`).
+- **Calibration evidence:** live arms/seeds |ac| <= 0.50, peak 0.14-0.18, run 2,
+  gap 79-104s; adaptive flood |ac| 0.60, peak 0.32, run 4, gap 70s (passes);
+  frozen flood |ac| 0.87 (fails rate + autocorr); scale-1 pass; quiet real trace
+  |ac| 0.63, peak 0.68, run 2, gap 116.5s (passes); dead/metronome/two-type/
+  three-pattern fixtures rejected.
+- **Tests added:** diluted-rhythm spectrum beyond CV, alternating-kind autocorr
+  beyond CV, long identical run, awake coma gap, journal-hash repeats, same-tick/
+  late/never notice latency, wake-marker awake gap; existing three-arm, 5-seed,
+  scale-1, self-tuning, ablation, real-log and fromlog tests still pass.
+- **Not in this run (recorded):** the §6b sleep rule `P(sleep|energy>0.8)` needs
+  per-tick energy (deliberately not logged, no Physiology record) and the
+  time-to-first-action/cycle band is covered by the scale-1 test; plan §9
+  defaults still hold. Async protocol, archive pruning, LLM `think` and
+  commitment remain the next open items.

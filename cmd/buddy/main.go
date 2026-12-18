@@ -837,15 +837,14 @@ func doCorpseCheck(args []string) error {
 		if err := checkConfigHash(cfg, evs); err != nil {
 			return err
 		}
-		samples, durS := corpsecheck.FromLog(recs)
-		hours := durS / 3600.0
-		v := corpsecheck.Evaluate(samples, hours)
+		v, durS := corpsecheck.EvaluateLog(recs)
 		status := "ALIVE"
 		if !v.Pass {
 			status = "ZOMBIE"
 		}
-		fmt.Printf("real run  %-7s actions=%d entropy=%.2f distinct=%d max=%.2f per_h=%.1f over %.0fs %v\n",
-			status, v.ActionCount, v.Entropy, v.DistinctActions, v.MaxActionShare, v.JournalPerHour, durS, v.Reasons)
+		fmt.Printf("real run  %-7s actions=%d entropy=%.2f distinct=%d max=%.2f per_h=%.1f ac=%.2f peak=%.2f run=%d gap=%.0fs latency=%.1fs over %.0fs %v\n",
+			status, v.ActionCount, v.Entropy, v.DistinctActions, v.MaxActionShare, v.JournalPerHour,
+			v.Autocorr1, v.SpectralPeak, v.LongestRun, v.MaxAwakeGapS, v.NoticeLatencyS, durS, v.Reasons)
 		if !v.Pass {
 			return fmt.Errorf("corpse-check failed: real run trace is not alive (%v)", v.Reasons)
 		}

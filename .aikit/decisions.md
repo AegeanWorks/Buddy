@@ -16,10 +16,11 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-10 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+11 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
+- **gates** (1): 11
 - **git** (1): 5
 - **ledger** (1): 8
 - **other** (4): 3, 6, 7, 10
@@ -97,3 +98,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: The 64 MiB `max_log_bytes` cap was reachable in about a day at 1 record/tick, halting a long-running organism and re-halting on resume; the plan's B-tier snapshot trigger (~60 d / 200k records) and PERF.md required compaction/checkpoint, while P8 allows retention archives (`SegmentArchived`) and forbids rewriting existing records
 - **Decision**: rotation appends a `SegmentArchived` record (folded into `State.ArchivedSegments`), archives the active segment to immutable `archive/seg-<first>-<last>.log`, writes a checksummed `snapshot.json` atomically (temp+fsync+rename+dir sync), and opens a fresh base-aware active log; `LoadRead`/`LoadWrite` boot from snapshot + archive tail + active tail, fall back to full segment replay (quarantining a corrupt snapshot on write), recover archive-before-snapshot crash windows and refresh stale snapshots; runner rotates at settled ticks before the cap check when `snapshot_records` (default 200000) or `max_log_bytes` is reached (`0` disables rotation)
 - **Consequences**: active log is bounded and boot stays snapshot+tail while full history remains verifiable from archives; ConfigHash changes (new `snapshot_records` field), so pre-Run-30 logs need a fresh init (no released organisms); archives are retained (no pruning yet); read views use `ReadAllSequenced` and still verify the whole archive chain
+
+### ADR-011: Periodicity/coma liveness gates and log-derived notice latency
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: The §3B/§7 audit checklist required periodic-zombie detection beyond interval CV (action-kind autocorrelation, identical `(action, template)` runs, spectral peakiness), a 5-minute rolling awake window, stimulus-to-notice latency, and journal content_hash repetition checks; the previous corpse-check only measured hourly rate, diversity, entropy, max-share and CV, which a regular rhythm diluted by sleep could pass
+- **Decision**: Sample carries TemplateHash and JournalHash (reconstructed from EffectPlanned in FromLog, templates in Simulate); Evaluate adds gated lag-1 action-kind autocorrelation >=0.75, one-sided periodogram peakiness >=0.85, identical-run >8, awake gap >300s (full sample stream; FromLog emits an Idle awake marker at Wake and sleeps are excluded), and journal-hash repeats >2; FromLogWithStats/EvaluateLog track novel-hash first-seen-to-notice/NovelIgnored latency and unresolved stimulus age with a >120s gate; CLI prints the new metrics
+- **Consequences**: clockwork/diluted rhythms, awake comas, repeated journal content and late/never notices fail; live arms, five seeds, scale-1 smoke, self-tuning flood and the quiet two-type real trace still pass (peakiness limit kept above the real trace's 0.68); §6b sleep rule stays unmeasured without per-tick energy (no Physiology record); thresholds are constants in `internal/corpsecheck/periodic.go` with calibration evidence in LAB Run 31

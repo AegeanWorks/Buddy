@@ -4,6 +4,7 @@
 package corpsecheck
 
 import (
+	"fmt"
 	"math"
 	"sort"
 
@@ -15,6 +16,12 @@ type Sample struct {
 	Action core.Action
 	Mode   core.Mode
 	TsMs   int64
+
+	// TemplateHash identifies the journal template ("noticed"/"self"/"sleep")
+	// and JournalHash the concrete rendered journal content hash (when known,
+	// e.g. reconstructed from a log's EffectPlanned record).
+	TemplateHash string
+	JournalHash  string
 }
 
 // Verdict is the liveness result.
@@ -26,6 +33,13 @@ type Verdict struct {
 	MaxActionShare  float64
 	JournalPerHour  float64
 	IntervalCV      float64
+	Autocorr1       float64
+	LongestRun      int
+	SpectralPeak    float64
+	MaxAwakeGapS    float64
+	JournalRepeats  int
+	NoticeLatencyS  float64
+	NoticeCount     int
 	Reasons         []string
 }
 
@@ -37,13 +51,21 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 	v := Verdict{Pass: true}
 	var actions []core.Action
 	var times []int64
+	var acts []Sample
 	for _, s := range samples {
 		if isJournal(s.Action) || s.Action == core.ActionSleep {
 			actions = append(actions, s.Action)
 			times = append(times, s.TsMs)
+			acts = append(acts, s)
 		}
 	}
 	v.ActionCount = len(actions)
+	// Periodicity/coma statistics are computed even with few actions so tests
+	// and diagnostics can see the measured values; gates below require evidence.
+	v.Autocorr1, v.SpectralPeak = actionPeriodicity(acts)
+	v.LongestRun = longestIdenticalRun(acts)
+	v.MaxAwakeGapS = maxAwakeGapS(samples)
+	v.JournalRepeats = maxJournalHashRepeats(acts)
 	if v.ActionCount == 0 {
 		v.Pass = false
 		v.Reasons = append(v.Reasons, "no meaningful actions")
@@ -111,6 +133,32 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 	if len(times) >= 3 && v.IntervalCV < 0.25 {
 		v.Pass = false
 		v.Reasons = append(v.Reasons, "action intervals too regular (metronome signature)")
+	}
+	// Periodic-zombie detectors (beyond interval CV): a clockwork rhythm can pass
+	// diversity/entropy/CV when diluted by sleep; action-kind autocorrelation,
+	// spectral peakiness, and identical-template runs catch it. Evidence needs
+	// at least the same 8 actions as the liveness gate.
+	if v.ActionCount >= 8 {
+		if math.Abs(v.Autocorr1) >= periodicAutocorrLimit {
+			v.Pass = false
+			v.Reasons = append(v.Reasons, fmt.Sprintf("periodic action sequence (autocorrelation %.2f)", v.Autocorr1))
+		}
+		if v.SpectralPeak >= periodicPeakinessLimit {
+			v.Pass = false
+			v.Reasons = append(v.Reasons, fmt.Sprintf("periodic action spectrum (peakiness %.2f)", v.SpectralPeak))
+		}
+		if v.LongestRun > longestIdenticalRunLimit {
+			v.Pass = false
+			v.Reasons = append(v.Reasons, fmt.Sprintf("long identical action/template run (%d)", v.LongestRun))
+		}
+	}
+	if v.MaxAwakeGapS > awakeGapLimitS {
+		v.Pass = false
+		v.Reasons = append(v.Reasons, fmt.Sprintf("awake coma: no meaningful action for %.0fs (5-min rolling window)", v.MaxAwakeGapS))
+	}
+	if v.JournalRepeats > journalHashRepeatLimit {
+		v.Pass = false
+		v.Reasons = append(v.Reasons, fmt.Sprintf("journal content_hash repeats %d times", v.JournalRepeats))
 	}
 	return v
 }
