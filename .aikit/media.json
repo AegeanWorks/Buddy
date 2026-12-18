@@ -1,0 +1,48 @@
+{
+  "assets": {
+    "logo": {
+      "commit": "",
+      "generated_at": "2026-12-18T23:26:18",
+      "generator": "aikit",
+      "path": "assets/logo.svg",
+      "review": {
+        "method": "structural",
+        "notes": "512x512 grid mark on Buddy's dark plum gradient with pink strokes; legible BU monogram and AegeanWorks wordmark; coherent with the project palette and distinct from other registered projects.",
+        "reviewed_at": "2026-12-18T23:38:31",
+        "reviewer": "agent:kilo:t3",
+        "score": 82,
+        "status": "approved"
+      },
+      "status": "approved"
+    },
+    "social_preview": {
+      "commit": "",
+      "generated_at": "2026-12-18T23:26:18",
+      "generator": "aikit",
+      "path": "assets/social-preview.svg",
+      "review": {
+        "method": "structural",
+        "notes": "1280x640 card with the project title, description text and matching palette; text readable at preview scale; consistent with the logo motif.",
+        "reviewed_at": "2026-12-18T23:38:31",
+        "reviewer": "agent:kilo:t3",
+        "score": 82,
+        "status": "approved"
+      },
+      "status": "approved"
+    }
+  },
+  "has_ui": false,
+  "layout": "left",
+  "motif": "grid",
+  "name": "buddy",
+  "palette": [
+    "#12070d",
+    "#301213",
+    "#f566a4",
+    "#f5d68e"
+  ],
+  "repo": "Buddy",
+  "schema": 1,
+  "screenshots": [],
+  "ui_kind": "library"
+}

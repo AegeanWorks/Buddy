@@ -15,7 +15,7 @@ import (
 
 // Read-only commands must never write to the log. An orphan EffectPlanned (crash
 // mid-effect, artifact present) is reconciled only by the write path (run/simulate)
-// â€” status/self/narrative must leave the log untouched, and the write path must
+// — status/self/narrative must leave the log untouched, and the write path must
 // only reconcile while holding the state-dir lock.
 func TestReadModelDoesNotWrite(t *testing.T) {
 	dir := t.TempDir()

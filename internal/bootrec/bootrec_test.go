@@ -44,7 +44,7 @@ func TestCrashBetweenEffectAndAppend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Log only the plan (no EffectDone) â€” the crash state.
+	// Log only the plan (no EffectDone) — the crash state.
 	if err := s.AppendGroup([]core.Event{
 		core.Genesis{OrganismID: "buddy-crash"},
 		core.EffectPlanned{ID: plan.ID, Type: plan.Type, Path: plan.Path, ContentHash: plan.ContentHash},

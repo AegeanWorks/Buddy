@@ -17,7 +17,7 @@ type AblationResult struct {
 	Up, Down float64
 	// TickDelta is the fraction of ticks whose chosen action differs (+10%), kept
 	// for reference. It is tiny even for a causal drive, because meaningful
-	// actions are ~1% of ticks â€” which is why MixDelta gates instead.
+	// actions are ~1% of ticks — which is why MixDelta gates instead.
 	TickDelta float64
 }
 
@@ -29,7 +29,7 @@ func (a AblationResult) Decorative() bool {
 }
 
 // Ablate is the "decorative-drive killer": it replays the SAME deterministic
-// simulation with one drive's rate perturbed Â±10% and measures how much the
+// simulation with one drive's rate perturbed ±10% and measures how much the
 // organism's action mix changes. A drive that steers behaviour is causal; a drive
 // whose perturbation changes nothing is decorative by definition.
 //

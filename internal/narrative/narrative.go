@@ -1,5 +1,5 @@
 // Package narrative builds a citation-backed story of Buddy from its own log.
-// Every claim carries the event seq positions it is derived from â€” prose is a
+// Every claim carries the event seq positions it is derived from — prose is a
 // VIEW over the log, never an authority that can drift from it. No language
 // model: the wording is templated, the facts and their citations are exact.
 package narrative
@@ -24,7 +24,7 @@ type Narrative struct {
 	Claims []Claim
 }
 
-// Uncited returns claims with no citation â€” there must be none (a claim that
+// Uncited returns claims with no citation — there must be none (a claim that
 // cannot point at the log is an assertion, not knowledge).
 func (n Narrative) Uncited() []Claim {
 	var out []Claim
@@ -43,7 +43,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		n.Claims = append(n.Claims, Claim{Text: text, Cites: cites})
 	}
 
-	// Identity â€” from the genesis record. Claims are only emitted with a real
+	// Identity — from the genesis record. Claims are only emitted with a real
 	// citation: a claim that cannot point at the log is an assertion, not knowledge.
 	var genesisSeq uint64
 	var haveGenesis bool
@@ -75,7 +75,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, core.EffectiveNoticeThr(cfg, st)), cites)
 	}
 
-	// History â€” folded facts, citing the records that produced them.
+	// History — folded facts, citing the records that produced them.
 	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
@@ -146,7 +146,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			len(truncSeqs), truncSeqs[len(truncSeqs)-1]), truncSeqs[len(truncSeqs)-1])
 	}
 
-	// Present + forecast â€” from state, cited to the latest record.
+	// Present + forecast — from state, cited to the latest record.
 	if len(recs) > 0 {
 		latestSeq := recs[len(recs)-1].Seq
 		p := core.PredictNext(cfg, st)
