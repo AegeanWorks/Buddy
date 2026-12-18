@@ -123,7 +123,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–29):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–30):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -139,10 +139,14 @@ Buddy/
   first reports the orphaned effect and does not clear it), `init --force` archives a sealed
   log and starts a fresh organism, the run cadence is clamped by `tick_cap_per_sec`, ladder
   trips append their reaction as one group, lock records are framed `v1:<pid>`, effect-cap
-  halts use `HaltEffects`, and outputs label the drive deficits explicitly.
+  halts use `HaltEffects`, outputs label the drive deficits explicitly, and snapshot/log
+  segment archival (`SegmentArchived`, checksummed `snapshot.json`, `archive/seg-*.log`)
+  rotates the active segment at `snapshot_records` (default 200k) or `max_log_bytes`,
+  loading boot from snapshot + tail with full-replay/quarantine fallback on a corrupt
+  snapshot (Run 30; `snapshot_records=0` disables rotation and keeps the old cap halt).
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
-  idempotent effect exists), snapshot/log compaction (boot is fast; capacity trigger near for a
-  long-running log), LLM `think` (needs a model), commitment (needs more running data).
+  idempotent effect exists), archive retention pruning (segments are retained as P8 evidence),
+  LLM `think` (needs a model), commitment (needs more running data).
 
 ## Invariants (tested)
 

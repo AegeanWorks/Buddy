@@ -1,0 +1,155 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+
+	"buddy/internal/core"
+)
+
+// Loaded is the verified boot state of a state directory. Snapshot != nil means
+// Events are the tail after Snapshot.State (post-snapshot archive records plus
+// the active segment, in seq order). Snapshot == nil means Events are the full
+// log from genesis and the caller folds them into a NewState.
+type Loaded struct {
+	Snapshot      *Snapshot
+	Events        []core.Event
+	LastSeq       uint64
+	LastHash      string
+	ActiveRecords int
+}
+
+// readArchiveTail folds the chain forward from the snapshot head, returning
+// every archived record with seq > snapSeq. Archives at or before the snapshot
+// are skipped by their encoded range.
+func readArchiveTail(stateDir string, snapSeq uint64, snapHash string) ([]core.Event, uint64, string, error) {
+	archives, err := ListArchives(stateDir)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	seq, hash := snapSeq, snapHash
+	var evs []core.Event
+	for _, a := range archives {
+		if a.Last <= snapSeq {
+			continue
+		}
+		if a.First <= seq {
+			return nil, 0, "", fmt.Errorf("archive %s straddles snapshot seq %d", a.Path, snapSeq)
+		}
+		if a.First != seq+1 {
+			return nil, 0, "", fmt.Errorf("archive chain gap after snapshot: %s starts at %d, want %d", a.Path, a.First, seq+1)
+		}
+		r, err := ReadFile(a.Path, Base{Seq: seq, Hash: hash})
+		if err != nil {
+			return nil, 0, "", err
+		}
+		if !r.Exists || len(r.Records) == 0 {
+			return nil, 0, "", fmt.Errorf("archive %s is empty", a.Path)
+		}
+		if r.Torn > 0 || r.Records[0].Seq != a.First || r.LastSeq != a.Last {
+			return nil, 0, "", fmt.Errorf("archive %s content range %d-%d does not match name %d-%d (torn=%d)",
+				a.Path, r.Records[0].Seq, r.LastSeq, a.First, a.Last, r.Torn)
+		}
+		evs = append(evs, eventsOf(r.Records)...)
+		seq, hash = r.LastSeq, r.LastHash
+	}
+	return evs, seq, hash, nil
+}
+
+// LoadRead loads the folded state basis for read-only commands. It never writes
+// (a torn active tail is ignored by the lenient read, not truncated). A missing
+// or corrupt snapshot falls back to full replay from the archived segments.
+func LoadRead(stateDir string) (Loaded, error) {
+	snap, err := LoadSnapshot(stateDir)
+	if err != nil {
+		if !errors.Is(err, ErrSnapshotCorrupt) {
+			return Loaded{}, err
+		}
+		snap = nil
+	}
+	if snap != nil {
+		evs, seq, hash, err := readArchiveTail(stateDir, snap.Seq, snap.Hash)
+		if err != nil {
+			return Loaded{}, err
+		}
+		r, err := ReadFile(eventsFile(stateDir), Base{Seq: seq, Hash: hash})
+		if err != nil {
+			return Loaded{}, err
+		}
+		evs = append(evs, eventsOf(r.Records)...)
+		return Loaded{
+			Snapshot:      snap,
+			Events:        evs,
+			LastSeq:       r.LastSeq,
+			LastHash:      r.LastHash,
+			ActiveRecords: len(r.Records),
+		}, nil
+	}
+	archived, seq, hash, err := readArchivedRecords(stateDir)
+	if err != nil {
+		return Loaded{}, err
+	}
+	r, err := ReadFile(eventsFile(stateDir), Base{Seq: seq, Hash: hash})
+	if err != nil {
+		return Loaded{}, err
+	}
+	all := make([]core.Event, 0, len(archived)+len(r.Records))
+	all = append(all, eventsOf(archived)...)
+	all = append(all, eventsOf(r.Records)...)
+	return Loaded{
+		Events:        all,
+		LastSeq:       r.LastSeq,
+		LastHash:      r.LastHash,
+		ActiveRecords: len(r.Records),
+	}, nil
+}
+
+// LoadWrite opens the active log for writing and returns the state basis to
+// fold. A torn active tail is truncated and reported via the Store's
+// TruncatedBytes so boot can log LogTruncated. A corrupt snapshot is moved to a
+// .corrupt-* sibling and the caller falls back to full replay.
+func LoadWrite(stateDir string) (Loaded, *Store, error) {
+	snap, err := LoadSnapshot(stateDir)
+	if err != nil {
+		if !errors.Is(err, ErrSnapshotCorrupt) {
+			return Loaded{}, nil, err
+		}
+		_, _ = quarantineSnapshot(stateDir)
+		snap = nil
+	}
+	if snap != nil {
+		evs, seq, hash, err := readArchiveTail(stateDir, snap.Seq, snap.Hash)
+		if err != nil {
+			return Loaded{}, nil, err
+		}
+		s, active, err := OpenAt(eventsFile(stateDir), Base{Seq: seq, Hash: hash})
+		if err != nil {
+			return Loaded{}, nil, err
+		}
+		evs = append(evs, active...)
+		return Loaded{
+			Snapshot:      snap,
+			Events:        evs,
+			LastSeq:       s.LastSeq(),
+			LastHash:      s.LastHash(),
+			ActiveRecords: len(active),
+		}, s, nil
+	}
+	archived, seq, hash, err := readArchivedRecords(stateDir)
+	if err != nil {
+		return Loaded{}, nil, err
+	}
+	s, active, err := OpenAt(eventsFile(stateDir), Base{Seq: seq, Hash: hash})
+	if err != nil {
+		return Loaded{}, nil, err
+	}
+	all := make([]core.Event, 0, len(archived)+len(active))
+	all = append(all, eventsOf(archived)...)
+	all = append(all, active...)
+	return Loaded{
+		Events:        all,
+		LastSeq:       s.LastSeq(),
+		LastHash:      s.LastHash(),
+		ActiveRecords: len(active),
+	}, s, nil
+}

@@ -10,7 +10,8 @@ import (
 // halt error once the store exceeds the cap, and halting is idempotent.
 func TestLogSizeCapHalts(t *testing.T) {
 	h := newHarness(t)
-	h.cfg.MaxLogBytes = 1 // tiny cap: exceeded after the genesis/seed writes
+	h.cfg.MaxLogBytes = 1     // tiny cap: exceeded after the genesis/seed writes
+	h.cfg.SnapshotRecords = 0 // rotation disabled: the cap must halt as before
 	r := h.runner()
 
 	if err := r.Tick(h.clk.Now()); err == nil {

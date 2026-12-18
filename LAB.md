@@ -682,3 +682,48 @@ Still open (recorded): log compaction/checkpoint (B-tier, trigger: log near cap)
   wave; every surviving finding was fixed or explicitly recorded as accepted
   (LAB Runs 23–29, ADRs 007–009). The CLI re-audit failed once on provider
   overload and its Kilo-free retry returned NO FINDINGS against this tree.
+
+## Run 30 - snapshot + log segment archival (B-tier compaction trigger)
+
+- **Why:** `MaxLogBytes` (64 MiB) was reachable in about a day at 1 record/tick
+  (172,800/day); hitting it halted the organism and `resume` re-halted because the
+  byte count was unchanged, while raising the cap changes the immutable Genesis
+  config hash. PERF.md recorded compaction/checkpoint as the missing B-tier work
+  (plan snapshot trigger ~60 d / 200k records).
+- **SegmentArchived event:** every rotation appends a `SegmentArchived{Segment,
+  FirstSeq, LastSeq, Records}` record as the segment's final record and folds it
+  into `State.ArchivedSegments` (state-affecting, codec round-trip + reducer-delta
+  tested). The archive file name encodes the verified inclusive seq range.
+- **Snapshot file:** `state/snapshot.json` holds `{version, seq, hash, config_hash,
+  state, checksum}`; the checksum is SHA-256 over the snapshot body (version, seq,
+  hash, config_hash, state) and is verified on load. Written atomically (temp +
+  fsync + rename + dir sync; Windows dir sync skipped as elsewhere in the store).
+- **Store:** `OpenAt`/`ReadFile`/`ReadSequencedAt` continue a chain from a `Base{seq,
+  hash}`. `Store.Rotate` validates the snapshot before touching data, syncs+closes
+  the active file, renames it to `state/archive/seg-<first>-<last>.log` (refusing to
+  clobber an existing archive), syncs dirs, writes the snapshot, and opens a fresh
+  active log continuing from the snapshot head.
+- **Loaders:** `LoadRead`/`LoadWrite` load the snapshot then fold post-snapshot
+  archive tail records + the active tail; `ReadAllSequenced` verifies every archive
+  and the active segment from genesis for full-history views. Crash windows:
+  archive-rename-before-snapshot (old snapshot + archive tail still folds; write
+  path refreshes the snapshot at the recovered active base), snapshot-before-new-
+  active (missing active is created empty at the snapshot head), torn active tail
+  (truncated relative to its base, LogTruncated logged), corrupt/missing snapshot
+  (full-replay fallback; write path quarantines it to `snapshot.json.corrupt-<ns>`).
+- **Runner/CLI:** rotation runs at a settled tick boundary before the log cap check
+  when the active segment reaches `snapshot_records` (default 200000) or
+  `max_log_bytes` (with rotation enabled; `snapshot_records=0` keeps the old halt
+  behavior). CLI read views use the full verified history while boot uses snapshot
+  + tail; `init --force` now also archives `snapshot.json` and `archive/`;
+  `requireInitialized`/`HasLog` recognize snapshot/archive-only state dirs.
+- **Tests:** snapshot roundtrip/checksum tamper, rotate+append, corrupt fallback +
+  quarantine, three crash windows, torn active tail (read no-write/write truncate),
+  runner record-trigger + cap-trigger rotation + replay equality across rotations,
+  CLI rotated read/write, CLI archive-crash snapshot refresh, init --force rotated.
+- **Config note:** adding `snapshot_records` changes the Config struct hash, so
+  pre-Run-30 logs need a fresh `init` (same policy as Run 22; no released
+  organisms).
+- **Still open:** archive retention pruning/deletion (archives are kept for P8
+  evidence; disk still grows), async protocol (B1 untriggered), LLM `think` and
+  commitment slot (B2), remaining minor perf/test gaps listed in PERF.md.

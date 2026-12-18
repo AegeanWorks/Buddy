@@ -107,7 +107,13 @@ func (r *Runner) Tick(now time.Time) error {
 	if r.sess.St.Mode == core.ModeHalt {
 		return fmt.Errorf("halted: waiting for resume")
 	}
-	// Log-size cap: stop before the log fills the disk.
+	// Rotation first: archive the active segment and snapshot before the log cap
+	// check so a full segment is compacted instead of halting the organism.
+	if err := r.maybeRotate(); err != nil {
+		return err
+	}
+	// Log-size cap: stop before the log fills the disk (reached only when
+	// rotation is disabled; an enabled rotation resets the active segment).
 	if r.cfg.MaxLogBytes > 0 && r.store.Bytes() >= r.cfg.MaxLogBytes {
 		return r.halt(core.HaltBudget, "log size cap reached", now)
 	}
@@ -219,6 +225,51 @@ func (r *Runner) Tick(now time.Time) error {
 		r.sess.Commit(nextSt)
 	}
 	return r.observeBudget(r.clk.Now().Sub(start), now)
+}
+
+// maybeRotate archives the active log segment once it reaches the configured
+// record count or the log-size cap, logging SegmentArchived as the segment's
+// final record, snapshotting the folded state atomically, and starting a fresh
+// active log that continues from the snapshot head. Rotation happens at a
+// settled tick boundary (before sensing/effects), so no effect plan straddles it.
+func (r *Runner) maybeRotate() error {
+	if r.cfg.SnapshotRecords <= 0 {
+		return nil
+	}
+	overRecords := r.store.Records() >= uint64(r.cfg.SnapshotRecords)
+	overBytes := r.cfg.MaxLogBytes > 0 && r.store.Bytes() >= r.cfg.MaxLogBytes
+	if !overRecords && !overBytes {
+		return nil
+	}
+	first := r.store.BaseSeq() + 1
+	last := r.store.LastSeq() + 1
+	records := int(r.store.Records()) + 1
+	ev := core.SegmentArchived{
+		Segment:  store.SegmentFileName(first, last),
+		FirstSeq: first,
+		LastSeq:  last,
+		Records:  records,
+	}
+	nextSt, em, _ := r.sess.Preview([]core.Event{ev})
+	if err := r.store.AppendGroup([]core.Event{ev}, em, true); err != nil {
+		return fmt.Errorf("rotate archive record: %w", err)
+	}
+	r.sess.Commit(nextSt)
+	cfgHash, err := r.cfg.Hash()
+	if err != nil {
+		return fmt.Errorf("rotate: config hash: %w", err)
+	}
+	snap := store.Snapshot{
+		Version:    store.SnapshotVersion,
+		Seq:        r.store.LastSeq(),
+		Hash:       r.store.LastHash(),
+		ConfigHash: cfgHash,
+		State:      r.sess.St,
+	}
+	if err := r.store.Rotate(snap); err != nil {
+		return fmt.Errorf("rotate: %w", err)
+	}
+	return nil
 }
 
 // clockDiverged reports whether the wall and monotonic intervals between two

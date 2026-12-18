@@ -200,11 +200,8 @@ func eventsPath(dir string) string { return filepath.Join(dir, "events.log") }
 // requireInitialized rejects write commands on a missing state dir BEFORE the
 // lock/store open would create the directory and an empty events.log.
 func requireInitialized(p *paths) error {
-	if _, err := os.Stat(eventsPath(p.dir)); err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
-		}
-		return err
+	if !store.HasLog(p.dir) {
+		return fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
 	}
 	return nil
 }
@@ -290,13 +287,35 @@ func doInit(args []string) error {
 	archived := ""
 	if *force {
 		old := eventsPath(p.dir)
+		ts := time.Now().UnixNano()
 		if _, serr := os.Stat(old); serr == nil {
-			archived = fmt.Sprintf("%s.sealed-%d", old, time.Now().UnixNano())
+			archived = fmt.Sprintf("%s.sealed-%d", old, ts)
 			if err := os.Rename(old, archived); err != nil {
 				return fmt.Errorf("archive %s: %w", old, err)
 			}
 		} else if !os.IsNotExist(serr) {
 			return serr
+		}
+		// Snapshot + archive segments belong to the old organism too; move them
+		// aside so the fresh organism cannot fold the retired history.
+		for _, extra := range []string{store.SnapshotPath(p.dir), store.ArchiveDir(p.dir)} {
+			if _, serr := os.Stat(extra); serr == nil {
+				if err := os.Rename(extra, fmt.Sprintf("%s.sealed-%d", extra, ts)); err != nil {
+					return fmt.Errorf("archive %s: %w", extra, err)
+				}
+			} else if !os.IsNotExist(serr) {
+				return serr
+			}
+		}
+	}
+	if !*force {
+		if _, serr := os.Stat(store.SnapshotPath(p.dir)); serr == nil {
+			fmt.Println("already initialized")
+			return nil
+		}
+		if archs, aerr := store.ListArchives(p.dir); aerr == nil && len(archs) > 0 {
+			fmt.Println("already initialized")
+			return nil
 		}
 	}
 	s, evs, err := store.Open(eventsPath(p.dir))
@@ -344,25 +363,51 @@ func doInit(args []string) error {
 // readModel loads the folded state for READ-ONLY commands. It never writes and
 // never takes the lock: status/self/narrative must not mutate the log (an earlier
 // version reconciled orphan effects here, so a "status" call could append records
-// without holding the lock).
+// without holding the lock). Boot state comes from the snapshot + active tail;
+// the full verified record history is returned for view commands.
 func readModel(p *paths) (config.Config, core.State, []store.Sequenced, error) {
 	cfg := config.Default()
-	recs, err := store.ReadSequenced(eventsPath(p.dir))
+	loaded, err := store.LoadRead(p.dir)
+	if err != nil {
+		return cfg, core.State{}, nil, err
+	}
+	var st core.State
+	if loaded.Snapshot != nil {
+		if err := checkSnapshotConfigHash(cfg, loaded.Snapshot); err != nil {
+			return cfg, core.State{}, nil, err
+		}
+		st, _, _ = core.Reduce(cfg, loaded.Snapshot.State, loaded.Events)
+	} else {
+		if len(loaded.Events) == 0 {
+			return cfg, core.State{}, nil, fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
+		}
+		if err := checkConfigHash(cfg, loaded.Events); err != nil {
+			return cfg, core.State{}, nil, err
+		}
+		st, _, _ = core.Reduce(cfg, core.NewState(), loaded.Events)
+	}
+	recs, err := store.ReadAllSequenced(p.dir)
 	if err != nil {
 		return cfg, core.State{}, nil, err
 	}
 	if len(recs) == 0 {
 		return cfg, core.State{}, nil, fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
 	}
-	evs := make([]core.Event, 0, len(recs))
-	for _, r := range recs {
-		evs = append(evs, r.Event)
-	}
-	if err := checkConfigHash(cfg, evs); err != nil {
-		return cfg, core.State{}, nil, err
-	}
-	st, _, _ := core.Reduce(cfg, core.NewState(), evs)
 	return cfg, st, recs, nil
+}
+
+func checkSnapshotConfigHash(cfg config.Config, snap *store.Snapshot) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	want, err := cfg.Hash()
+	if err != nil {
+		return err
+	}
+	if snap.ConfigHash != want {
+		return fmt.Errorf("config hash mismatch: snapshot %s != running config %s (config is immutable per organism)", snap.ConfigHash, want)
+	}
+	return nil
 }
 
 // checkConfigHash verifies the log's Genesis config hash matches the running
@@ -399,40 +444,74 @@ func lastSeq(recs []store.Sequenced) uint64 {
 // The caller MUST hold the state-dir lock first (reconcile appends records).
 func loadWrite(p *paths) (config.Config, core.State, *store.Store, bootrec.Result, error) {
 	cfg := config.Default()
-	s, evs, err := store.Open(eventsPath(p.dir))
+	loaded, s, err := store.LoadWrite(p.dir)
 	if err != nil {
 		return cfg, core.State{}, nil, bootrec.Result{}, err
 	}
-	if len(evs) == 0 {
+	fail := func(werr error) (config.Config, core.State, *store.Store, bootrec.Result, error) {
 		s.Close()
-		return cfg, core.State{}, nil, bootrec.Result{}, fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
+		return cfg, core.State{}, nil, bootrec.Result{}, werr
 	}
-	st, _, _ := core.Reduce(cfg, core.NewState(), evs)
-
+	if loaded.Snapshot == nil && len(loaded.Events) == 0 {
+		return fail(fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir))
+	}
+	var st core.State
+	if loaded.Snapshot != nil {
+		st, _, _ = core.Reduce(cfg, loaded.Snapshot.State, loaded.Events)
+	} else {
+		st, _, _ = core.Reduce(cfg, core.NewState(), loaded.Events)
+	}
 	sess := session.New(cfg, st)
-	// A torn/corrupt tail was cut off by store.Open: log the one sanctioned cut
+	// State at the active segment's base, captured before a torn-tail cut record
+	// is appended: a refreshed snapshot aligns with that base so the active log
+	// can keep carrying the LogTruncated record after it.
+	baseSt := sess.St
+	// A torn/corrupt tail was cut off by the loader: log the one sanctioned cut
 	// (LogTruncated) BEFORE any later check can fail (e.g. a config-hash mismatch)
 	// so the cut itself is part of the valid history.
 	if removed := s.TruncatedBytes(); removed > 0 {
 		ev := core.LogTruncated{BytesRemoved: removed, ResumedAtSeq: s.LastSeq() + 1}
 		nextSt, em, _ := sess.Preview([]core.Event{ev})
 		if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
-			s.Close()
-			return cfg, core.State{}, nil, bootrec.Result{}, err
+			return fail(err)
 		}
 		sess.Commit(nextSt)
 	}
-	if err := checkConfigHash(cfg, evs); err != nil {
-		s.Close()
-		return cfg, core.State{}, nil, bootrec.Result{}, err
+	if loaded.Snapshot != nil {
+		if err := checkSnapshotConfigHash(cfg, loaded.Snapshot); err != nil {
+			return fail(err)
+		}
+	} else if err := checkConfigHash(cfg, loaded.Events); err != nil {
+		return fail(err)
+	}
+	// A crash between the archive rename and the snapshot write leaves an old
+	// snapshot behind recovered archive tail records and no active history yet.
+	// Refresh the snapshot to the recovered active base now that it aligns, so
+	// future boots stay fast (and a corrupt snapshot is repaired on write path).
+	if loaded.ActiveRecords == 0 && len(loaded.Events) > 0 &&
+		(loaded.Snapshot == nil || loaded.Snapshot.Seq != s.BaseSeq()) {
+		cfgHash, herr := cfg.Hash()
+		if herr != nil {
+			return fail(herr)
+		}
+		snap := store.Snapshot{
+			Version:    store.SnapshotVersion,
+			Seq:        s.BaseSeq(),
+			Hash:       s.BaseHash(),
+			ConfigHash: cfgHash,
+			State:      baseSt,
+		}
+		if err := store.WriteSnapshot(p.dir, snap); err != nil {
+			return fail(err)
+		}
 	}
 
 	// Reconcile effects planned but never confirmed (crash between effect and
-	// append), by checking the artifact against its planned hash.
-	bootRes, err := bootrec.Reconcile(sess, s, evs, func(path, hash string) (bool, bool) { return effect.ArtifactCheck(p.world, path, hash) })
+	// append), by checking the artifact against its planned hash. Rotation only
+	// happens at settled tick boundaries, so the tail carries any unresolved plan.
+	bootRes, err := bootrec.Reconcile(sess, s, loaded.Events, func(path, hash string) (bool, bool) { return effect.ArtifactCheck(p.world, path, hash) })
 	if err != nil {
-		s.Close()
-		return cfg, core.State{}, nil, bootrec.Result{}, err
+		return fail(err)
 	}
 	return cfg, sess.St, s, bootRes, nil
 }
@@ -478,7 +557,7 @@ func doTail(args []string) error {
 		return usagef("-n must be >= 0, got %d", *n)
 	}
 
-	recs, err := store.ReadSequenced(eventsPath(p.dir))
+	recs, err := store.ReadAllSequenced(p.dir)
 	if err != nil {
 		return err
 	}
@@ -744,7 +823,7 @@ func doCorpseCheck(args []string) error {
 
 	// Real-log mode: measure aliveness on an actual lived trace.
 	if *useLog {
-		recs, err := store.ReadSequenced(eventsPath(p.dir))
+		recs, err := store.ReadAllSequenced(p.dir)
 		if err != nil {
 			return err
 		}

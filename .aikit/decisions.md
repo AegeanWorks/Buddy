@@ -16,13 +16,13 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-9 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+10 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **git** (1): 5
 - **ledger** (1): 8
-- **other** (3): 3, 6, 7
+- **other** (4): 3, 6, 7, 10
 - **security** (1): 4
 - **state** (3): 1, 2, 9
 
@@ -90,3 +90,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: The fallback lock publish could leave a crash-partial bare PID that parsed as a different live PID; a maxReqsPerTick violation reused HaltCaps (input caps); and human-facing outputs printed the energy/curiosity deficits under labels that read as levels
 - **Decision**: lock files are written as framed "v1:<pid>\n" records (parseLockPID still accepts legacy bare digits; incomplete framed content fails parsing and takes the age-grace reclaim path; removeOwnLock removes only empty/own prefixes); core.HaltReason gains HaltEffects at the end of the enum for the >1-effect tick path; journal, narrative, self-model and startup lines print energy_deficit/curiosity_deficit
 - **Consequences**: partial fallback lock writes cannot be mistaken for another PID; effect throughput halts are distinguishable from input-cap halts; output labels match the deficit semantics; existing logs decode unchanged (HaltEffects is a new trailing value) and legacy lock files remain reclaimable
+
+### ADR-010: Snapshot + segmented log archival replaces the unbounded active log
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: The 64 MiB `max_log_bytes` cap was reachable in about a day at 1 record/tick, halting a long-running organism and re-halting on resume; the plan's B-tier snapshot trigger (~60 d / 200k records) and PERF.md required compaction/checkpoint, while P8 allows retention archives (`SegmentArchived`) and forbids rewriting existing records
+- **Decision**: rotation appends a `SegmentArchived` record (folded into `State.ArchivedSegments`), archives the active segment to immutable `archive/seg-<first>-<last>.log`, writes a checksummed `snapshot.json` atomically (temp+fsync+rename+dir sync), and opens a fresh base-aware active log; `LoadRead`/`LoadWrite` boot from snapshot + archive tail + active tail, fall back to full segment replay (quarantining a corrupt snapshot on write), recover archive-before-snapshot crash windows and refresh stale snapshots; runner rotates at settled ticks before the cap check when `snapshot_records` (default 200000) or `max_log_bytes` is reached (`0` disables rotation)
+- **Consequences**: active log is bounded and boot stays snapshot+tail while full history remains verifiable from archives; ConfigHash changes (new `snapshot_records` field), so pre-Run-30 logs need a fresh init (no released organisms); archives are retained (no pruning yet); read views use `ReadAllSequenced` and still verify the whole archive chain

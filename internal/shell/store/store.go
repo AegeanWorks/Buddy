@@ -28,11 +28,20 @@ type Record struct {
 type Store struct {
 	path      string
 	file      *os.File
+	baseSeq   uint64 // last seq before the active segment (0 for a genesis-rooted log)
+	baseHash  string
 	lastSeq   uint64
 	lastHash  string
 	bytes     int64
 	truncated int64
 	poisoned  bool // a failed/partial write may have left torn bytes
+}
+
+// Base is the chain position a log segment continues from. The zero Base is
+// the genesis-rooted log (seq 0, no previous hash).
+type Base struct {
+	Seq  uint64
+	Hash string
 }
 
 func chainHash(prev string, seq uint64, typ string, payload []byte) string {
@@ -53,6 +62,12 @@ func chainHash(prev string, seq uint64, typ string, payload []byte) string {
 // cut (P8): the tail is truncated to the last valid record and the amount removed
 // is reported via TruncatedBytes so boot can log a LogTruncated event.
 func Open(path string) (*Store, []core.Event, error) {
+	return OpenAt(path, Base{})
+}
+
+// OpenAt opens a log segment that continues from base. An empty/missing file
+// starts at base; a non-empty file must begin at base.Seq+1 with Prev=base.Hash.
+func OpenAt(path string, base Base) (*Store, []core.Event, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, nil, err
 	}
@@ -63,7 +78,7 @@ func Open(path string) (*Store, []core.Event, error) {
 		}
 		data = nil
 	}
-	recs, lastSeq, lastHash, torn, err := scanLog(data)
+	recs, lastSeq, lastHash, torn, err := scanLogFrom(data, base.Seq, base.Hash)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -115,19 +130,7 @@ func Open(path string) (*Store, []core.Event, error) {
 	for i, r := range recs {
 		events[i] = r.Event
 	}
-	return &Store{path: path, file: f, lastSeq: lastSeq, lastHash: lastHash, bytes: size, truncated: torn}, events, nil
-}
-
-func readVerify(path string) ([]core.Event, uint64, string, error) {
-	seqs, lastSeq, lastHash, err := readSequenced(path)
-	if err != nil {
-		return nil, 0, "", err
-	}
-	events := make([]core.Event, len(seqs))
-	for i, s := range seqs {
-		events[i] = s.Event
-	}
-	return events, lastSeq, lastHash, nil
+	return &Store{path: path, file: f, baseSeq: base.Seq, baseHash: base.Hash, lastSeq: lastSeq, lastHash: lastHash, bytes: size, truncated: torn}, events, nil
 }
 
 // Sequenced is one verified log record with its position.
@@ -141,20 +144,49 @@ type Sequenced struct {
 // It is lenient about a torn tail (returns the valid prefix) and never writes:
 // read-only views must not mutate the log.
 func ReadSequenced(path string) ([]Sequenced, error) {
-	seqs, _, _, err := readSequenced(path)
-	return seqs, err
+	return ReadSequencedAt(path, Base{})
 }
 
-func readSequenced(path string) ([]Sequenced, uint64, string, error) {
+// ReadSequencedAt is ReadSequenced for a segment continuing from base.
+func ReadSequencedAt(path string, base Base) ([]Sequenced, error) {
+	recs, _, _, err := readSequencedAt(path, base)
+	return recs, err
+}
+
+func readSequencedAt(path string, base Base) ([]Sequenced, uint64, string, error) {
+	r, err := ReadFile(path, base)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	return r.Records, r.LastSeq, r.LastHash, nil
+}
+
+// ReadResult is one verified read of a log file. Exists is false when the file
+// is absent (Records is empty and LastSeq/LastHash stay at the base).
+type ReadResult struct {
+	Records  []Sequenced
+	LastSeq  uint64
+	LastHash string
+	Torn     int64
+	Exists   bool
+}
+
+// ReadFile reads and verifies one log file continuing from base. It is lenient
+// about a torn/corrupt tail (returns the valid prefix, Torn > 0) and never
+// writes. The caller treats absence as an empty segment.
+func ReadFile(path string, base Base) (ReadResult, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, 0, genesisPrev, nil
+			return ReadResult{LastSeq: base.Seq, LastHash: base.Hash}, nil
 		}
-		return nil, 0, "", err
+		return ReadResult{}, err
 	}
-	recs, lastSeq, lastHash, _, err := scanLog(data)
-	return recs, lastSeq, lastHash, err
+	recs, lastSeq, lastHash, torn, err := scanLogFrom(data, base.Seq, base.Hash)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	return ReadResult{Records: recs, LastSeq: lastSeq, LastHash: lastHash, Torn: torn, Exists: true}, nil
 }
 
 // parseRecord validates one log line against the chain (seq continuity, hash,
@@ -181,15 +213,22 @@ func parseRecord(line []byte, lastSeq uint64, lastHash string) (Sequenced, strin
 	return Sequenced{Seq: r.Seq, Kind: r.Type, Event: ev}, r.Hash, nil
 }
 
-// scanLog parses and verifies the log bytes. Interior corruption (a bad record
-// with more records after it) is a hard error. A torn/corrupt TAIL returns the
-// valid prefix plus tornBytes > 0 with err == nil; the caller decides whether to
-// truncate (Open) or ignore (read-only).
+// scanLog parses and verifies a genesis-rooted log.
+func scanLog(data []byte) (recs []Sequenced, lastSeq uint64, lastHash string, tornBytes int64, err error) {
+	return scanLogFrom(data, 0, genesisPrev)
+}
+
+// scanLogFrom parses and verifies the log bytes continuing from (baseSeq,
+// baseHash). Interior corruption (a bad record with more records after it) is a
+// hard error. A torn/corrupt TAIL returns the valid prefix plus tornBytes > 0
+// with err == nil; the caller decides whether to truncate (Open) or ignore
+// (read-only).
 //
 // A final line without a terminating '\n' is accepted when it is a complete,
 // hash-chained record (the separator byte was lost); otherwise it is torn.
-func scanLog(data []byte) (recs []Sequenced, lastSeq uint64, lastHash string, tornBytes int64, err error) {
-	lastHash = genesisPrev
+func scanLogFrom(data []byte, baseSeq uint64, baseHash string) (recs []Sequenced, lastSeq uint64, lastHash string, tornBytes int64, err error) {
+	lastSeq = baseSeq
+	lastHash = baseHash
 	pos := 0
 	for pos < len(data) {
 		nl := bytes.IndexByte(data[pos:], '\n')
@@ -317,7 +356,13 @@ func (s *Store) Close() error {
 	}
 	return s.file.Close()
 }
-func (s *Store) LastSeq() uint64 { return s.lastSeq }
+func (s *Store) LastSeq() uint64  { return s.lastSeq }
+func (s *Store) LastHash() string { return s.lastHash }
+func (s *Store) BaseSeq() uint64  { return s.baseSeq }
+func (s *Store) BaseHash() string { return s.baseHash }
+
+// Records is the number of records in the active segment since its base.
+func (s *Store) Records() uint64 { return s.lastSeq - s.baseSeq }
 func (s *Store) Bytes() int64    { return s.bytes }
 
 // TruncatedBytes reports how many bytes of a torn tail were cut off when this

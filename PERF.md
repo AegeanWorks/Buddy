@@ -68,11 +68,12 @@ the tick budget (was ~35% of the 500 ms heartbeat at 200 files).
   "fsync only on effect ticks" ignores those.
 - Event growth: calm runs are ~1 record/tick (`Tick` every 500 ms = 172,800 records/day),
   stimulated runs ~2–4 records/tick; `MaxLogBytes` (64 MiB) is reachable in about a day.
-  Hitting the cap HALTS the organism (`HaltBudget "log size cap reached"`) with no
-  compaction: `Resume` re-halts on the next tick because the byte count is unchanged,
-  and raising the cap changes the immutable Genesis config hash. Recovery needs
-  external log archival/truncation, or compaction/checkpoint before long unattended
-  runs (B-tier).
+  Rotation (LAB Run 30) now archives the active segment at `snapshot_records`
+  (default 200k) or `max_log_bytes` and continues from a checksummed snapshot, so
+  the active segment stays bounded and the cap no longer halts a rotation-enabled
+  run; with `snapshot_records=0` the old `HaltBudget` behavior remains. Archived
+  segments are retained (no pruning/deletion policy yet), so disk usage still grows
+  over long unattended runs.
 - A capped scan rotates a fair cursor so files past the first batch are eventually
   examined; `os.ReadDir` still reads/sorts the whole directory per scan, and the
   full-listing existence map is O(inbox size) per tick — the cap bounds examination,
@@ -84,7 +85,8 @@ the tick budget (was ~35% of the 500 ms heartbeat at 200 files).
 - `Seen` LRU re-sight promotion is a linear scan over up to `SeenLRUCap` entries
   (default 256) per novel re-sight — O(cap), bounded and not a hot path; no map index
   is kept.
-- `store.Open` / `ReadSequenced` slurp the whole log into memory (`os.ReadFile`
-  plus decoded `[]Sequenced`/`[]core.Event` copies) — several× log size at the
-  64 MiB `MaxLogBytes` cap. Record-by-record streaming is deferred with
-  compaction/snapshot.
+- `store.Open` / `ReadSequenced` slurp a whole segment into memory (`os.ReadFile`
+  plus decoded `[]Sequenced`/`[]core.Event` copies); the snapshot keeps the active
+  segment bounded by `snapshot_records`, but full-history views (`ReadAllSequenced`)
+  still read every archived segment, and `LoadWrite` reads the whole active file.
+  Record-by-record streaming and archive pruning remain open.

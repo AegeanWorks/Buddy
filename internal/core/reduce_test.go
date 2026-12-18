@@ -61,6 +61,7 @@ func TestReducerDelta(t *testing.T) {
 		{"Slept", nil, core.Slept{Energy: 0.9}},
 		{"ParamTuned", nil, core.ParamTuned{Param: "notice_thr", From: 0.5, To: 0.55, Reason: "tempo-high"}},
 		{"LogTruncated", nil, core.LogTruncated{BytesRemoved: 12, ResumedAtSeq: 5}},
+		{"SegmentArchived", nil, core.SegmentArchived{Segment: "seg-1-9.log", FirstSeq: 1, LastSeq: 9, Records: 9}},
 		{"BudgetTrip", nil, core.BudgetTrip{WorkMs: 900, BudgetMs: 500}},
 		{"Degraded", nil, core.Degraded{Level: 1, Reason: "over-budget"}},
 		{"Recovered", nil, core.Recovered{Level: 0}},

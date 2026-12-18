@@ -67,6 +67,9 @@ func Decode(kind string, payload []byte) (Event, error) {
 	case "LogTruncated":
 		var v LogTruncated
 		return v, json.Unmarshal(payload, &v)
+	case "SegmentArchived":
+		var v SegmentArchived
+		return v, json.Unmarshal(payload, &v)
 	case "BudgetTrip":
 		var v BudgetTrip
 		return v, json.Unmarshal(payload, &v)

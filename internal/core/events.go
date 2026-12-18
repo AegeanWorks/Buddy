@@ -114,6 +114,17 @@ type LogTruncated struct {
 	ResumedAtSeq uint64 `json:"resumed_at_seq"`
 }
 
+// SegmentArchived records a retention archive (P8): the active log segment was
+// archived to an immutable segment file, and a snapshot lets the organism
+// continue from the archived head. It is logged evolution; folding it counts the
+// archive.
+type SegmentArchived struct {
+	Segment  string `json:"segment"`
+	FirstSeq uint64 `json:"first_seq"`
+	LastSeq  uint64 `json:"last_seq"`
+	Records  int    `json:"records"`
+}
+
 // BudgetTrip is a LOGGED budget overrun: a tick ran over its work budget and the
 // degradation ladder reacted. Never silent.
 type BudgetTrip struct {
@@ -162,6 +173,7 @@ func (ResumeNote) Kind() string        { return "ResumeNote" }
 func (Dead) Kind() string              { return "Dead" }
 func (ClockJump) Kind() string         { return "ClockJump" }
 func (LogTruncated) Kind() string      { return "LogTruncated" }
+func (SegmentArchived) Kind() string   { return "SegmentArchived" }
 func (BudgetTrip) Kind() string        { return "BudgetTrip" }
 func (Degraded) Kind() string          { return "Degraded" }
 func (Recovered) Kind() string         { return "Recovered" }

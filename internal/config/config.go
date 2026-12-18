@@ -43,6 +43,10 @@ type Config struct {
 	EffectsPerMin   int   `json:"effects_per_min"`
 	TickCapPerSec   int   `json:"tick_cap_per_sec"` // max processed ticks/s; clamps the run cadence
 	MaxLogBytes     int64 `json:"max_log_bytes"`
+	// SnapshotRecords is the active-segment record count at which the runner
+	// archives the segment, writes a snapshot, and starts a fresh active log.
+	// 0 disables rotation (the log cap then halts as before).
+	SnapshotRecords int `json:"snapshot_records"`
 
 	DtCapNs int64 `json:"dt_cap_ns"`
 	// SeedNotes is the number of first-run notes init writes into world/notes/
@@ -85,6 +89,7 @@ func Default() Config {
 		EffectsPerMin:        30,
 		TickCapPerSec:        2,
 		MaxLogBytes:          64 << 20,
+		SnapshotRecords:      200000,
 		DtCapNs:              30 * 60 * 1e9,
 		SeedNotes:            3,
 
@@ -185,6 +190,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxLogBytes < 0 || c.DtCapNs < 1 {
 		return fmt.Errorf("max_log_bytes must be >= 0 (0 disables the cap) and dt_cap_ns must be >= 1")
+	}
+	if c.SnapshotRecords < 0 {
+		return fmt.Errorf("snapshot_records must be >= 0 (0 disables rotation), got %d", c.SnapshotRecords)
 	}
 	if c.ParseMs < 0 || c.EffectsPerMin < 1 || c.TickCapPerSec < 1 || c.SeedNotes < 0 {
 		return fmt.Errorf("limits invalid: parse_ms=%d effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",

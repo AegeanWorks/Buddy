@@ -103,6 +103,7 @@ type State struct {
 	NovelIgnoredCount uint64 `json:"novel_ignored_count"`
 	ClockJumpCount    uint64 `json:"clock_jump_count"`
 	LogTruncations    uint64 `json:"log_truncations"`
+	ArchivedSegments  uint64 `json:"archived_segments"`
 
 	// Degradation ladder (0 = healthy; 1 coalesce, 2 defer perceive, 3 disable
 	// optional analysis, 4 halt) and audit counters.

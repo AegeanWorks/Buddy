@@ -373,6 +373,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		case LogTruncated:
 			s.LogTruncations++
 
+		case SegmentArchived:
+			s.ArchivedSegments++
+
 		case BudgetTrip:
 			s.BudgetTrips++
 

@@ -30,6 +30,7 @@ func TestCodecRoundTripAllKinds(t *testing.T) {
 		core.Dead{Ts: 2, Reason: core.HaltSignal},
 		core.ClockJump{Dt: 5},
 		core.LogTruncated{BytesRemoved: 7, ResumedAtSeq: 4},
+		core.SegmentArchived{Segment: "seg-1-9.log", FirstSeq: 1, LastSeq: 9, Records: 9},
 		core.BudgetTrip{WorkMs: 900, BudgetMs: 500},
 		core.Degraded{Level: 2, SinceMs: 10, Reason: "over-budget"},
 		core.Recovered{Level: 1},
