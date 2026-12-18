@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797628734.25057,
-    "completed_head": "fae6cbc63e5ecb2ad461c79987101473ee1b39d4",
-    "completed_tree": "2a1c26907ff7f3e3957f35678cc36e07a9f63e59",
+    "completed_at": 1797636401.80886,
+    "completed_head": "4d94701c8672de58aa81dbb8cf37b1af8f4d482f",
+    "completed_tree": "0efc5cd99fc1a4e5e67d971ff966819a1962e9b7",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797635917.91258,
-    "owner": "kilo:t3",
-    "started_by": "kilo:t3",
+    "lease_until": 1797643588.3373,
+    "owner": "t3:snapshot",
+    "started_by": "t3:snapshot",
     "status": "completed",
-    "task_id": "buddy-aikit-delivery-2026-12-18",
-    "updated_at": 1797628717.91258,
+    "task_id": "buddy-snapshot-compaction-2026-12-18",
+    "updated_at": 1797636388.3373,
     "workspaces": [
       {
         "name": "buddy",
@@ -106,6 +106,82 @@
       "task_id": "chore-1797628814",
       "timestamp": 1797628814.96013,
       "timestamp_str": "2026-12-19 00:20:14"
+    },
+    {
+      "agent": "t3:snapshot",
+      "description": "[1/3] Snapshot + log segment archival milestone: SegmentArchived event, atomic checksummed snapshot, base-aware store/loader, runner rotation, CLI paths",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Active log stays bounded via archival rotation; boot loads snapshot + active tail; full history preserved as immutable archives with logged SegmentArchived evolution.",
+        "mitigation": "Atomic temp+fsync+rename snapshot with checksum; archive range names verified; corrupt snapshot quarantined and full replay fallback; tests cover rotate, crash windows, replay equality, cap rotation",
+        "risks": "contract: new SegmentArchived event + State.ArchivedSegments, snapshot.json format, config snapshot_records; dependency: none; concurrency: rotation runs in the single owning runner under lock; state: crash windows between archive and snapshot handled by loader fallback.",
+        "why": "The 64 MiB log cap halts long-running organisms and resume re-halts; PERF.md requires compaction/checkpoint before unattended runs (plan B snapshot trigger ~60d/200k records)."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "3acc8b6a3737e722a40c985c80773593152825a6258f1c1ab028bca83fc57cc9",
+      "status": "in_progress",
+      "task_id": "buddy-snapshot-compaction-2026-12-18",
+      "timestamp": 1797635750.91703,
+      "timestamp_str": "2026-12-19 02:15:50",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:snapshot",
+      "description": "[1/3] Implemented snapshot + segment archival: SegmentArchived event/count, checksummed snapshot.json, base-aware store + Rotate, snapshot/archive loaders with crash fallbacks, runner rotation + cap handling, CLI read/write/init paths, store/runner/CLI tests, LAB Run 30 / PERF / README / ADR-010",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-snapshot-compaction-2026-12-18",
+      "timestamp": 1797636388.16241,
+      "timestamp_str": "2026-12-19 02:26:28",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:snapshot",
+      "checklists": "passed",
+      "description": "[1/3] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet); go test ./... all green",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-snapshot-compaction-2026-12-18",
+      "timestamp": 1797636388.3373,
+      "timestamp_str": "2026-12-19 02:26:28",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:snapshot",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-snapshot-compaction-2026-12-18' completed successfully.",
+      "head": "4d94701c8672de58aa81dbb8cf37b1af8f4d482f",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-snapshot-compaction-2026-12-18",
+      "timestamp": 1797636401.80886,
+      "timestamp_str": "2026-12-19 02:26:41"
     }
   ],
   "version": 1
