@@ -13,8 +13,16 @@
   "test_budget_ms": null,
   "test_command": "go test ./...",
   "topics": [
-    "aikit"
+    "aikit",
+    "go",
+    "golang",
+    "autonomous-agent",
+    "event-sourcing",
+    "ai-agent",
+    "synthetic-organism"
   ],
+  "topics_reviewed_at": "2026-12-19",
+  "topics_source": "manual",
   "ui_checked_at": "2026-12-18",
   "ui_evidence": [],
   "ui_kind": "library",
