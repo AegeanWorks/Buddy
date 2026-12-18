@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797637241.0582,
-    "completed_head": "cfd258f767da1a242430cf393c92600f10d0801d",
-    "completed_tree": "2c76821e0d6ef0acfbb4bb0d8a394d927f3b6e1c",
+    "completed_at": 1797638149.68363,
+    "completed_head": "1274bf17701e94436a80186a4dd224ec38a6c55c",
+    "completed_tree": "b9376c300d3ba58aaf256ec175cef70d43fa04e7",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797644432.81087,
-    "owner": "t3:periodic",
-    "started_by": "t3:periodic",
+    "lease_until": 1797645341.71201,
+    "owner": "t3:commitment",
+    "started_by": "t3:commitment",
     "status": "completed",
-    "task_id": "buddy-periodic-liveness-2026-12-18",
-    "updated_at": 1797637232.81087,
+    "task_id": "buddy-commitment-slot-2026-12-18",
+    "updated_at": 1797638141.71201,
     "workspaces": [
       {
         "name": "buddy",
@@ -258,6 +258,82 @@
       "task_id": "buddy-periodic-liveness-2026-12-18",
       "timestamp": 1797637241.0582,
       "timestamp_str": "2026-12-19 02:40:41"
+    },
+    {
+      "agent": "t3:commitment",
+      "description": "[1/1] Voluntary commitment slot: Committed/CommitmentKept/CommitmentBroken, state slot + awake-clock deadline, self/narrative audit",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Notices and self-initiations become commitments that survive sleep, are kept on completed journals or broken on failure/deadline, and are visible in self/narrative with citations.",
+        "mitigation": "State-affecting folding is conditional/idempotent, reducer-delta/codec tests added, sleep-preservation/deadline/failure tests cover the slot, full suite re-run",
+        "risks": "contract: State/events gain commitment fields and 3 event kinds; dependency: none; concurrency: none; state: log format adds event kinds, ConfigHash unchanged; existing logs decode forward with zero-value commitment fields.",
+        "why": "Plan B2 reserved a deterministic commitment slot; the organism needs an explicit persisted intention with follow-through accounting, separate from the LLM think organ."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "aee2be30f75a4e4816c20cfc7be05dedeec340776ec5d5f5ee4d5f88f33cdea1",
+      "status": "in_progress",
+      "task_id": "buddy-commitment-slot-2026-12-18",
+      "timestamp": 1797638123.00527,
+      "timestamp_str": "2026-12-19 02:55:23",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:commitment",
+      "description": "[1/1] Implemented commitment slot in core events/state/reducer, narrative, selfmodel, tests, LAB Run 32, README, ADR-012",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-commitment-slot-2026-12-18",
+      "timestamp": 1797638123.15081,
+      "timestamp_str": "2026-12-19 02:55:23",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:commitment",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-commitment-slot-2026-12-18",
+      "timestamp": 1797638141.71201,
+      "timestamp_str": "2026-12-19 02:55:41",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:commitment",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-commitment-slot-2026-12-18' completed successfully.",
+      "head": "1274bf17701e94436a80186a4dd224ec38a6c55c",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-commitment-slot-2026-12-18",
+      "timestamp": 1797638149.68363,
+      "timestamp_str": "2026-12-19 02:55:49"
     }
   ],
   "version": 1
