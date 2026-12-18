@@ -14,9 +14,29 @@ type Lock struct {
 	pid  int
 }
 
-// parseLockPID extracts the owner PID from lock file bytes.
+// lockContent is the framed lock record. The "v1:" prefix and the trailing
+// newline make a crash-partial write unparseable (so the age-grace reclaim path
+// handles it) instead of looking like a shorter, valid PID.
+func lockContent(pid int) string {
+	return "v1:" + strconv.Itoa(pid) + "\n"
+}
+
+// parseLockPID extracts the owner PID from lock file bytes. New writers emit the
+// framed "v1:<pid>\n" record; a legacy bare-digit record is still accepted.
 func parseLockPID(b []byte) (pid int, ok bool) {
-	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	s := string(b)
+	if strings.HasPrefix(s, "v1:") {
+		body, complete := strings.CutSuffix(s, "\n")
+		if !complete {
+			return 0, false
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(body, "v1:"))
+		if err != nil || n <= 0 {
+			return 0, false
+		}
+		return n, true
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(s))
 	if err != nil || n <= 0 {
 		return 0, false
 	}
@@ -43,7 +63,7 @@ func publishLock(path string, pid int) (bool, error) {
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if _, err := tmp.WriteString(strconv.Itoa(pid)); err != nil {
+	if _, err := tmp.WriteString(lockContent(pid)); err != nil {
 		_ = tmp.Close()
 		return false, err
 	}
@@ -63,7 +83,7 @@ func publishLock(path string, pid int) (bool, error) {
 			}
 			return false, ferr
 		}
-		if _, werr := f.WriteString(strconv.Itoa(pid)); werr != nil {
+		if _, werr := f.WriteString(lockContent(pid)); werr != nil {
 			_ = f.Close()
 			removeOwnLock(path, pid)
 			return false, werr
@@ -76,7 +96,7 @@ func publishLock(path string, pid int) (bool, error) {
 		// lock is visible while empty, so another acquirer could have reclaimed
 		// and republished it before our write landed. Never report success in
 		// that case (and never remove the other owner's content).
-		if cur, rerr := os.ReadFile(path); rerr != nil || string(cur) != strconv.Itoa(pid) {
+		if cur, rerr := os.ReadFile(path); rerr != nil || string(cur) != lockContent(pid) {
 			removeOwnLock(path, pid)
 			return false, nil
 		}
@@ -85,16 +105,16 @@ func publishLock(path string, pid int) (bool, error) {
 	return true, nil
 }
 
-// removeOwnLock removes path only when its content is still empty or exactly our
-// own pid: a failed fallback publish must never delete another process's lock
-// (a prefix match could collide with a different PID that starts with the same
-// digits, or with another owner's partially written file).
+// removeOwnLock removes path only when its content is still empty or a prefix
+// of our own framed record (a crash-partial write by us): a failed fallback
+// publish must never delete another process's lock.
 func removeOwnLock(path string, pid int) {
 	cur, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
-	if len(cur) == 0 || string(cur) == strconv.Itoa(pid) {
+	want := lockContent(pid)
+	if len(cur) == 0 || strings.HasPrefix(want, string(cur)) {
 		_ = os.Remove(path)
 	}
 }
@@ -115,6 +135,27 @@ func sweepStaleTrash(path string) {
 			}
 		}
 	}
+}
+
+// restoreDisplacedLock puts a lock file that was displaced during stale reclaim
+// back at path. Hard link is exclusive and never overwrites; where hard links
+// are unsupported and path is still absent, a guarded rename restores it. On
+// any failure the displaced lock is left in trash and the caller fails closed.
+func restoreDisplacedLock(path, trash string) error {
+	lerr := os.Link(trash, path)
+	if lerr == nil {
+		_ = os.Remove(trash)
+		return nil
+	}
+	if _, serr := os.Stat(path); os.IsNotExist(serr) {
+		if rerr := os.Rename(trash, path); rerr != nil {
+			return fmt.Errorf("stale lock %s could not be restored: %w", path, rerr)
+		}
+		return nil
+	} else if serr != nil {
+		return fmt.Errorf("stale lock %s restore uncertain: %w", path, serr)
+	}
+	return fmt.Errorf("stale lock %s reclaim displaced a lock while path is held by another owner: %w", path, lerr)
 }
 
 // AcquireLock takes an exclusive state-dir lock. A lock left by a crashed process
@@ -176,26 +217,16 @@ func AcquireLock(path string) (*Lock, error) {
 			}
 			return nil, fmt.Errorf("stale lock %s could not be reclaimed: %w", path, rerr)
 		}
-		got, _ := os.ReadFile(trash)
+		got, gerr := os.ReadFile(trash)
+		if gerr != nil {
+			return nil, fmt.Errorf("stale lock %s reclaim could not read displaced lock: %w", path, gerr)
+		}
 		if string(got) != string(before) {
-			// Another acquirer replaced the lock in the gap: put its lock back.
-			// Link fails when path already exists (already republished) or on
-			// filesystems without hard links; only then try a guarded rename.
-			_, serr := os.Stat(path)
-			switch {
-			case os.Link(trash, path) == nil || os.IsExist(serr):
-				_ = os.Remove(trash)
-			case os.IsNotExist(serr):
-				if rerr := os.Rename(trash, path); rerr != nil {
-					// Leave trash in place; fail closed rather than lose the lock.
-					return nil, fmt.Errorf("stale lock %s could not be restored: %w", path, rerr)
-				}
-			case serr != nil:
-				// Stat error: uncertain whether path exists; leave trash and fail closed.
-				return nil, fmt.Errorf("stale lock %s restore uncertain: %w", path, serr)
-			default:
-				// path exists (another owner published): safe to drop the displaced trash.
-				_ = os.Remove(trash)
+			// Another acquirer replaced the lock in the gap: the renamed file is
+			// another owner's lock, never the stale snapshot. Restore it atomically
+			// (hard link never overwrites) or fail closed; never delete it.
+			if rerr := restoreDisplacedLock(path, trash); rerr != nil {
+				return nil, rerr
 			}
 			continue
 		}

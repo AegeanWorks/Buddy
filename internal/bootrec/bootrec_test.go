@@ -62,12 +62,12 @@ func TestCrashBetweenEffectAndAppend(t *testing.T) {
 	state, _, _ := core.Reduce(cfg, core.NewState(), evs)
 	sess := session.New(cfg, state)
 
-	recovered, orphaned, err := bootrec.Reconcile(sess, s2, evs, func(path, hash string) (bool, bool) { return effect.ArtifactMatches(path, hash), false })
+	res, err := bootrec.Reconcile(sess, s2, evs, func(path, hash string) (bool, bool) { return effect.ArtifactMatches(path, hash), false })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recovered != 1 || orphaned != 0 {
-		t.Fatalf("expected 1 recovered / 0 orphaned, got %d/%d", recovered, orphaned)
+	if res.Recovered != 1 || res.Orphaned != 0 {
+		t.Fatalf("expected 1 recovered / 0 orphaned, got %d/%d", res.Recovered, res.Orphaned)
 	}
 	if len(sess.St.JournalRefs) != 1 {
 		t.Fatalf("recovered journal should be in state, got %d refs", len(sess.St.JournalRefs))
@@ -118,13 +118,16 @@ func TestOrphanedEffectHaltsAndReplaysEqual(t *testing.T) {
 	}
 	state, _, _ := core.Reduce(cfg, core.NewState(), slice)
 	sess := session.New(cfg, state)
-	recovered, orphaned, err := bootrec.Reconcile(sess, s2, slice, func(string, string) (bool, bool) { return false, false })
+	res, err := bootrec.Reconcile(sess, s2, slice, func(string, string) (bool, bool) { return false, false })
 	if err != nil {
 		t.Fatal(err)
 	}
 	s2.Close()
-	if recovered != 0 || orphaned != 1 {
-		t.Fatalf("expected 0 recovered / 1 orphaned, got %d/%d", recovered, orphaned)
+	if res.Recovered != 0 || res.Orphaned != 1 {
+		t.Fatalf("expected 0 recovered / 1 orphaned, got %d/%d", res.Recovered, res.Orphaned)
+	}
+	if len(res.Orphans) != 1 || res.Orphans[0].ID != "e-0000000000000f01" {
+		t.Fatalf("expected the orphaned effect id in Result, got %+v", res.Orphans)
 	}
 	if sess.St.Mode != core.ModeHalt {
 		t.Fatalf("orphaned effect must halt the organism, got mode %d", sess.St.Mode)
@@ -178,15 +181,18 @@ func TestEscapingPlannedPathHaltsVeto(t *testing.T) {
 	}
 	state, _, _ := core.Reduce(cfg, core.NewState(), evs)
 	sess := session.New(cfg, state)
-	recovered, orphaned, err := bootrec.Reconcile(sess, s2, evs, func(path, h string) (bool, bool) {
+	res, err := bootrec.Reconcile(sess, s2, evs, func(path, h string) (bool, bool) {
 		return effect.ArtifactCheck(world, path, h)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s2.Close()
-	if recovered != 0 || orphaned != 1 {
-		t.Fatalf("expected 0 recovered / 1 orphaned, got %d/%d", recovered, orphaned)
+	if res.Recovered != 0 || res.Orphaned != 1 {
+		t.Fatalf("expected 0 recovered / 1 orphaned, got %d/%d", res.Recovered, res.Orphaned)
+	}
+	if !res.Denied {
+		t.Fatal("expected Result.Denied for an escaping planned path")
 	}
 	recs, err := store.ReadSequenced(stPath)
 	if err != nil {

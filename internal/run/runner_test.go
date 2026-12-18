@@ -1,8 +1,11 @@
 package run_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,7 +59,8 @@ func (h *harness) runner() *run.Runner { return run.New(h.cfg, h.sess, h.store, 
 
 func TestGoldenHappyWake(t *testing.T) {
 	h := newHarness(t)
-	if err := os.WriteFile(filepath.Join(h.world, "inbox", "hello.txt"), []byte("a new thing"), 0o644); err != nil {
+	content := []byte("a new thing")
+	if err := os.WriteFile(filepath.Join(h.world, "inbox", "hello.txt"), content, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	r := h.runner()
@@ -68,13 +72,23 @@ func TestGoldenHappyWake(t *testing.T) {
 		t.Fatalf("tick 2: %v", err)
 	}
 	entries, _ := os.ReadDir(filepath.Join(h.world, "journal"))
-	if len(entries) == 0 {
-		t.Fatal("expected a journal entry for the noticed item")
+	if len(entries) != 1 {
+		t.Fatalf("expected exactly one journal entry for the noticed item, got %d", len(entries))
 	}
 	b, _ := os.ReadFile(filepath.Join(h.world, "journal", entries[0].Name()))
 	t.Logf("journal: %s", string(b))
-	if len(b) == 0 {
-		t.Fatal("journal entry empty")
+	sum := sha256.Sum256(content)
+	short := hex.EncodeToString(sum[:])[:12]
+	text := string(b)
+	for _, want := range []string{
+		"| noticed " + short + " |",
+		"| felt energy_deficit=",
+		"curiosity_deficit=",
+		"| chose noticed | because novel item",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("journal template missing %q:\n%s", want, text)
+		}
 	}
 }
 
@@ -91,6 +105,21 @@ func TestGoldenSelfInitiation(t *testing.T) {
 	if len(entries) == 0 {
 		t.Fatal("expected a self-initiated journal after idle")
 	}
+	foundSelf := false
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(h.world, "journal", e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(b)
+		if strings.Contains(text, "| noticed self |") && strings.Contains(text, "| chose self | because idle") {
+			foundSelf = true
+			break
+		}
+	}
+	if !foundSelf {
+		t.Fatal("expected a journal line with the self-initiated template (noticed self / chose self / because idle)")
+	}
 }
 
 func TestGoldenTireAndWake(t *testing.T) {
@@ -105,6 +134,12 @@ func TestGoldenTireAndWake(t *testing.T) {
 			sawSleep = true
 		}
 		if sawSleep && h.sess.St.Mode == core.ModeAwake {
+			if h.sess.St.SleepCount == 0 {
+				t.Fatal("saw sleep->wake but SleepCount stayed 0")
+			}
+			if h.sess.St.AsleepSeconds != 0 {
+				t.Fatalf("wake must reset AsleepSeconds, got %.2f", h.sess.St.AsleepSeconds)
+			}
 			return
 		}
 		h.clk.Advance(500 * time.Millisecond)

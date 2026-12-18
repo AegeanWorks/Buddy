@@ -2,7 +2,7 @@
 
 Pre-registered liveness bands (see plan §6b): journal actions/hour 10–60; ≥3 distinct
 action types (amended to ≥2 in Run 9); no action >85%; action entropy ≥0.8 bits;
-dead & metronome arms must fail.
+action interval CV ≥0.25 with ≥3 actions (Run 11); dead & metronome arms must fail.
 
 ## Run 1 — initial constants (scale 10, idle 90–150s)
 
@@ -483,3 +483,202 @@ Still open (recorded): log compaction/checkpoint (B-tier, trigger: log near cap)
   `TestFutureTickSkewBoundary`, `TestSenseQuarantineSecondCollision`,
   `TestArtifactMatchesConfinedRefusesHardLink`, `TestNoteScheduleLagClimbsLadder`,
   `TestNoteScheduleLagWithinBudgetIgnored`.
+
+## Run 23 - state machine wiring, first-run seed notes, semantic goldens
+
+- **Explicit transition table wired:** `core.Reduce` routes every `Mode` change
+  through `machine.Next`: Awake→Asleep (energy high), Asleep→Awake (energy low or
+  max-sleep watchdog), Halt from any mode (Halted, failed EffectDone, rung-4
+  Degraded, Dead seal), Resume (leaves Halt only; Awake/Asleep are table no-ops;
+  sealed Dead refuses), and the replay-stable Wake/Slept records. Dead stays a
+  sealed State flag, never a Mode (documented in `internal/machine`).
+- **Table tests:** `internal/machine/table_test.go` checks first-match uniqueness,
+  the full 3×6 mode×trigger grid with every table row exercised, and the plan §3
+  properties (all modes reachable, Halt from every mode, Resume only leaves Halt,
+  watchdog wake, Tick no-op). `internal/core/machine_parity_test.go` drives each
+  edge through `Reduce` and asserts it matches the table (including the numeric
+  Mode mirror).
+- **First-run seeding:** `doInit` writes `SeedNotes` notes (`note-1..N.md`) and
+  `self.md` (organism id + soft identity) into `world/notes/` (never `inbox/`),
+  skipping existing files; `SeedNotes` is now consumed rather than inert.
+  Test: `TestGoldenFirstRunSeedsNotesNoSpam` (notes + self.md, empty inbox,
+  10 quiet ticks produce no journal).
+- **Semantic goldens:** `TestGoldenHappyWake` asserts exactly one journal entry
+  with the notice template, content-hash ref and drive fields;
+  `TestGoldenSelfInitiation` asserts the self-initiated template;
+  `TestGoldenTireAndWake` asserts `SleepCount > 0` and `AsleepSeconds` reset on wake.
+- **Docs:** README "What's Inside" no longer lists a `golden/` directory (the
+  folder was empty and untracked; the plan's goldens are semantic tests, not
+  trace files); README command/status/invariants notes updated; ADR-007 recorded.
+
+## Run 24 - verification-wave fixes (stall/budget, health, preview controls, CV, Linux lock)
+
+- **Subagent-session audit:** the T3 state DB holds 174 delegated subagent
+  sessions for this thread (84 completed, 43 failed, 42 interrupted, 5 cancelled).
+  Failed/interrupted sessions were provider errors/retries with no output; three
+  "completed" sessions were stubs with no audit (B11 store, E07 boot, E10r CLI).
+  Re-dispatched free-model auditors for state machines, golden path, the three
+  stubbed lenses, and verification passes over all completed historical waves.
+- **Stall detector / budget:** tick work is now measured on the injected clock (a
+  test clock can drive budget trips); a wall-vs-monotonic interval divergence
+  (>1s: system sleep or wall-clock set) skips the stall diagnostic so the baseline
+  resets; slow ticks (>100 ms) print a diagnostic warning. Test: `TestClockDiverged`.
+- **Health meaningful actions:** `Wake` no longer counts as meaningful; a
+  meaningful action is a completed journal (`EffectDone` OK) or sleep transition
+  (`Slept`), matching plan §6b and corpsecheck. `TestSleptMeaningfulFailedEffectNot`
+  extended.
+- **Preview sanitization:** `sanitizePreview` is rune-aware and strips Unicode
+  C1/Cc and format/bidi controls in addition to C0/DEL, while preserving printable
+  text and keeping invalid UTF-8 bytes except C1. Test:
+  `TestSensePreviewStripsUnicodeControls`.
+- **Corpsecheck statistics:** `intervalCV` skips duplicate/backward timestamps
+  instead of clamping them to a zero gap; a small-jitter two-type timer is rejected
+  by the CV gate; the comment no longer claims wide jitter stays under 0.1. Tests:
+  `TestIntervalCVSkipsNonPositiveGaps`, `TestSmallJitterMetronomeRejected`.
+- **Unix lock liveness:** on Linux, after `kill(pid,0)` succeeds, `/proc/<pid>/stat`
+  is checked for zombie/dead state so a crashed child not yet reaped cannot hold a
+  stale lock; a missing/unreadable `/proc` stays conservative. Test:
+  `TestParseProcStatState`; cross-compiled `linux/amd64`.
+- **Kept as designed (not defects):** the safety governor's minute-window reset on
+  forward time (normal refill; production times carry monotonic readings), health
+  reporting `HALTED` plainly (package contract), the 10..60 corpsecheck gate versus
+  the tuner's inner 12..60 band (margin), and `Evaluate`'s caller-supplied
+  `windowHours` (all callers derive it from the trace).
+- **Accepted residual - group crash atomicity (S2 high):** `AppendGroup` writes a
+  group in a single `Write` + fsync and recovery cuts a torn tail; a power loss
+  mid-writeback can still persist a valid *prefix* of a multi-record group. The
+  dangerous halt prefixes are already replay-stable (`EffectDone{OK:false}` and
+  `Degraded{level:4}` both fold to Halt without their trailing `Halted`); a
+  `ResumeNote` without `Dead` is indistinguishable from the debug `-ticks` stop and
+  fails open (resumable, not corrupt). Real group framing needs a record-format
+  change to the frozen hash chain (deferred with snapshot/compaction); the store
+  comment no longer overclaims.
+- **Already recorded (S2 low/medium):** the boot perf gate already times
+  `store.ReadSequenced` + slice build + fold (the S2 claim that it timed only
+  `Reduce` is stale), and the O(inbox) `os.ReadDir` listing/existence-map cost
+  under a capped scan is already in PERF.md "Known gaps" (examination is capped;
+  listing is not).
+
+## Run 25 - boot-created halt vs resume gate; init --force; PID-reuse residual
+
+- **Boot orphan halt is not auto-cleared:** `bootrec.Reconcile` now returns a
+  `Result{Recovered, Orphaned, Denied, Orphans}` (id/path per orphaned effect);
+  `loadWrite` surfaces it to `run`/`simulate`/`resume`. When `resume` itself
+  triggers a new orphan halt (`Orphaned > 0`), it does NOT append `Resume`: it
+  reports the orphaned effect id/path and halt reason (append vs veto) and exits
+  nonzero, telling the operator to investigate and run `resume` again. A second
+  `resume` finds no new orphan (`Orphaned == 0`), folds the persisted Halt, and
+  clears it as before. `run`/`simulate` report the same boot-halt detail instead
+  of the generic "run buddy resume". Tests:
+  `TestResumeAfterOrphanDoesNotAutoClearBootHalt` (missing artifact -> HaltAppend
+  and escaping path -> HaltVeto; first resume adds no Resume, second clears).
+- **Dead-seal recovery:** `init --force` archives `events.log` to
+  `events.log.sealed-<ns>` before opening a fresh log and writing a new Genesis;
+  sealed/Dead errors from `run`/`simulate`/`resume` are hinted errors naming
+  `buddy init -dir <dir> --force` (or a new dir) instead of the generic retry
+  text. Test: `TestInitForceArchivesSealedLog`.
+- **Accepted residual - PID reuse:** lock liveness is PID-only (`kill(pid,0)` /
+  `OpenProcess`); ADR-002's custom PID-file lock is an accepted decision and a
+  reused PID fails safe (no double owner). If a crashed owner's PID is reused by
+  an unrelated live process, the state dir reports "already running" until the
+  operator confirms no `buddy` holds it and removes `<state>/lock` manually. An
+  OS-level lock (`flock`/`LockFileEx`) or owner nonce would remove the manual
+  step but adds a dependency/format change; recorded, not done in v1.
+- **Docs:** README command/status rows updated; ADR-008 recorded.
+
+## Run 26 - store verification wave (lock restore, atomic ladder, tick cap, torn-tail logging)
+
+- **Stale-lock restore fails closed:** the compare-and-remove reclaim could drop a
+  displaced *live* lock when `Link(trash, path)` hit EEXIST and a third owner held
+  `path` (`os.IsExist(nil)` branch fell to `default` and removed the trash). The
+  restore is factored into `restoreDisplacedLock`: hard-link back (remove trash
+  only on success), guarded rename when hard links are unsupported and path is
+  absent, otherwise return an error and leave both files. Test:
+  `TestRestoreDisplacedLock` (restores when absent; fails closed leaving both
+  when path is held). The inherent concurrent-reclaim gap remains under the
+  accepted local same-user threat model; a fail-closed error is now returned.
+- **Budget ladder is one group:** `trip()` stages `BudgetTrip + Degraded` (or
+  `BudgetTrip + Degraded{4} + Halted{HaltBudget}`) in a single fsynced
+  `logEvents` group, so a crash/append failure cannot persist the counter without
+  the rung/halt reaction. Tests: `TestDegradationTripEventsAreAdjacent` plus the
+  existing ladder tests.
+- **Tick cap enforced:** `effectiveInterval` clamps `run -interval` to
+  `1s / tick_cap_per_sec` (default 500 ms, cap 2/s; `0` -> 500 ms), so
+  `tick_cap_per_sec` is consumed instead of dead config. Test:
+  `TestEffectiveIntervalHonorsTickCap`.
+- **Torn-tail cut always visible:** `loadWrite` now appends `LogTruncated` before
+  the config-hash check (so a later mismatch doesn't hide the cut), and `init`
+  records a cut torn first record right after the fresh Genesis. Tests:
+  `TestTornFirstRecordLoggedAfterGenesis`, `TestTornTailCutLoggedBeforeConfigError`.
+- **Narrative citations:** the ignored-novelty claim cites every `NovelIgnored`
+  record it counts (no longer just the first). Test:
+  `TestNarrativeCitesAllIgnoredNovelties`.
+- **Boot recovery visible:** `run`/`simulate`/`resume` print the recovered count
+  when boot reconciliation recovered planned effects (orphan halt detail was
+  added in Run 25).
+- **Docs:** LAB band line states the enforced interval-CV ≥0.25 gate; RUN 11
+  already recorded lowering it. B13r's unused-`clk` note was already fixed by
+  Run 24's injected-clock budget measurement.
+
+## Run 27 - E-wave verification fixes (halt reason, lock framing, labels, clock rebase, FromLog)
+
+- **Distinct effects halt reason:** `HaltEffects` added at the end of
+  `HaltReason`; the `len(reqs) > 1` path halts with it and `reasonString` maps
+  `HaltEffects` -> "effects" (no longer conflated with input `HaltCaps`). Test:
+  `TestReasonStringEffects`.
+- **Framed lock records:** writers emit `v1:<pid>\n`; `parseLockPID` accepts
+  framed (complete newline required) and legacy bare digits; incomplete framed
+  content fails parsing so the age-grace reclaim handles a crash-partial fallback
+  publish instead of misreading a shorter PID; `removeOwnLock` removes only an
+  empty file or a prefix of our own framed record. Test: `TestLockRecordFormat`.
+- **Drive labels:** human-facing outputs now print `energy_deficit` /
+  `curiosity_deficit` everywhere (journal render, narrative, self-model, run
+  startup, README examples); golden template updated.
+- **Backward clock:** any backward jump rebases the shell clock to `now` (dt=0
+  for that tick), not only jumps > 1 minute, so short backward corrections no
+  longer freeze lived time until wall time catches up. Test:
+  `TestRunnerSmallBackwardClockRebase` (existing large-jump test still passes).
+- **FromLog unknown kinds:** an unknown `EffectRequested.KindName` no longer arms
+  a pending action as `ActionSelf`, so foreign/tampered records cannot count as
+  journal life; matches the reducer's noticed/self set. Test:
+  `TestFromLogIgnoresUnknownKind`.
+- **Perf notes documented (E16):** PERF.md known gaps now record the bounded
+  O(SeenLRUCap) LRU promotion scan and that `store.Open`/`ReadSequenced` slurp
+  the whole log into memory at the 64 MiB cap (streaming deferred with
+  compaction/snapshot).
+- **Docs:** README status/hardening range updated; ADR-009 recorded.
+
+## Run 28 - state-machine table cleanup (no Resume/Tick self-loop rows)
+
+- Removed the `Awake/Asleep + TrigResume -> same` self-rows and all three
+  `TrigTick -> same` rows from `internal/machine.table`: `Next` now matches a rule
+  only for real transitions (`Resume` only from `Halt`; `Tick` never matches), and
+  `modeNext` keeps the mode on no match (behavior unchanged). The 3×6 grid tests
+  now expect `ok=false` for those no-op pairs; plan §3 properties still hold.
+- **Rejected audit item:** keeping `Dead -> Halt` (sealed flag + ModeHalt). Plan
+  §9A's "Dead is a log record, never a Mode" means there is no `ModeDead` value;
+  it does not mean Dead leaves the awake mode — `TestDeadIsTerminal`, health
+  `DEAD`, and the Tick/Halt guards all rely on ModeHalt, and the machine doc says a
+  sealed organism is frozen in Halt. Routing the Dead record through the Halt row
+  is therefore correct; the alternative (Mode stays Awake) would require new
+  sealed guards everywhere and contradicts the original invariant tests.
+
+## Run 29 - CLI flag-parse triad, shutdown error surfacing, full subagent triage
+
+- **Flag parse errors:** `newFlagSet` uses `flag.ContinueOnError` with discarded
+  flag output and an empty Usage; `parseArgs` prints per-command help to stdout and
+  returns a help sentinel (main exits 0) on `-h/--help`, and converts unknown
+  flags / bad values into `usageError` so main prints the exit-2 What/Why/Fix
+  triad on stderr with no stdout usage dump. Test: `TestFlagParseErrorsAndHelp`
+  (binary probes verified exit 2 triad / exit 0 help).
+- **Shutdown errors surfaced:** the `doRun` halt branches (`Tick` and
+  `NoteScheduleLag`) now return a failed `shutdown(false)` (ResumeNote append)
+  instead of discarding it.
+- **All delegated sessions triaged:** the T3 state DB held 174 subagent sessions
+  for this thread (84 completed, 43 failed, 42 interrupted, 5 cancelled). Failed/
+  interrupted runs were provider errors/retries; three "completed" sessions were
+  stubs with no audit (B11 store, E07 boot, E10r CLI) and were re-audited
+  directly. Fresh free-model verifiers re-checked every completed historical
+  wave; every surviving finding was fixed or explicitly recorded as accepted
+  (LAB Runs 23–29, ADRs 007–009). The CLI re-audit failed once on provider
+  overload and its Kilo-free retry returned NO FINDINGS against this tree.

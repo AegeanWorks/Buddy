@@ -54,6 +54,32 @@ func TestCitationsAreValid(t *testing.T) {
 	}
 }
 
+// The ignored-novelty claim must cite every log record it counts.
+func TestNarrativeCitesAllIgnoredNovelties(t *testing.T) {
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "NovelIgnored", Event: core.NovelIgnored{Hash: "a", Salience: 0.1}},
+		{Seq: 3, Kind: "NovelIgnored", Event: core.NovelIgnored{Hash: "b", Salience: 0.2}},
+		{Seq: 4, Kind: "NovelIgnored", Event: core.NovelIgnored{Hash: "c", Salience: 0.3}},
+	}
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	n := narrative.Build(cfg, rs, st)
+	found := false
+	for _, c := range n.Claims {
+		if contains(c.Text, "let 3 novelty") {
+			found = true
+			if len(c.Cites) != 3 || c.Cites[0] != 2 || c.Cites[1] != 3 || c.Cites[2] != 4 {
+				t.Fatalf("ignored claim cites = %v, want [2 3 4]", c.Cites)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing ignored-novelty claim:\n%s", narrative.Render(n))
+	}
+}
+
 // The narrative must reflect the log: one journal, one ignored novelty.
 func TestNarrativeReflectsLog(t *testing.T) {
 	cfg := config.Default()

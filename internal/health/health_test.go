@@ -77,7 +77,8 @@ func TestNoActionsMidwayIsStale(t *testing.T) {
 	}
 }
 
-// Slept counts as meaningful; a failed EffectDone does not.
+// Slept counts as meaningful; a failed EffectDone does not; Wake is a mode
+// record, not a meaningful action (plan §6b: journals + sleep transitions).
 func TestSleptMeaningfulFailedEffectNot(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()
@@ -94,6 +95,13 @@ func TestSleptMeaningfulFailedEffectNot(t *testing.T) {
 	}, st, 2000)
 	if r.Meaningful != 0 {
 		t.Fatalf("failed EffectDone must not count as meaningful: got %d", r.Meaningful)
+	}
+	r = health.Assess(cfg, []store.Sequenced{
+		rec(1, core.Tick{Ts: 1000}),
+		rec(2, core.Wake{Cause: core.CauseScheduled}),
+	}, st, 2000)
+	if r.Meaningful != 0 {
+		t.Fatalf("Wake is not a meaningful action per plan §6b: got %d", r.Meaningful)
 	}
 }
 

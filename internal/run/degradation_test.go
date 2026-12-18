@@ -48,6 +48,41 @@ func TestDegradationLadderClimbsAndHalts(t *testing.T) {
 	}
 }
 
+// A ladder reaction rides in one group: a trip is immediately followed by its
+// Degraded record (and rung 4 adds Halted in the same group), so no crash window
+// can persist the counter without the protective rung response.
+func TestDegradationTripEventsAreAdjacent(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	r.SetWorkBudget(-1)
+	if err := r.Tick(h.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(h.root, "state", "events.log")
+	recs, err := store.ReadSequenced(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(recs)
+	if n < 2 || recs[n-2].Kind != "BudgetTrip" || recs[n-1].Kind != "Degraded" {
+		t.Fatalf("trip reaction not adjacent: tail=%v", recs)
+	}
+	for i := 0; i < 10; i++ {
+		h.clk.Advance(500 * time.Millisecond)
+		if err := r.Tick(h.clk.Now()); err != nil {
+			break
+		}
+	}
+	recs, err = store.ReadSequenced(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n = len(recs)
+	if n < 3 || recs[n-3].Kind != "BudgetTrip" || recs[n-2].Kind != "Degraded" || recs[n-1].Kind != "Halted" {
+		t.Fatalf("rung-4 group not adjacent trip/degraded/halted: tail=%v", recs[max(0, n-4):])
+	}
+}
+
 // Healthy ticks walk back down the ladder after DegradeRecoverTicks in a row,
 // logging Recovered each step.
 func TestDegradationLadderRecovers(t *testing.T) {
@@ -346,6 +381,40 @@ func TestRunnerBackwardClockRebase(t *testing.T) {
 	}
 	if lastDt != int64(500*time.Millisecond) {
 		t.Fatalf("expected dt 500ms after rebase, got %dns", lastDt)
+	}
+}
+
+// A short backward clock jump (<= 1 minute) must also rebase the shell clock so
+// later ticks resume normal dt instead of freezing until wall time catches up.
+func TestRunnerSmallBackwardClockRebase(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	base := h.clk.Now()
+	if err := r.Tick(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Tick(base.Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	back := base.Add(4 * time.Second)
+	if err := r.Tick(back); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Tick(back.Add(500 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := store.ReadSequenced(filepath.Join(h.root, "state", "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lastDt int64
+	for _, rec := range recs {
+		if tk, ok := rec.Event.(core.Tick); ok {
+			lastDt = tk.Dt
+		}
+	}
+	if lastDt != int64(500*time.Millisecond) {
+		t.Fatalf("expected dt 500ms after a small backward jump rebase, got %dns", lastDt)
 	}
 }
 

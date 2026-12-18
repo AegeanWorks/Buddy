@@ -105,7 +105,9 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 	// Interval variability: a metronome — of any composition — has near-constant
 	// gaps (CV ~0). Living timing is irregular. Threshold 0.25: natural scale-1
 	// timing measures CV ~0.33-0.38 across seeds, a regular metronome is ~0, and a
-	// jittered metronome stays well under 0.1 — so 0.25 separates them robustly.
+	// small-jitter timer metronome (<=15% jitter) stays under 0.1, so 0.25
+	// separates them robustly. Wide artificial jitter can approach the natural
+	// band, so this gate is paired with diversity, entropy and max-share.
 	if len(times) >= 3 && v.IntervalCV < 0.25 {
 		v.Pass = false
 		v.Reasons = append(v.Reasons, "action intervals too regular (metronome signature)")
@@ -114,7 +116,8 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 }
 
 // intervalCV is the coefficient of variation (std/mean) of consecutive action gaps.
-// Returns 0 for fewer than two gaps so the check simply doesn't fire.
+// Duplicate timestamps and backward clock jumps are skipped as non-intervals; with
+// fewer than two positive gaps it returns 0 so the check simply doesn't fire.
 func intervalCV(times []int64) float64 {
 	if len(times) < 3 {
 		return 0
@@ -122,10 +125,13 @@ func intervalCV(times []int64) float64 {
 	gaps := make([]float64, 0, len(times)-1)
 	for i := 1; i < len(times); i++ {
 		g := float64(times[i] - times[i-1])
-		if g < 0 {
-			g = 0
+		if g <= 0 {
+			continue
 		}
 		gaps = append(gaps, g)
+	}
+	if len(gaps) < 2 {
+		return 0
 	}
 	mean := 0.0
 	for _, g := range gaps {

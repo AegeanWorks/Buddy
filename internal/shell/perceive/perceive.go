@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
@@ -394,21 +396,34 @@ func (p *Perceiver) hashFile(path string) (hash string, preview string, sensitiv
 	return hex.EncodeToString(h.Sum(nil)), sanitizePreview(raw), seenSensitive, nil
 }
 
-// sanitizePreview strips control characters (except tab/newline which become
-// spaces) from bytes for inspection without rendering raw binary input.
+// sanitizePreview strips control characters (C0, DEL, C1/Cc and Unicode
+// format/bidi controls; tab/newline/CR become spaces) from bytes for inspection
+// without rendering raw binary input. Invalid UTF-8 bytes are kept unless they
+// are C1 controls.
 func sanitizePreview(b []byte) string {
-	out := make([]byte, 0, len(b))
-	for _, c := range b {
+	var out strings.Builder
+	out.Grow(len(b))
+	for i := 0; i < len(b); {
+		r, size := utf8.DecodeRune(b[i:])
+		if r == utf8.RuneError && size == 1 {
+			c := b[i]
+			i++
+			if c < 0x80 || c > 0x9f {
+				out.WriteByte(c)
+			}
+			continue
+		}
+		i += size
 		switch {
-		case c == '\n' || c == '\r' || c == '\t':
-			out = append(out, ' ')
-		case c < 0x20 || c == 0x7f:
-			// strip other control chars
+		case r == '\n' || r == '\r' || r == '\t':
+			out.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			// strip other control chars and Unicode format/bidi controls
 		default:
-			out = append(out, c)
+			out.WriteRune(r)
 		}
 	}
-	return string(out)
+	return out.String()
 }
 
 var secretPatterns = []*regexp.Regexp{

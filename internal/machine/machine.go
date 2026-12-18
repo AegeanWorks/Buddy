@@ -1,6 +1,10 @@
 // Package machine is the explicit transition table for Buddy's discrete modes.
 // Pure; imports no core types (modes are represented as small ints mirrored
 // here). The table is the single source of truth: ordered, first-match wins.
+//
+// Dead is a sealed terminal flag on the state (core.State.Dead), not a Mode:
+// a sealed organism is frozen in Halt and Resume is refused, so it is not a
+// transition target of this table.
 package machine
 
 // Mode mirrors core.Mode without importing it (see purity gate).
@@ -36,19 +40,14 @@ var table = []Transition{
 	// Halt is reachable from any mode and takes precedence on its trigger.
 	{From: Awake, Trigger: TrigHalt, To: Halt},
 	{From: Asleep, Trigger: TrigHalt, To: Halt},
-	{From: Awake, Trigger: TrigResume, To: Awake},
-	{From: Asleep, Trigger: TrigResume, To: Asleep},
-	// Resume only leaves Halt.
+	// Resume only leaves Halt; Awake/Asleep resumes match no rule (no-op).
 	{From: Halt, Trigger: TrigResume, To: Awake},
 	{From: Halt, Trigger: TrigHalt, To: Halt},
 	// Physiology-driven.
 	{From: Awake, Trigger: TrigEnergyHigh, To: Asleep},
 	{From: Asleep, Trigger: TrigEnergyLow, To: Awake},
 	{From: Asleep, Trigger: TrigMaxSleep, To: Awake},
-	// Ticks never move the mode on their own.
-	{From: Awake, Trigger: TrigTick, To: Awake},
-	{From: Asleep, Trigger: TrigTick, To: Asleep},
-	{From: Halt, Trigger: TrigTick, To: Halt},
+	// Ticks never move the mode on their own: there are no Tick rows.
 }
 
 // Next returns the destination mode for (from, trigger) using the ordered table,

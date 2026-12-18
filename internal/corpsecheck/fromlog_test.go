@@ -138,6 +138,20 @@ func TestRegularTwoTypeMetronomeRejected(t *testing.T) {
 	}
 }
 
+// An unknown/foreign journal kind must not arm a pending action or count as life.
+func TestFromLogIgnoresUnknownKind(t *testing.T) {
+	recs := []store.Sequenced{
+		{Seq: 1, Kind: "Tick", Event: core.Tick{Ts: 1000}},
+		{Seq: 2, Kind: "EffectRequested", Event: core.EffectRequested{ID: "u1", Type: "write-journal", KindName: "mystery"}},
+		{Seq: 3, Kind: "EffectDone", Event: core.EffectDone{ID: "u1", OK: true}},
+		{Seq: 4, Kind: "Tick", Event: core.Tick{Ts: 2000}},
+	}
+	samples, _ := corpsecheck.FromLog(recs)
+	if len(samples) != 0 {
+		t.Fatalf("unknown KindName must not count as life, got %+v", samples)
+	}
+}
+
 // A failed done settles the pending ID: a later duplicate OK done for the same
 // id must not retroactively count the failed action as life.
 func TestFromLogFailedDoneSettlesPending(t *testing.T) {

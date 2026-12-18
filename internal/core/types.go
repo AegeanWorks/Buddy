@@ -29,6 +29,9 @@ const (
 	// HaltPerceive: the sensing surface is unusable (inbox missing or linked):
 	// fail closed rather than ticking blind with self-journals.
 	HaltPerceive
+	// HaltEffects: the reducer proposed more effects in one tick than
+	// maxReqsPerTick allows (a request-throughput cap, not input HaltCaps).
+	HaltEffects
 )
 
 // EffectReasonOrphaned marks an EffectDone synthesized by boot reconciliation for

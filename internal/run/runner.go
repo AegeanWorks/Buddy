@@ -111,10 +111,13 @@ func (r *Runner) Tick(now time.Time) error {
 	if r.cfg.MaxLogBytes > 0 && r.store.Bytes() >= r.cfg.MaxLogBytes {
 		return r.halt(core.HaltBudget, "log size cap reached", now)
 	}
-	start := time.Now()
+	start := r.clk.Now()
 	if r.sess.St.Mode == core.ModeAwake && r.sess.St.TickCount > 0 && !r.last.IsZero() {
 		gap := now.Sub(r.last)
-		if gap > 2*r.interval {
+		wallGap := time.Duration(now.UnixNano() - r.last.UnixNano())
+		// A wall/monotonic divergence is a system sleep or a wall-clock set, not
+		// a stall: skip the stall diagnostic and let the baseline reset to now.
+		if !clockDiverged(wallGap, gap) && gap > 2*r.interval {
 			r.stalls++
 			// Diagnostic stream only: a stall is a defect to surface, not a state
 			// event (adding a non-state event to the log would break reducer-delta).
@@ -135,17 +138,12 @@ func (r *Runner) Tick(now time.Time) error {
 	evs = append(evs, sensed...)
 	dt := now.Sub(r.last)
 	if dt < 0 {
-		// Backward clock jump: clamp dt to 0. Do not move the reference back, but
-		// a large backward jump (> 1 minute, e.g. NTP correction) rebases to now so
-		// the organism's clock does not stay frozen until wall time catches up.
+		// Backward clock jump: clamp dt to 0 and rebase the shell clock to now so
+		// later ticks measure real dt instead of staying frozen until wall time
+		// catches up (any backward jump, not just > 1 minute).
 		dt = 0
-		if r.last.Sub(now) > time.Minute {
-			r.last = now
-		}
 	}
-	if !now.Before(r.last) {
-		r.last = now
-	}
+	r.last = now
 	evs = append(evs, core.Tick{Ts: now.UnixMilli(), Dt: int64(dt)})
 
 	// Stage the fold first (no mutation), append durably, then commit: a failed
@@ -174,7 +172,7 @@ func (r *Runner) Tick(now time.Time) error {
 		return fmt.Errorf("halted: %s", reason)
 	}
 	if len(reqs) > 1 {
-		return r.halt(core.HaltCaps, "too many effects in one tick", now)
+		return r.halt(core.HaltEffects, "too many effects in one tick", now)
 	}
 	for _, req := range reqs {
 		if err := r.gov.Allow(req, now); err != nil {
@@ -220,7 +218,15 @@ func (r *Runner) Tick(now time.Time) error {
 		}
 		r.sess.Commit(nextSt)
 	}
-	return r.observeBudget(time.Since(start), now)
+	return r.observeBudget(r.clk.Now().Sub(start), now)
+}
+
+// clockDiverged reports whether the wall and monotonic intervals between two
+// samples disagree by more than a second (system sleep or a wall-clock set).
+// Synthetic test clocks carry no monotonic reading, so both intervals match.
+func clockDiverged(wall, mono time.Duration) bool {
+	d := wall - mono
+	return d > time.Second || d < -time.Second
 }
 
 // observeBudget is the degradation ladder: a tick whose work exceeded the budget
@@ -228,6 +234,10 @@ func (r *Runner) Tick(now time.Time) error {
 // analysis -> halt); healthy ticks walk back down after DegradeRecoverTicks in a
 // row, logging Recovered. It is reversible and never silent.
 func (r *Runner) observeBudget(work time.Duration, now time.Time) error {
+	if work > 100*time.Millisecond {
+		fmt.Fprintf(os.Stderr, "warning: slow tick %s (>100ms) at tick %d\n",
+			work.Round(time.Millisecond), r.sess.St.TickCount)
+	}
 	budget := r.workBudget
 	if budget == 0 {
 		budget = r.interval
@@ -271,58 +281,62 @@ func (r *Runner) NoteScheduleLag(late, budget time.Duration, now time.Time) erro
 }
 
 // trip logs a BudgetTrip and climbs one rung; reaching level 4 halts.
+// The counter-only BudgetTrip and the rung-changing reaction ride in ONE
+// fsynced group, so a crash or append failure cannot persist a trip without
+// the coalesce/disable/halt response it triggered.
 func (r *Runner) trip(work, budget time.Duration, reason string, now time.Time) error {
-	if err := r.logEvent(core.BudgetTrip{
+	tripEv := core.BudgetTrip{
 		WorkMs:   work.Milliseconds(),
 		BudgetMs: budget.Milliseconds(),
-	}, now); err != nil {
-		return err
 	}
 	if r.degradeLevel >= maxDegradeLevel {
 		// Rung 4 is terminal until rescued: enforce the halt if a resume lifted the
-		// mode without lowering the rung.
+		// mode without lowering the rung. Keep trip + halt in one group.
 		if r.sess.St.Mode != core.ModeHalt {
-			return r.halt(core.HaltBudget, "degradation ladder at rung 4", now)
+			evs := []core.Event{tripEv, core.Halted{Reason: core.HaltBudget}}
+			if err := r.logEvents(evs); err != nil {
+				return fmt.Errorf("append rung-4 halt: %w", err)
+			}
+			return fmt.Errorf("halted: degradation ladder at rung 4 (%s)", reasonString(core.HaltBudget))
 		}
-		return nil
+		return r.logEvent(tripEv, now)
 	}
 	r.healthyTicks = 0
 	next := r.degradeLevel + 1
+	degraded := core.Degraded{Level: uint8(next), SinceMs: now.UnixMilli(), Reason: reason}
 	if next >= maxDegradeLevel {
-		// Degraded{4} folds Mode=Halt in the reducer, so halt() would see an
-		// already-halted organism and skip the terminal record. Append the rung-4
-		// Degraded and Halted{HaltBudget} as ONE fsynced group instead.
-		evs := []core.Event{
-			core.Degraded{Level: uint8(next), SinceMs: now.UnixMilli(), Reason: reason},
-			core.Halted{Reason: core.HaltBudget},
-		}
-		nextSt, em, _ := r.sess.Preview(evs)
-		if err := r.store.AppendGroup(evs, em, true); err != nil {
+		// Degraded{4} folds Mode=Halt in the reducer; trip, Degraded and the
+		// terminal Halted record are one fsynced group.
+		evs := []core.Event{tripEv, degraded, core.Halted{Reason: core.HaltBudget}}
+		if err := r.logEvents(evs); err != nil {
 			return fmt.Errorf("append rung-4 halt: %w", err)
 		}
-		r.sess.Commit(nextSt)
 		r.degradeLevel = next
 		return fmt.Errorf("halted: degradation ladder reached halt (%s)", reasonString(core.HaltBudget))
 	}
-	if err := r.logEvent(core.Degraded{
-		Level:   uint8(next),
-		SinceMs: now.UnixMilli(),
-		Reason:  reason,
-	}, now); err != nil {
-		return err
+	if err := r.logEvents([]core.Event{tripEv, degraded}); err != nil {
+		return fmt.Errorf("append ladder trip: %w", err)
 	}
 	r.degradeLevel = next
 	return nil
 }
 
-// logEvent appends a shell-originated event as its own fsynced group and folds it
-// (and anything it emits) into the live session so live state matches the log.
-func (r *Runner) logEvent(ev core.Event, now time.Time) error {
-	nextSt, em, _ := r.sess.Preview([]core.Event{ev})
-	if err := r.store.AppendGroup([]core.Event{ev}, em, true); err != nil {
-		return fmt.Errorf("append %s: %w", ev.Kind(), err)
+// logEvents appends shell-originated events as one fsynced group and folds them
+// (and anything they emit) into the live session so live state matches the log.
+func (r *Runner) logEvents(evs []core.Event) error {
+	nextSt, em, _ := r.sess.Preview(evs)
+	if err := r.store.AppendGroup(evs, em, true); err != nil {
+		return err
 	}
 	r.sess.Commit(nextSt)
+	return nil
+}
+
+// logEvent appends a single shell-originated event as its own fsynced group.
+func (r *Runner) logEvent(ev core.Event, now time.Time) error {
+	if err := r.logEvents([]core.Event{ev}); err != nil {
+		return fmt.Errorf("append %s: %w", ev.Kind(), err)
+	}
 	return nil
 }
 
@@ -355,6 +369,8 @@ func reasonString(r core.HaltReason) string {
 		return "killswitch"
 	case core.HaltPerceive:
 		return "perceive"
+	case core.HaltEffects:
+		return "effects"
 	default:
 		return "unknown"
 	}
@@ -365,10 +381,10 @@ func (r *Runner) render(req core.EffectRequested, now time.Time) string {
 	ts := now.UTC().Format(time.RFC3339)
 	switch req.KindName {
 	case "noticed":
-		return fmt.Sprintf("%s | noticed %s | felt energy=%.2f curiosity=%.2f | chose noticed | because novel item\n",
+		return fmt.Sprintf("%s | noticed %s | felt energy_deficit=%.2f curiosity_deficit=%.2f | chose noticed | because novel item\n",
 			ts, shortHash(st.LastNoticed), st.Energy.Deficit, st.Curiosity.Deficit)
 	case "self":
-		return fmt.Sprintf("%s | noticed self | felt energy=%.2f curiosity=%.2f | chose self | because idle\n",
+		return fmt.Sprintf("%s | noticed self | felt energy_deficit=%.2f curiosity_deficit=%.2f | chose self | because idle\n",
 			ts, st.Energy.Deficit, st.Curiosity.Deficit)
 	default:
 		return fmt.Sprintf("%s | journal %s\n", ts, req.ID)

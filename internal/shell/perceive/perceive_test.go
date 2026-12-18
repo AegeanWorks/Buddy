@@ -193,6 +193,25 @@ func TestSenseRedactionFlagsSecretsAndStripsControlChars(t *testing.T) {
 	}
 }
 
+// Unicode C1 controls and format/bidi controls must be stripped from the
+// in-memory preview while printable non-ASCII text is preserved.
+func TestSensePreviewStripsUnicodeControls(t *testing.T) {
+	w := world(t)
+	content := "ok café\u009b\u202e\u202d\u0085 end"
+	if err := os.WriteFile(filepath.Join(w, "inbox", "uni.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ev := perceive.New(w, config.Default()).Sense()[0].(core.Perceived)
+	for _, bad := range []rune{0x9b, 0x202e, 0x202d, 0x85} {
+		if strings.ContainsRune(ev.Preview, bad) {
+			t.Fatalf("preview kept control U+%04X: %q", bad, ev.Preview)
+		}
+	}
+	if !strings.Contains(ev.Preview, "ok café") || !strings.Contains(ev.Preview, "end") {
+		t.Fatalf("preview lost printable text: %q", ev.Preview)
+	}
+}
+
 func TestSensePreviewCapped(t *testing.T) {
 	w := world(t)
 	cfg := config.Default()

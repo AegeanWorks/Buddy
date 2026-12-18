@@ -247,9 +247,12 @@ func scanLog(data []byte) (recs []Sequenced, lastSeq uint64, lastHash string, to
 	return recs, lastSeq, lastHash, 0, nil
 }
 
-// AppendGroup appends every record of a group in ONE write so a crash mid-group
-// cannot leave a half-written group, and advances lastSeq/lastHash/bytes only
-// after the write succeeded. fsync=true makes the group durable before return.
+// AppendGroup appends every record of a group in one Write and advances
+// lastSeq/lastHash/bytes only after the write succeeded; fsync=true makes the
+// group durable before return. A process crash after the write returns leaves
+// the group intact; a power loss mid-write can still persist a valid prefix of
+// the group (Open cuts a torn/corrupt tail, and semantic halt prefixes still
+// fold to Halt — full group framing is deferred, see LAB Run 24).
 func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
 	if s.poisoned {
 		return fmt.Errorf("store poisoned: a previous write failed or was partial")

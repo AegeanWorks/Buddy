@@ -41,11 +41,13 @@ type Config struct {
 	MaxLineLen      int   `json:"max_line_len"`
 	ParseMs         int   `json:"parse_ms"`
 	EffectsPerMin   int   `json:"effects_per_min"`
-	TickCapPerSec   int   `json:"tick_cap_per_sec"`
+	TickCapPerSec   int   `json:"tick_cap_per_sec"` // max processed ticks/s; clamps the run cadence
 	MaxLogBytes     int64 `json:"max_log_bytes"`
 
-	DtCapNs   int64 `json:"dt_cap_ns"`
-	SeedNotes int   `json:"seed_notes"`
+	DtCapNs int64 `json:"dt_cap_ns"`
+	// SeedNotes is the number of first-run notes init writes into world/notes/
+	// (never world/inbox/, so they do not fire back-to-back notices).
+	SeedNotes int `json:"seed_notes"`
 
 	// Self-tuning (P8: operator-set bounds the organism cannot widen).
 	NoticeThrMin float64 `json:"notice_thr_min"`

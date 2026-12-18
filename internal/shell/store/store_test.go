@@ -270,7 +270,9 @@ func readPID(t *testing.T, path string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	s := strings.TrimSpace(string(b))
+	s = strings.TrimPrefix(s, "v1:")
+	n, err := strconv.Atoi(s)
 	if err != nil {
 		t.Fatalf("lock %s has no valid pid: %q (%v)", path, b, err)
 	}

@@ -9,26 +9,44 @@ import (
 	"buddy/internal/shell/store"
 )
 
-// Reconcile appends and reduces any orphan-recovery events. Returns how many
-// effects were reconciled and how many were recovered vs orphaned.
+// Orphan is one planned effect that reconciliation declared lost.
+type Orphan struct {
+	ID   string
+	Path string
+}
+
+// Result summarizes a reconciliation pass.
+type Result struct {
+	Recovered int
+	Orphaned  int
+	Denied    bool
+	Orphans   []Orphan
+}
+
+// Reconcile appends and reduces any orphan-recovery events. The Result reports
+// how many effects were reconciled and which were recovered vs orphaned (with
+// the orphaned ids/paths and whether confinement denied a path).
 //
 // All recovery events are folded and appended as ONE fsynced group, so a crash
 // mid-reconciliation cannot leave a partially recovered set.
-func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check boot.ArtifactChecker) (recovered, orphaned int, err error) {
+func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check boot.ArtifactChecker) (Result, error) {
+	res := Result{}
 	recs, denied := boot.RecoverOrphans(events, check)
+	res.Denied = denied
 	if len(recs) == 0 {
-		return 0, 0, nil
+		return res, nil
 	}
 	for _, e := range recs {
 		if d, ok := e.(core.EffectDone); ok {
 			if d.OK {
-				recovered++
+				res.Recovered++
 			} else {
-				orphaned++
+				res.Orphaned++
+				res.Orphans = append(res.Orphans, Orphan{ID: d.ID, Path: d.Path})
 			}
 		}
 	}
-	if orphaned > 0 {
+	if res.Orphaned > 0 {
 		// A planned effect whose artifact is missing/mismatched must not continue
 		// silently: halting is part of the same fsynced recovery group. A
 		// confinement denial (tampered/escaping path) is logged as HaltVeto,
@@ -41,8 +59,8 @@ func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check
 	}
 	nextSt, em, _ := sess.Preview(recs)
 	if err := s.AppendGroup(recs, em, true); err != nil {
-		return recovered, orphaned, err
+		return res, err
 	}
 	sess.Commit(nextSt)
-	return recovered, orphaned, nil
+	return res, nil
 }

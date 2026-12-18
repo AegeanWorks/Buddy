@@ -93,8 +93,8 @@ func Render(f Facts, cfg config.Config) string {
 	fmt.Fprintf(&b, "Buddy %s (%s)\n", f.OrganismID, f.SoftIdentity)
 	fmt.Fprintf(&b, "  lived: %d ticks (~%s), %d sleeps, %d journals kept, %d novelties ignored\n",
 		f.TicksLived, fmtDur(f.LivedSeconds), f.Sleeps, f.Journals, f.IgnoredNovel)
-	fmt.Fprintf(&b, "  now:   mode=%s energy=%.2f curiosity=%.2f\n", f.Mode, f.Energy, f.Curiosity)
-	fmt.Fprintf(&b, "  like:  sleeps at energy>%.2f, notices at salience>=%.2f, time_scale=%.0f\n",
+	fmt.Fprintf(&b, "  now:   mode=%s energy_deficit=%.2f curiosity_deficit=%.2f\n", f.Mode, f.Energy, f.Curiosity)
+	fmt.Fprintf(&b, "  like:  sleeps at energy_deficit>%.2f, notices at salience>=%.2f, time_scale=%.0f\n",
 		cfg.EnergySleepAt, f.NoticeThrNow, cfg.TimeScale)
 	fmt.Fprintf(&b, "  next:  %s in %s (%s)\n", f.NextAction, eta(f.NextETASeconds), f.NextReason)
 	state := "ALIVE"

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -50,19 +51,58 @@ func hinted(err error, fix string) error {
 	return hintError{msg: err.Error(), fix: fix}
 }
 
-// newFlagSet builds a subcommand FlagSet whose -h/--help goes to stdout (like
-// top-level --help) instead of the flag package's default stderr dump.
-func newFlagSet(name string) *flag.FlagSet {
-	fs := flag.NewFlagSet(name, flag.ExitOnError)
-	fs.Usage = func() {
-		// Help goes to stdout (like top-level --help); parse errors stay on stderr.
-		prev := fs.Output()
-		fs.SetOutput(os.Stdout)
-		fmt.Fprintf(os.Stdout, "usage: buddy %s [flags]\n", name)
-		fs.PrintDefaults()
-		fs.SetOutput(prev)
+// deadSealError explains how to recover from a sealed (Dead) state dir: start a
+// fresh organism in the same dir (archiving the old log) or choose a new dir.
+func deadSealError(p *paths) error {
+	return hinted(
+		fmt.Errorf("this organism is sealed (Dead); it cannot be resumed or run again"),
+		fmt.Sprintf("start over with `buddy init -dir %s --force` (archives the sealed log and creates a fresh organism), or point -dir at a new directory", p.dir),
+	)
+}
+
+// bootOrphanError reports a halt that boot reconciliation just created (a
+// planned effect without its terminal record). The caller must NOT silently
+// clear it in the same command; investigating first, a second `buddy resume`
+// clears the persisted halt.
+func bootOrphanError(res bootrec.Result) error {
+	reason := "append"
+	if res.Denied {
+		reason = "veto"
 	}
+	parts := make([]string, 0, len(res.Orphans))
+	for _, o := range res.Orphans {
+		if o.Path != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s)", o.ID, o.Path))
+		} else {
+			parts = append(parts, o.ID)
+		}
+	}
+	return hinted(
+		fmt.Errorf("boot reconciliation halted the organism: %d orphaned effect(s): %s", res.Orphaned, strings.Join(parts, ", ")),
+		fmt.Sprintf("investigate the missing/conflicting/denied journal artifact(s) first, then run `buddy resume` again (halt reason: %s)", reason),
+	)
+}
+
+// errHelp is returned by parseArgs when -h/--help was requested; main exits 0
+// (the per-command usage has already been printed to stdout).
+var errHelp = errors.New("help requested")
+
+// newFlagSet builds a subcommand FlagSet that reports help/usage errors back to
+// parseArgs instead of calling os.Exit: help goes to stdout (exit 0) and flag
+// errors become the standard usage-error triad (exit 2).
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
 	return fs
+}
+
+func printFlagUsage(fs *flag.FlagSet) {
+	fmt.Fprintf(os.Stdout, "usage: buddy %s [flags]\n", fs.Name())
+	prev := fs.Output()
+	fs.SetOutput(os.Stdout)
+	fs.PrintDefaults()
+	fs.SetOutput(prev)
 }
 
 func main() {
@@ -99,6 +139,9 @@ func main() {
 		usageErr()
 		os.Exit(2)
 	}
+	if errors.Is(err, errHelp) {
+		return
+	}
 	if err != nil {
 		var ue usageError
 		if errors.As(err, &ue) {
@@ -120,7 +163,11 @@ func main() {
 // `run ticks 100` would otherwise silently become an indefinite run).
 func parseArgs(fs *flag.FlagSet, args []string) error {
 	if err := fs.Parse(args); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			printFlagUsage(fs)
+			return errHelp
+		}
+		return usagef("%v", err)
 	}
 	if fs.NArg() != 0 {
 		return usagef("unexpected arguments %v (flags use -name value)", fs.Args())
@@ -133,7 +180,7 @@ func usageErr() { fmt.Fprint(os.Stderr, usageText) }
 
 const usageText = `buddy <command> [flags]
 
-  init       create state dir, genesis, world dirs
+  init       create state dir, genesis, world dirs, seed notes (--force archives an existing log)
   run        the living tick (-ticks N stops resumable; Ctrl-C seals Dead permanently)
   resume     operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead)
   status     liveness verdict + folded state (one human signal first)
@@ -174,9 +221,49 @@ func addPathFlags(fs *flag.FlagSet) *paths {
 	return p
 }
 
+// effectiveInterval resolves the run-loop cadence: default 500 ms, clamped to
+// the immutable config's tick_cap_per_sec (the max processed ticks/s) so a small
+// -interval coalesces instead of exceeding the cap.
+func effectiveInterval(cfg config.Config, requested time.Duration) time.Duration {
+	if requested <= 0 {
+		requested = 500 * time.Millisecond
+	}
+	if cfg.TickCapPerSec > 0 {
+		if min := time.Second / time.Duration(cfg.TickCapPerSec); requested < min {
+			return min
+		}
+	}
+	return requested
+}
+
+// seedWorldNotes writes the first-run notes into world/notes (never inbox), so
+// the seed material does not fire back-to-back notices. Existing files are left
+// untouched so a re-run or pre-populated notes/ is not clobbered.
+func seedWorldNotes(world, orgID, softIdentity string, n int) error {
+	notes := filepath.Join(world, "notes")
+	if err := os.MkdirAll(notes, 0o755); err != nil {
+		return err
+	}
+	writeIfAbsent := func(name, content string) error {
+		p := filepath.Join(notes, name)
+		if _, err := os.Stat(p); err == nil {
+			return nil
+		}
+		return os.WriteFile(p, []byte(content), 0o644)
+	}
+	for i := 1; i <= n; i++ {
+		if err := writeIfAbsent(fmt.Sprintf("note-%d.md", i),
+			fmt.Sprintf("first-run note %d of %d for %s\n", i, n, softIdentity)); err != nil {
+			return err
+		}
+	}
+	return writeIfAbsent("self.md", fmt.Sprintf("# self\norganism_id: %s\nsoft_identity: %s\n", orgID, softIdentity))
+}
+
 func doInit(args []string) error {
 	fs := newFlagSet("init")
 	p := addPathFlags(fs)
+	force := fs.Bool("force", false, "archive the existing log and start a fresh organism")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -200,6 +287,18 @@ func doInit(args []string) error {
 	if err != nil {
 		return err
 	}
+	archived := ""
+	if *force {
+		old := eventsPath(p.dir)
+		if _, serr := os.Stat(old); serr == nil {
+			archived = fmt.Sprintf("%s.sealed-%d", old, time.Now().UnixNano())
+			if err := os.Rename(old, archived); err != nil {
+				return fmt.Errorf("archive %s: %w", old, err)
+			}
+		} else if !os.IsNotExist(serr) {
+			return serr
+		}
+	}
 	s, evs, err := store.Open(eventsPath(p.dir))
 	if err != nil {
 		return err
@@ -220,8 +319,23 @@ func doInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.AppendGroup([]core.Event{core.Genesis{OrganismID: id, SoftIdentity: "curious", ConfigHash: cfgHash}}, nil, true); err != nil {
+	const softIdentity = "curious"
+	if err := s.AppendGroup([]core.Event{core.Genesis{OrganismID: id, SoftIdentity: softIdentity, ConfigHash: cfgHash}}, nil, true); err != nil {
 		return err
+	}
+	// A torn first record can be cut before any valid Genesis exists; record the
+	// sanctioned cut right after the fresh Genesis so it is part of the history.
+	if removed := s.TruncatedBytes(); removed > 0 {
+		ev := core.LogTruncated{BytesRemoved: removed, ResumedAtSeq: s.LastSeq() + 1}
+		if err := s.AppendGroup([]core.Event{ev}, nil, true); err != nil {
+			return err
+		}
+	}
+	if err := seedWorldNotes(p.world, id, softIdentity, cfg.SeedNotes); err != nil {
+		return err
+	}
+	if archived != "" {
+		fmt.Printf("archived previous log to %s\n", archived)
 	}
 	fmt.Printf("initialized organism %s\n", id)
 	return nil
@@ -283,42 +397,44 @@ func lastSeq(recs []store.Sequenced) uint64 {
 
 // loadWrite opens the store for writing, replays, and reconciles orphan effects.
 // The caller MUST hold the state-dir lock first (reconcile appends records).
-func loadWrite(p *paths) (config.Config, core.State, *store.Store, error) {
+func loadWrite(p *paths) (config.Config, core.State, *store.Store, bootrec.Result, error) {
 	cfg := config.Default()
 	s, evs, err := store.Open(eventsPath(p.dir))
 	if err != nil {
-		return cfg, core.State{}, nil, err
+		return cfg, core.State{}, nil, bootrec.Result{}, err
 	}
 	if len(evs) == 0 {
 		s.Close()
-		return cfg, core.State{}, nil, fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
-	}
-	if err := checkConfigHash(cfg, evs); err != nil {
-		s.Close()
-		return cfg, core.State{}, nil, err
+		return cfg, core.State{}, nil, bootrec.Result{}, fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
 	}
 	st, _, _ := core.Reduce(cfg, core.NewState(), evs)
 
 	sess := session.New(cfg, st)
 	// A torn/corrupt tail was cut off by store.Open: log the one sanctioned cut
-	// (LogTruncated) so the cut itself is part of the valid history.
+	// (LogTruncated) BEFORE any later check can fail (e.g. a config-hash mismatch)
+	// so the cut itself is part of the valid history.
 	if removed := s.TruncatedBytes(); removed > 0 {
 		ev := core.LogTruncated{BytesRemoved: removed, ResumedAtSeq: s.LastSeq() + 1}
 		nextSt, em, _ := sess.Preview([]core.Event{ev})
 		if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
 			s.Close()
-			return cfg, core.State{}, nil, err
+			return cfg, core.State{}, nil, bootrec.Result{}, err
 		}
 		sess.Commit(nextSt)
+	}
+	if err := checkConfigHash(cfg, evs); err != nil {
+		s.Close()
+		return cfg, core.State{}, nil, bootrec.Result{}, err
 	}
 
 	// Reconcile effects planned but never confirmed (crash between effect and
 	// append), by checking the artifact against its planned hash.
-	if _, _, err := bootrec.Reconcile(sess, s, evs, func(path, hash string) (bool, bool) { return effect.ArtifactCheck(p.world, path, hash) }); err != nil {
+	bootRes, err := bootrec.Reconcile(sess, s, evs, func(path, hash string) (bool, bool) { return effect.ArtifactCheck(p.world, path, hash) })
+	if err != nil {
 		s.Close()
-		return cfg, core.State{}, nil, err
+		return cfg, core.State{}, nil, bootrec.Result{}, err
 	}
-	return cfg, sess.St, s, nil
+	return cfg, sess.St, s, bootRes, nil
 }
 
 func doStatus(args []string) error {
@@ -414,15 +530,21 @@ func doSimulate(args []string) error {
 	}
 	defer lock.Release()
 
-	cfg, st, s, err := loadWrite(p)
+	cfg, st, s, bootRes, err := loadWrite(p)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	if st.Dead {
-		return fmt.Errorf("this organism is sealed (Dead); init a fresh state dir to start a new one")
+		return deadSealError(p)
+	}
+	if bootRes.Recovered > 0 {
+		fmt.Fprintf(os.Stderr, "boot reconciliation recovered %d planned effect(s)\n", bootRes.Recovered)
 	}
 	if st.Mode == core.ModeHalt {
+		if bootRes.Orphaned > 0 {
+			return bootOrphanError(bootRes)
+		}
 		return fmt.Errorf("organism is halted; run `buddy resume` before simulating")
 	}
 
@@ -496,21 +618,28 @@ func doRun(args []string) error {
 	}
 	defer lock.Release()
 
-	cfg, st, s, err := loadWrite(p)
+	cfg, st, s, bootRes, err := loadWrite(p)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	if st.Dead {
-		return fmt.Errorf("this organism is sealed (Dead); init a fresh state dir to start a new one")
+		return deadSealError(p)
+	}
+	if bootRes.Recovered > 0 {
+		fmt.Fprintf(os.Stderr, "boot reconciliation recovered %d planned effect(s)\n", bootRes.Recovered)
 	}
 	if st.Mode == core.ModeHalt {
+		if bootRes.Orphaned > 0 {
+			return bootOrphanError(bootRes)
+		}
 		return fmt.Errorf("organism is halted; run `buddy resume` before running")
 	}
 
+	tickEvery := effectiveInterval(cfg, *interval)
 	sess := session.New(cfg, st)
 	r := run.New(cfg, sess, s, p.world, clock.Real())
-	r.SetInterval(*interval)
+	r.SetInterval(tickEvery)
 
 	// Boot briefing: the first event after replay, so cold start is deterministic.
 	brief := core.Briefing{OrganismID: st.OrganismID}
@@ -519,17 +648,13 @@ func doRun(args []string) error {
 		return err
 	}
 	sess.Commit(nextSt)
-	fmt.Fprintf(os.Stderr, "Buddy %s awake. mode=%d energy=%.2f curiosity=%.2f\n",
+	fmt.Fprintf(os.Stderr, "Buddy %s awake. mode=%d energy_deficit=%.2f curiosity_deficit=%.2f\n",
 		st.OrganismID, sess.St.Mode, sess.St.Energy.Deficit, sess.St.Curiosity.Deficit)
 	fmt.Fprintln(os.Stderr, selfmodel.Render(selfmodel.Describe(cfg, sess.St, s.LastSeq()), cfg))
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
 	defer signal.Stop(stop)
-	tickEvery := *interval
-	if tickEvery <= 0 {
-		tickEvery = 500 * time.Millisecond
-	}
 	// Timer-based grid (not time.Ticker): a Ticker silently drops ticks when the
 	// loop falls behind; here a missed grid slot is logged as a visible BudgetTrip
 	// and the grid resyncs, so no backlog and no drift.
@@ -570,7 +695,9 @@ func doRun(args []string) error {
 				if err := r.NoteScheduleLag(late, cadence, now); err != nil {
 					if strings.HasPrefix(err.Error(), "halted:") {
 						// Rung-4 halt via scheduler lag is a clean terminal exit too.
-						_ = shutdown(false)
+						if serr := shutdown(false); serr != nil {
+							return serr
+						}
 						return hinted(err, "clear the cause, then run `buddy resume` and retry.")
 					}
 					return err
@@ -580,7 +707,9 @@ func doRun(args []string) error {
 				if strings.HasPrefix(err.Error(), "halted:") {
 					// A halt is a clean terminal exit: log the ResumeNote and tell the
 					// operator the real recovery (clear the cause, then resume).
-					_ = shutdown(false)
+					if serr := shutdown(false); serr != nil {
+						return serr
+					}
 					return hinted(err, "clear the cause (e.g. remove the oversized inbox file or fix I/O), then run `buddy resume` and retry.")
 				}
 				return err
@@ -753,13 +882,22 @@ func doResume(args []string) error {
 	}
 	defer lock.Release()
 
-	cfg, st, s, err := loadWrite(p)
+	cfg, st, s, bootRes, err := loadWrite(p)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	if st.Dead {
-		return fmt.Errorf("this organism is sealed (Dead); cannot resume - init a fresh state dir")
+		return deadSealError(p)
+	}
+	if bootRes.Recovered > 0 {
+		fmt.Fprintf(os.Stderr, "boot reconciliation recovered %d planned effect(s)\n", bootRes.Recovered)
+	}
+	if bootRes.Orphaned > 0 {
+		// Boot reconciliation just created this halt in the same command; do not
+		// clear it silently. A second `buddy resume` (after investigating) clears
+		// the persisted halt normally.
+		return bootOrphanError(bootRes)
 	}
 	if st.Mode != core.ModeHalt {
 		fmt.Println("not halted; nothing to resume")

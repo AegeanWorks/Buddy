@@ -9,6 +9,7 @@ import (
 	"buddy/internal/attention"
 	"buddy/internal/config"
 	"buddy/internal/drives"
+	"buddy/internal/machine"
 )
 
 const (
@@ -19,6 +20,15 @@ const (
 	noveltyHalfLifeS    = 3600.0
 	curiositySatisfyAmt = 0.3
 )
+
+// modeNext routes every Mode transition through the explicit ordered table in
+// internal/machine, the single source of truth for mode changes.
+func modeNext(from Mode, trig machine.Trigger) Mode {
+	if to, ok := machine.Next(machine.Mode(from), trig); ok {
+		return Mode(to)
+	}
+	return from
+}
 
 func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectRequested) {
 	// Copy-on-write clone: scalar fields are copied with the struct value; the
@@ -239,7 +249,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					s.Energy.Deficit, s.Curiosity.Deficit, dtSec,
 					cfg.EnergyRate, cfg.CuriosityRate, cfg.TimeScale)
 				if s.Energy.Deficit > cfg.EnergySleepAt {
-					s.Mode = ModeAsleep
+					s.Mode = modeNext(s.Mode, machine.TrigEnergyHigh)
 					s.AsleepSeconds = 0
 					s.SleepCount++
 					s.LastAction = ActionSleep
@@ -253,7 +263,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// Wake when rested OR when the max-sleep watchdog fires — it can never
 				// sleep forever, even if the restore rate is misconfigured to zero.
 				if s.Energy.Deficit <= cfg.WakeThreshold || s.AsleepSeconds >= float64(cfg.MaxSleepS) {
-					s.Mode = ModeAwake
+					trig := machine.TrigEnergyLow
+					if s.Energy.Deficit > cfg.WakeThreshold {
+						trig = machine.TrigMaxSleep
+					}
+					s.Mode = modeNext(s.Mode, trig)
 					s.AsleepSeconds = 0
 					emit(Wake{Cause: CauseScheduled})
 				}
@@ -301,16 +315,13 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Wake:
-			if s.Mode == ModeAsleep {
-				s.Mode = ModeAwake
-			}
+			// Replay-stable record of the Asleep -> Awake edge (table no-op otherwise).
+			s.Mode = modeNext(s.Mode, machine.TrigEnergyLow)
 
 		case Slept:
 			// Replay-stable: entering sleep is already applied on the Tick that
 			// emitted this; folding the record itself must not double-count.
-			if s.Mode == ModeAwake {
-				s.Mode = ModeAsleep
-			}
+			s.Mode = modeNext(s.Mode, machine.TrigEnergyHigh)
 
 		case ParamTuned:
 			// Replay-stable: the tuning itself was applied inline on the Tick that
@@ -330,13 +341,16 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Resume:
-			// Resume exits Halt only: a sealed (Dead) organism is terminal and can
-			// never be revived by a resume event. It also lowers the degradation
-			// ladder so a resumed organism starts healthy (a rung-4 halt cannot be
-			// bypassed by leaving DegLevel at 4).
-			if s.Mode == ModeHalt && !s.Dead {
-				s.Mode = ModeAwake
-				s.DegLevel = 0
+			// Resume leaves Halt only: a sealed (Dead) organism is terminal and can
+			// never be revived by a resume event. The table has no Awake/Asleep
+			// resume row, so modeNext keeps the mode there. It also lowers the
+			// degradation ladder only when leaving Halt so a resumed organism starts
+			// healthy (a rung-4 halt cannot be bypassed by leaving DegLevel at 4).
+			if !s.Dead {
+				if s.Mode == ModeHalt {
+					s.DegLevel = 0
+				}
+				s.Mode = modeNext(s.Mode, machine.TrigResume)
 			}
 
 		case Halted:
@@ -349,7 +363,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.ResumeNotes++
 
 		case Dead:
-			s.Mode = ModeHalt
+			s.Mode = modeNext(s.Mode, machine.TrigHalt)
 			s.Dead = true
 			s.PredPending = false
 
@@ -404,7 +418,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 // live failed effect, rung-4 degradation) leaves identical state: Halt mode and
 // no stale pending forecast (an operator halt is not a missed prediction).
 func (s *State) enterHalt() {
-	s.Mode = ModeHalt
+	s.Mode = modeNext(s.Mode, machine.TrigHalt)
 	s.PredPending = false
 }
 

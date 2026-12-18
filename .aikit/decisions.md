@@ -16,14 +16,15 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-6 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+9 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **git** (1): 5
-- **other** (2): 3, 6
+- **ledger** (1): 8
+- **other** (3): 3, 6, 7
 - **security** (1): 4
-- **state** (2): 1, 2
+- **state** (3): 1, 2, 9
 
 <!-- adr-index:end -->
 
@@ -68,3 +69,24 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: The v1 implementation diverges deliberately from several details of the scratch plan sketch while keeping its invariants
 - **Decision**: Novelty is binary with a bounded LRU Seen set instead of age-decayed seenness; the run loop uses a resyncing timer grid, not time.Ticker; idle window defaults 150-220s; no curiosity idle decay; ModeHalt returns an error and buddy resume is the explicit exit; Ctrl-C seals Dead while -ticks N is resumable; ParseMs is declared but not enforced; v1 stops on foreground os.Interrupt only
 - **Consequences**: Deviations are recorded in LAB.md as the accepted register; age-decay helpers remain unused; kill-file/poll fallback, max-halt watchdog and log compaction stay B-tier
+
+### ADR-007: Mode transitions route through internal/machine; init seeds first-run notes
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: Plan §3 requires an explicit ordered mode transition table (Awake/Asleep/Halt, sealed Dead, watchdog wake, Resume only from Halt), and the v1 first-run requirement seeds world/notes with SeedNotes notes + self.md rather than inbox; the machine table was only exercised by its own tests and SeedNotes was validated but inert
+- **Decision**: reducer Mode changes call machine.Next for the energy sleep/wake, watchdog, Halt, Resume, Dead and replay-stable Wake/Slept edges (Dead stays a sealed State flag, never a Mode); doInit writes note-1..N.md + self.md into world/notes (skip existing files) without touching inbox/
+- **Consequences**: Mode changes cannot bypass the table and the full 3x6 trigger grid is tested; fresh worlds carry quiet seed notes and do not fire back-to-back notices; existing logs and ConfigHash are unchanged (struct tags untouched)
+
+### ADR-008: Boot-created orphan halts need a second explicit resume; init --force archives a sealed log
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: `buddy resume` as the first command after a crash would boot-reconcile an orphaned EffectPlanned into a Halt and clear that same Halt in one invocation, hiding the lost/denied journal effect; a Dead-sealed state dir pointed at "init a fresh state dir", which no-ops in the same directory
+- **Decision**: bootrec.Reconcile returns a Result (recovered/orphaned/denied/orphans); loadWrite surfaces it; resume refuses to append Resume when reconciliation created the halt in the same command, reporting the orphaned effect(s) and halt reason (a second resume clears the persisted halt); run/simulate report the boot halt detail; init --force archives events.log to events.log.sealed-<ns> and starts a fresh organism; Dead errors point at the exact --force command
+- **Consequences**: crash recovery cannot silently clear a fresh boot halt; operators get an explicit investigate step; a sealed state dir is recoverable in place without deleting history; existing logs and the record format are unchanged
+
+### ADR-009: Framed lock records, distinct HaltEffects reason, and deficit-labeled drive output
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: The fallback lock publish could leave a crash-partial bare PID that parsed as a different live PID; a maxReqsPerTick violation reused HaltCaps (input caps); and human-facing outputs printed the energy/curiosity deficits under labels that read as levels
+- **Decision**: lock files are written as framed "v1:<pid>\n" records (parseLockPID still accepts legacy bare digits; incomplete framed content fails parsing and takes the age-grace reclaim path; removeOwnLock removes only empty/own prefixes); core.HaltReason gains HaltEffects at the end of the enum for the >1-effect tick path; journal, narrative, self-model and startup lines print energy_deficit/curiosity_deficit
+- **Consequences**: partial fallback lock writes cannot be mistaken for another PID; effect throughput halts are distinguishable from input-cap halts; output labels match the deficit semantics; existing logs decode unchanged (HaltEffects is a new trailing value) and legacy lock files remain reclaimable

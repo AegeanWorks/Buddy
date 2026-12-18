@@ -145,9 +145,9 @@ func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64)
 			case "self":
 				pending[e.ID] = core.ActionSelf
 			default:
-				// Any other journal request still arms its ID so a later OK done is
-				// not silently lost (it counts as a self/journal action).
-				pending[e.ID] = core.ActionSelf
+				// Unknown/forward-incompatible journal kind: do not arm it. The
+				// reducer only emits "noticed"/"self"; an unknown kind must not
+				// count as a self-journal action in the liveness metric.
 			}
 		case core.EffectDone:
 			// Any done settles the pending entry: a failed done must not leave the

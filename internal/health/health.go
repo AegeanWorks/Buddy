@@ -37,15 +37,16 @@ type Report struct {
 
 func isMeaningful(kind string) bool {
 	switch kind {
-	case "EffectDone", "Wake", "Slept":
+	case "EffectDone", "Slept":
 		return true
 	}
 	return false
 }
 
 // Assess computes the verdict. nowMs is the wall clock in ms. A meaningful action
-// is a journal (EffectDone) or a wake; idle is not meaningful, so a process that
-// ticks forever doing nothing reads as ZOMBIE/STALE, not ALIVE.
+// is a completed journal (EffectDone OK) or a sleep transition (Slept); idle and
+// wake records are not actions, so a process that ticks forever doing nothing
+// reads as ZOMBIE/STALE, not ALIVE.
 func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int64) Report {
 	r := Report{}
 	var lastMeaningfulMs int64

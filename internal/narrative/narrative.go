@@ -134,7 +134,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			count, len(wakeSeqs), sleepSeqs[len(sleepSeqs)-1]), sleepSeqs[len(sleepSeqs)-1])
 	}
 	if len(ignoredSeqs) > 0 {
-		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded (e.g. seq %d).", len(ignoredSeqs), ignoredSeqs[0]), ignoredSeqs[0])
+		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded.", len(ignoredSeqs)), ignoredSeqs...)
 	}
 	if len(tunedSeqs) > 0 {
 		thr := core.EffectiveNoticeThr(cfg, st)
@@ -158,7 +158,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		if st.Mode == core.ModeAsleep && p.Action == core.ActionSleep {
 			next = "wake" // asleep: the next meaningful event is the wake
 		}
-		add(fmt.Sprintf("Right now I am %s with energy %.2f and curiosity %.2f; next I expect to %s.",
+		add(fmt.Sprintf("Right now I am %s with energy_deficit %.2f and curiosity_deficit %.2f; next I expect to %s.",
 			mode, st.Energy.Deficit, st.Curiosity.Deficit, next), latestSeq)
 		if st.DegLevel > 0 {
 			add(fmt.Sprintf("I am running degraded at level %d (budget trips so far: %d).", st.DegLevel, st.BudgetTrips), latestSeq)

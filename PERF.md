@@ -81,3 +81,10 @@ the tick budget (was ~35% of the 500 ms heartbeat at 200 files).
   the journal file fsync and a journal-dir fsync; effect-tick wall time is unmeasured
   (the p95<100 ms gate measures fsync-free idle ticks, while the ledger target is
   p50<20 ms).
+- `Seen` LRU re-sight promotion is a linear scan over up to `SeenLRUCap` entries
+  (default 256) per novel re-sight — O(cap), bounded and not a hot path; no map index
+  is kept.
+- `store.Open` / `ReadSequenced` slurp the whole log into memory (`os.ReadFile`
+  plus decoded `[]Sequenced`/`[]core.Event` copies) — several× log size at the
+  64 MiB `MaxLogBytes` cap. Record-by-record streaming is deferred with
+  compaction/snapshot.

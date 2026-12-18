@@ -56,20 +56,20 @@ buddy.exe status -dir state -world world
 `world\journal\` will contain entries like:
 
 ```
-2026-12-14T09:44:16Z | noticed 9f675a796225 | felt energy=0.00 curiosity=0.00 | chose noticed | because novel item
+2026-12-14T09:44:16Z | noticed 9f675a796225 | felt energy_deficit=0.00 curiosity_deficit=0.00 | chose noticed | because novel item
 ```
 
 Idle with an empty inbox long enough and it self-initiates:
 
 ```
-... | noticed self | felt energy=0.12 curiosity=0.30 | chose self | because idle
+... | noticed self | felt energy_deficit=0.12 curiosity_deficit=0.30 | chose self | because idle
 ```
 
 ## Commands
 
 | command | what |
 |---------|------|
-| `init` | create state dir, genesis event, world dirs |
+| `init` | create state dir, genesis event, world dirs, first-run notes (`--force` archives an existing log) |
 | `run` | the living tick (`-ticks N` stops resumable; Ctrl-C seals Dead) |
 | `resume` | operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead) |
 | `status` | liveness verdict + folded state (one human signal first) |
@@ -89,7 +89,6 @@ Buddy/
 ├── assets/
 ├── cmd/
 │   └── buddy/
-├── golden/
 ├── internal/
 │   ├── attention/
 │   ├── boot/
@@ -124,7 +123,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–21):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–29):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -133,7 +132,14 @@ Buddy/
   unavailable/linked inbox fails closed (`Halted{perceive}`), compare-and-remove lock reclaim,
   append-then-commit (`Session.Preview`/`Commit`), store poisoning on failed/short writes,
   copy-on-write reducer clone, CLI exit-code triad (exit 2 usage errors, per-command `-h` on
-  stdout, halt exits write `ResumeNote`), health 1 s skew tolerance.
+  stdout, halt exits write `ResumeNote`), health 1 s skew tolerance; mode transitions route
+  through the explicit ordered table in `internal/machine`, `init` seeds `world/notes/` with
+  `SeedNotes` notes + `self.md` (never `inbox/`), the four plan goldens assert semantic
+  templates/postconditions, a boot-created orphan halt needs a second explicit `resume` (the
+  first reports the orphaned effect and does not clear it), `init --force` archives a sealed
+  log and starts a fresh organism, the run cadence is clamped by `tick_cap_per_sec`, ladder
+  trips append their reaction as one group, lock records are framed `v1:<pid>`, effect-cap
+  halts use `HaltEffects`, and outputs label the drive deficits explicitly.
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
   idempotent effect exists), snapshot/log compaction (boot is fast; capacity trigger near for a
   long-running log), LLM `think` (needs a model), commitment (needs more running data).
@@ -148,6 +154,9 @@ Buddy/
 - **Sandbox** — inbox reads refuse escapes/symlinks; journal writes confined to `world/journal/`.
 - **Idempotent effect** — a journal whose hash already matches is not rewritten.
 - **Aliveness** — `corpse-check` fails a dead and a metronome build, passes the live one.
+- **State machine** — every `Mode` change goes through `internal/machine`'s ordered table
+  (`Awake`/`Asleep`/`Halt`; `Dead` is a sealed flag, never a Mode) and all 18 mode×trigger
+  pairs are exercised.
 
 ## Design notes
 

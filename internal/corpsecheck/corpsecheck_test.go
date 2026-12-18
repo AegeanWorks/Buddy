@@ -1,9 +1,11 @@
 package corpsecheck_test
 
 import (
+	"strings"
 	"testing"
 
 	"buddy/internal/config"
+	"buddy/internal/core"
 	"buddy/internal/corpsecheck"
 )
 
@@ -31,5 +33,30 @@ func TestThreeArmFalsifiability(t *testing.T) {
 	}
 	if metro.Pass {
 		t.Errorf("metronome arm should FAIL, but passed: ent=%.2f /h=%.1f", metro.Entropy, metro.JournalPerHour)
+	}
+}
+
+// A two-type timer with small jitter clears diversity/entropy/rate but its
+// near-regular gaps must still fail the interval-CV gate.
+func TestSmallJitterMetronomeRejected(t *testing.T) {
+	samples := make([]corpsecheck.Sample, 0, 20)
+	ts := int64(0)
+	jitter := []int64{170_000, 190_000, 180_000}
+	for i := 0; i < 20; i++ {
+		act := core.ActionSelf
+		if i%2 == 1 {
+			act = core.ActionSleep
+		}
+		if i > 0 {
+			ts += jitter[(i-1)%len(jitter)]
+		}
+		samples = append(samples, corpsecheck.Sample{Action: act, Mode: core.ModeAwake, TsMs: ts})
+	}
+	v := corpsecheck.Evaluate(samples, 1.0)
+	if v.Pass {
+		t.Fatalf("small-jitter timer metronome must fail; verdict=%+v", v)
+	}
+	if !strings.Contains(strings.Join(v.Reasons, "; "), "metronome signature") {
+		t.Fatalf("expected metronome reason, got %v", v.Reasons)
 	}
 }
