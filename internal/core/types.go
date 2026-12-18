@@ -26,11 +26,15 @@ const (
 	HaltKillSwitch
 	HaltCtxDone
 	HaltSignal
+	// HaltPerceive: the sensing surface is unusable (inbox missing or linked):
+	// fail closed rather than ticking blind with self-journals.
+	HaltPerceive
 )
 
 // EffectReasonOrphaned marks an EffectDone synthesized by boot reconciliation for
-// a planned effect whose artifact is missing. It is non-halting (the live effect
-// never ran); any other failed EffectDone is terminal.
+// a planned effect whose artifact is missing. Every failed EffectDone, including
+// an orphaned one, is terminal on replay (a torn Halted tail must not leave an
+// organism awake after a missing artifact).
 const EffectReasonOrphaned = "orphaned"
 
 // Action is the outcome of one deliberation step.

@@ -5,6 +5,8 @@ package perceive
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -31,11 +33,17 @@ type Perceiver struct {
 	cursor   int    // rotation start for capped scans (fair progress)
 }
 
+// errTooLarge marks a file that exceeded MaxBytesPerFile while being read (it
+// grew between stat and read): handled like a stat-detected oversize input.
+var errTooLarge = errors.New("file exceeds max bytes per file")
+
 func New(world string, cfg config.Config) *Perceiver {
 	inbox := filepath.Join(world, "inbox")
 	root := ""
-	// Refuse a symlinked/junctioned inbox root: it must be a real directory inside
-	// the world (otherwise replacing world/inbox redirects perception elsewhere).
+	// Refuse a linked inbox root: it must be a real directory inside the world
+	// (otherwise replacing world/inbox redirects perception elsewhere). POSIX
+	// symlinks are caught by ModeSymlink; on Windows a junction reports
+	// non-directory in Lstat, so the !IsDir clause rejects it too.
 	if li, err := os.Lstat(inbox); err == nil && li.Mode()&os.ModeSymlink == 0 && li.IsDir() {
 		if r, err := filepath.EvalSymlinks(inbox); err == nil {
 			if w, werr := filepath.EvalSymlinks(world); werr == nil {
@@ -59,16 +67,24 @@ func New(world string, cfg config.Config) *Perceiver {
 // an unchanged file (same size+mtime as when it was last hashed) is skipped
 // WITHOUT opening or hashing it, so steady-state cost is one ReadDir + stats per
 // tick rather than hashing every file every 500ms. FilesPerScan bounds the number
-// of entries EXAMINED (not just emitted), so an inbox of 10k files cannot make a
-// tick unbounded.
+// of entries EXAMINED (not just emitted), so a large inbox cannot make a tick
+// hash unboundedly; listing cost (os.ReadDir + the reap set) is still O(inbox).
 func (p *Perceiver) Sense() []core.Event {
 	inbox := filepath.Join(p.world, "inbox")
-	if p.root == "" || p.cfg.FilesPerScan < 1 {
+	if p.cfg.FilesPerScan < 1 {
 		return nil
+	}
+	if p.root == "" {
+		// Inbox missing or a link/junction (refused by New): fail closed with a
+		// visible halt instead of silently ticking blind.
+		return []core.Event{core.Halted{Reason: core.HaltPerceive}}
 	}
 	entries, err := os.ReadDir(inbox)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
+		}
+		return nil // transient I/O error: retry next tick
 	}
 	var out []core.Event
 	examined := 0
@@ -116,7 +132,22 @@ func (p *Perceiver) Sense() []core.Event {
 			continue
 		}
 		if info.Size() > p.cfg.MaxBytesPerFile {
-			continue
+			// Oversized input is quarantined (moved out of the inbox) and the scan
+			// emits a caps halt, per the input-caps rule; it is never silently
+			// skipped and never read. Confinement runs first so a swapped inbox
+			// root or linked entry can never be renamed out of the world, and the
+			// halt is emitted even if the move fails (fail closed: caps are still
+			// enforced, and the file is retried on the next scan).
+			if full, ok := p.confine(inbox, name); ok && p.quarantine(full, name) {
+				delete(p.sig, name)
+				delete(p.lastHash, name)
+			}
+			out = append(out, core.Halted{Reason: core.HaltCaps})
+			// Stop the scan at the halt: anything sensed after it would be folded
+			// after Mode=Halt and ignored anyway. The cursor advances past this
+			// entry (capped=true) so the next scan resumes after the offender.
+			capped = true
+			break
 		}
 		sig := fileSig{size: info.Size(), mtime: info.ModTime().UnixNano()}
 		if prev, ok := p.sig[name]; ok && prev == sig {
@@ -130,6 +161,17 @@ func (p *Perceiver) Sense() []core.Event {
 		h, preview, sensitive, err := p.hashFile(full)
 		if err != nil {
 			delete(p.sig, name)
+			if errors.Is(err, errTooLarge) {
+				// Grew past the cap between stat and read: same caps path as a
+				// stat-detected oversize file (quarantine + HaltCaps), not a
+				// silent retry.
+				if p.quarantine(full, name) {
+					delete(p.lastHash, name)
+				}
+				out = append(out, core.Halted{Reason: core.HaltCaps})
+				capped = true
+				break
+			}
 			continue
 		}
 		p.sig[name] = sig
@@ -164,6 +206,90 @@ func (p *Perceiver) Sense() []core.Event {
 // confine resolves name within root and refuses escapes, symlinks, junctions, and
 // reparse points. Lexical cleaning + Lstat + a real-path re-check against the
 // resolved root, so a link cannot redirect a read outside the world.
+// quarantine moves an already-confined oversized inbox file into
+// world/quarantine/<name> (with a numeric suffix on name collision) so it stops
+// being re-examined every scan. src must come from confine(). Returns true when
+// the file was moved.
+func (p *Perceiver) quarantine(src, name string) bool {
+	qdir := filepath.Join(p.world, "quarantine")
+	// Validate the quarantine root itself: never create or follow a link/junction
+	// that could redirect the move outside the world. Lstat is re-checked after
+	// any MkdirAll so a swap in the create path is still rejected.
+	if _, err := os.Lstat(qdir); err != nil {
+		if !os.IsNotExist(err) {
+			return false
+		}
+		if mkErr := os.MkdirAll(qdir, 0o755); mkErr != nil {
+			return false
+		}
+	}
+	qi, err := os.Lstat(qdir)
+	if err != nil || qi.Mode()&os.ModeSymlink != 0 || !qi.IsDir() {
+		return false
+	}
+	qr, err := filepath.EvalSymlinks(qdir)
+	if err != nil {
+		return false
+	}
+	wr, err := filepath.EvalSymlinks(p.world)
+	if err != nil {
+		return false
+	}
+	if rel, rerr := filepath.Rel(wr, qr); rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+	info, err := os.Lstat(src)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || hasMultipleLinks(src) {
+		return false
+	}
+	// No-clobber move: hard-link src to the first non-existing candidate (link
+	// fails if the candidate appeared concurrently), then unlink src. Falls back
+	// to a checked rename only on filesystems without hard links.
+	moved := false
+	for i := 0; i < 1000 && !moved; i++ {
+		cand := filepath.Join(qdir, name)
+		if i > 0 {
+			cand = filepath.Join(qdir, fmt.Sprintf("%s.%d", name, i))
+		}
+		if _, lerr := os.Lstat(cand); lerr == nil {
+			continue
+		} else if !os.IsNotExist(lerr) {
+			return false
+		}
+		if lerr := os.Link(src, cand); lerr == nil {
+			if rmErr := os.Remove(src); rmErr != nil {
+				_ = os.Remove(cand)
+				return false
+			}
+			moved = true
+			break
+		} else if os.IsExist(lerr) {
+			continue
+		}
+		// Hard links unsupported here: guarded rename fallback. If the candidate
+		// appeared in the gap, try the next suffix (rename would overwrite it);
+		// any other rename error fails closed for this attempt.
+		if _, serr := os.Lstat(cand); os.IsNotExist(serr) {
+			if rerr := os.Rename(src, cand); rerr == nil {
+				moved = true
+				break
+			}
+		} else if serr == nil {
+			continue
+		}
+		return false
+	}
+	if !moved {
+		return false
+	}
+	// Durability of the quarantine entry (best effort; Windows lacks dir sync).
+	if d, derr := os.Open(qdir); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return true
+}
+
 func (p *Perceiver) confine(root, name string) (string, bool) {
 	if strings.ContainsAny(name, `\/`) {
 		return "", false
@@ -230,7 +356,7 @@ func (p *Perceiver) hashFile(path string) (hash string, preview string, sensitiv
 		if n > 0 {
 			read += int64(n)
 			if read > p.cfg.MaxBytesPerFile {
-				return "", "", false, os.ErrInvalid
+				return "", "", false, errTooLarge
 			}
 			chunk := p.buf[:n]
 			h.Write(chunk)

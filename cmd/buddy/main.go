@@ -4,11 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"buddy/internal/bootrec"
@@ -24,6 +26,44 @@ import (
 	"buddy/internal/shell/effect"
 	"buddy/internal/shell/store"
 )
+
+// usageError marks invalid usage (bad flags/arguments): exit 2 with the usage
+// text, not the generic runtime failure path (exit 1).
+type usageError struct{ msg string }
+
+func (e usageError) Error() string { return e.msg }
+
+func usagef(format string, a ...any) error { return usageError{fmt.Sprintf(format, a...)} }
+
+// hintError carries an operator-specific Fix line for the error triad.
+type hintError struct {
+	msg string
+	fix string
+}
+
+func (e hintError) Error() string { return e.msg }
+
+func hinted(err error, fix string) error {
+	if err == nil {
+		return nil
+	}
+	return hintError{msg: err.Error(), fix: fix}
+}
+
+// newFlagSet builds a subcommand FlagSet whose -h/--help goes to stdout (like
+// top-level --help) instead of the flag package's default stderr dump.
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ExitOnError)
+	fs.Usage = func() {
+		// Help goes to stdout (like top-level --help); parse errors stay on stderr.
+		prev := fs.Output()
+		fs.SetOutput(os.Stdout)
+		fmt.Fprintf(os.Stdout, "usage: buddy %s [flags]\n", name)
+		fs.PrintDefaults()
+		fs.SetOutput(prev)
+	}
+	return fs
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -60,7 +100,18 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\nWhy: the command could not complete as requested.\nFix: inspect the message above, check -dir/-world paths and the log, then retry.\n", err)
+		var ue usageError
+		if errors.As(err, &ue) {
+			fmt.Fprintf(os.Stderr, "error: %v\nWhy: invalid usage.\nFix: run `buddy %s -h` or `buddy --help` for the valid flags.\n\n", err, cmd)
+			usageErr()
+			os.Exit(2)
+		}
+		fix := "inspect the message above, check -dir/-world paths and the log, then retry."
+		var he hintError
+		if errors.As(err, &he) {
+			fix = he.fix
+		}
+		fmt.Fprintf(os.Stderr, "error: %v\nWhy: the command could not complete as requested.\nFix: %s\n", err, fix)
 		os.Exit(1)
 	}
 }
@@ -72,7 +123,7 @@ func parseArgs(fs *flag.FlagSet, args []string) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments %v (flags use -name value)", fs.Args())
+		return usagef("unexpected arguments %v (flags use -name value)", fs.Args())
 	}
 	return nil
 }
@@ -99,6 +150,18 @@ func usage() { fmt.Print(usageText) }
 
 func eventsPath(dir string) string { return filepath.Join(dir, "events.log") }
 
+// requireInitialized rejects write commands on a missing state dir BEFORE the
+// lock/store open would create the directory and an empty events.log.
+func requireInitialized(p *paths) error {
+	if _, err := os.Stat(eventsPath(p.dir)); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("not initialized; run: buddy init -dir %s", p.dir)
+		}
+		return err
+	}
+	return nil
+}
+
 type paths struct {
 	dir   string
 	world string
@@ -112,7 +175,7 @@ func addPathFlags(fs *flag.FlagSet) *paths {
 }
 
 func doInit(args []string) error {
-	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	fs := newFlagSet("init")
 	p := addPathFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -143,6 +206,13 @@ func doInit(args []string) error {
 	}
 	defer s.Close()
 	if len(evs) > 0 {
+		// A torn tail cut during Open must be visible like any other boot.
+		if s.TruncatedBytes() > 0 {
+			ev := core.LogTruncated{BytesRemoved: s.TruncatedBytes(), ResumedAtSeq: s.LastSeq() + 1}
+			if err := s.AppendGroup([]core.Event{ev}, nil, true); err != nil {
+				return err
+			}
+		}
 		fmt.Println("already initialized")
 		return nil
 	}
@@ -191,14 +261,15 @@ func checkConfigHash(cfg config.Config, evs []core.Event) error {
 	if err != nil {
 		return err
 	}
-	for _, e := range evs {
-		g, ok := e.(core.Genesis)
-		if !ok {
-			continue
-		}
-		if g.ConfigHash != "" && g.ConfigHash != want {
-			return fmt.Errorf("config hash mismatch: log genesis %s != running config %s (config is immutable per organism)", g.ConfigHash, want)
-		}
+	if len(evs) == 0 {
+		return fmt.Errorf("empty log: missing Genesis record")
+	}
+	first, ok := evs[0].(core.Genesis)
+	if !ok {
+		return fmt.Errorf("log does not begin with a Genesis record (first event is %s)", evs[0].Kind())
+	}
+	if first.ConfigHash != "" && first.ConfigHash != want {
+		return fmt.Errorf("config hash mismatch: log genesis %s != running config %s (config is immutable per organism)", first.ConfigHash, want)
 	}
 	return nil
 }
@@ -233,19 +304,17 @@ func loadWrite(p *paths) (config.Config, core.State, *store.Store, error) {
 	// (LogTruncated) so the cut itself is part of the valid history.
 	if removed := s.TruncatedBytes(); removed > 0 {
 		ev := core.LogTruncated{BytesRemoved: removed, ResumedAtSeq: s.LastSeq() + 1}
-		_, em, _ := sess.Advance([]core.Event{ev})
+		nextSt, em, _ := sess.Preview([]core.Event{ev})
 		if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
 			s.Close()
 			return cfg, core.State{}, nil, err
 		}
-		if len(em) > 0 {
-			_, _, _ = sess.Advance(em)
-		}
+		sess.Commit(nextSt)
 	}
 
 	// Reconcile effects planned but never confirmed (crash between effect and
 	// append), by checking the artifact against its planned hash.
-	if _, _, err := bootrec.Reconcile(sess, s, evs, func(path, hash string) bool { return effect.ArtifactMatchesConfined(p.world, path, hash) }); err != nil {
+	if _, _, err := bootrec.Reconcile(sess, s, evs, func(path, hash string) (bool, bool) { return effect.ArtifactCheck(p.world, path, hash) }); err != nil {
 		s.Close()
 		return cfg, core.State{}, nil, err
 	}
@@ -253,7 +322,7 @@ func loadWrite(p *paths) (config.Config, core.State, *store.Store, error) {
 }
 
 func doStatus(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	fs := newFlagSet("status")
 	p := addPathFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -266,7 +335,7 @@ func doStatus(args []string) error {
 	h := health.Assess(cfg, recs, st, time.Now().UnixMilli())
 
 	// The one human signal first, then the detail.
-	fmt.Printf("liveness = %s  reason=%q  last_action_age_s=%.0f  next_expected_s=%s\n",
+	fmt.Printf("liveness = %s  reason=%q  last_action_age_s=%.0f  next_expected=%s\n",
 		h.Verdict, h.Reason, h.LastActionAgeS, health.HumanDuration(h.NextExpectedS))
 
 	b, err := json.MarshalIndent(map[string]any{
@@ -283,14 +352,14 @@ func doStatus(args []string) error {
 }
 
 func doTail(args []string) error {
-	fs := flag.NewFlagSet("tail", flag.ExitOnError)
+	fs := newFlagSet("tail")
 	p := addPathFlags(fs)
 	n := fs.Int("n", 20, "number of records from the end")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if *n < 0 {
-		return fmt.Errorf("-n must be >= 0, got %d", *n)
+		return usagef("-n must be >= 0, got %d", *n)
 	}
 
 	recs, err := store.ReadSequenced(eventsPath(p.dir))
@@ -315,7 +384,7 @@ func doTail(args []string) error {
 }
 
 func doSimulate(args []string) error {
-	fs := flag.NewFlagSet("simulate", flag.ExitOnError)
+	fs := newFlagSet("simulate")
 	p := addPathFlags(fs)
 	n := fs.Int("n", 200, "number of ticks")
 	dtMs := fs.Int64("dt", 500, "tick dt in ms")
@@ -323,7 +392,19 @@ func doSimulate(args []string) error {
 		return err
 	}
 	if *n < 0 || *dtMs <= 0 {
-		return fmt.Errorf("-n must be >= 0 and -dt must be > 0 (got n=%d dt=%d)", *n, *dtMs)
+		return usagef("-n must be >= 0 and -dt must be > 0 (got n=%d dt=%d)", *n, *dtMs)
+	}
+	// Reject duration overflow: a wrapped step/span would write decreasing or
+	// future tick timestamps (false "clock jumped" in status).
+	stepCheck := time.Duration(*dtMs) * time.Millisecond
+	if stepCheck <= 0 || *dtMs > 24*60*60*1000 {
+		return usagef("-dt out of range: %d ms", *dtMs)
+	}
+	if *n > 1 && stepCheck*time.Duration(*n-1) <= 0 {
+		return usagef("-n * -dt overflows the simulated span (n=%d dt=%d)", *n, *dtMs)
+	}
+	if err := requireInitialized(p); err != nil {
+		return err
 	}
 
 	// Write path: take the lock BEFORE loading/reconciling.
@@ -394,11 +475,17 @@ func newID() (string, error) {
 }
 
 func doRun(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	fs := newFlagSet("run")
 	p := addPathFlags(fs)
 	interval := fs.Duration("interval", 500*time.Millisecond, "tick interval")
 	maxTicks := fs.Int("ticks", 0, "stop after N ticks (0 = until interrupted)")
 	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if *maxTicks < 0 {
+		return usagef("-ticks must be >= 0, got %d", *maxTicks)
+	}
+	if err := requireInitialized(p); err != nil {
 		return err
 	}
 
@@ -427,10 +514,11 @@ func doRun(args []string) error {
 
 	// Boot briefing: the first event after replay, so cold start is deterministic.
 	brief := core.Briefing{OrganismID: st.OrganismID}
-	_, bem, _ := sess.Advance([]core.Event{brief})
+	nextSt, bem, _ := sess.Preview([]core.Event{brief})
 	if err := s.AppendGroup([]core.Event{brief}, bem, true); err != nil {
 		return err
 	}
+	sess.Commit(nextSt)
 	fmt.Fprintf(os.Stderr, "Buddy %s awake. mode=%d energy=%.2f curiosity=%.2f\n",
 		st.OrganismID, sess.St.Mode, sess.St.Energy.Deficit, sess.St.Curiosity.Deficit)
 	fmt.Fprintln(os.Stderr, selfmodel.Render(selfmodel.Describe(cfg, sess.St, s.LastSeq()), cfg))
@@ -460,10 +548,11 @@ func doRun(args []string) error {
 			// runs against the same state dir still work.
 			evs = append(evs, core.Dead{Ts: time.Now().UnixMilli()})
 		}
-		_, em, _ := sess.Advance(evs)
+		nextSt, em, _ := sess.Preview(evs)
 		if err := s.AppendGroup(evs, em, true); err != nil {
 			return err
 		}
+		sess.Commit(nextSt)
 		fmt.Fprintln(os.Stderr, "shutting down")
 		return nil
 	}
@@ -479,23 +568,31 @@ func doRun(args []string) error {
 				// The loop fell more than a whole cadence behind: a grid slot was
 				// dropped. Make it visible (BudgetTrip) and resync instead of piling up.
 				if err := r.NoteScheduleLag(late, cadence, now); err != nil {
+					if strings.HasPrefix(err.Error(), "halted:") {
+						// Rung-4 halt via scheduler lag is a clean terminal exit too.
+						_ = shutdown(false)
+						return hinted(err, "clear the cause, then run `buddy resume` and retry.")
+					}
 					return err
 				}
-				next = now
-			} else {
-				next = next.Add(cadence)
 			}
 			if err := r.Tick(now); err != nil {
+				if strings.HasPrefix(err.Error(), "halted:") {
+					// A halt is a clean terminal exit: log the ResumeNote and tell the
+					// operator the real recovery (clear the cause, then resume).
+					_ = shutdown(false)
+					return hinted(err, "clear the cause (e.g. remove the oversized inbox file or fix I/O), then run `buddy resume` and retry.")
+				}
 				return err
 			}
 			n++
 			if *maxTicks > 0 && n >= *maxTicks {
 				return shutdown(false)
 			}
-			// Coalescing rungs slow the shell cadence; never schedule before now.
-			if cand := now.Add(r.Cadence(tickEvery)); cand.After(next) {
-				next = cand
-			}
+			// Pace the next slot against the POST-tick cadence: a coalescing trip
+			// slows it and a recovery step shrinks it again. This also resyncs after
+			// a schedule-lag trip without carrying a backlog.
+			next = now.Add(r.Cadence(tickEvery))
 			d := time.Until(next)
 			if d < 0 {
 				d = 0
@@ -506,7 +603,7 @@ func doRun(args []string) error {
 }
 
 func doCorpseCheck(args []string) error {
-	fs := flag.NewFlagSet("corpse-check", flag.ExitOnError)
+	fs := newFlagSet("corpse-check")
 	ticks := fs.Int("ticks", 20000, "ticks per arm (synthetic mode)")
 	novel := fs.Int("novel-every", 900, "inject a novel item every N ticks")
 	useLog := fs.Bool("log", false, "evaluate a REAL run from -dir's event log instead of synthetic arms")
@@ -514,7 +611,6 @@ func doCorpseCheck(args []string) error {
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
-
 	cfg := config.Default()
 
 	// Real-log mode: measure aliveness on an actual lived trace.
@@ -546,6 +642,10 @@ func doCorpseCheck(args []string) error {
 			return fmt.Errorf("corpse-check failed: real run trace is not alive (%v)", v.Reasons)
 		}
 		return nil
+	}
+	// Synthetic mode only: -ticks/-novel-every apply here.
+	if *ticks < 1 || *novel < 0 {
+		return usagef("-ticks must be >= 1 and -novel-every >= 0 (got ticks=%d novel=%d)", *ticks, *novel)
 	}
 
 	hours := float64(*ticks) * 0.5 / 3600.0
@@ -581,7 +681,9 @@ func doCorpseCheck(args []string) error {
 
 	// Drive causality: perturb each live drive's rate ±10%; a decorative drive
 	// (action mix unchanged) fails the gate.
-	ab := corpsecheck.Ablate(cfg, *ticks, 60, "corpse-check")
+	// Ablate at the same novel cadence as the synthetic arms so the causality check
+	// probes the same stimulus regime.
+	ab := corpsecheck.Ablate(cfg, *ticks, *novel, "corpse-check")
 	for name, a := range ab {
 		state := "CAUSAL"
 		if a.Decorative() {
@@ -598,7 +700,7 @@ func doCorpseCheck(args []string) error {
 }
 
 func doSelf(args []string) error {
-	fs := flag.NewFlagSet("self", flag.ExitOnError)
+	fs := newFlagSet("self")
 	p := addPathFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -614,7 +716,7 @@ func doSelf(args []string) error {
 }
 
 func doNarrative(args []string) error {
-	fs := flag.NewFlagSet("narrative", flag.ExitOnError)
+	fs := newFlagSet("narrative")
 	p := addPathFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -636,9 +738,12 @@ func doNarrative(args []string) error {
 // the state-dir lock) so a halted organism can run again. A sealed (Dead) organism
 // cannot be resumed.
 func doResume(args []string) error {
-	fs := flag.NewFlagSet("resume", flag.ExitOnError)
+	fs := newFlagSet("resume")
 	p := addPathFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if err := requireInitialized(p); err != nil {
 		return err
 	}
 
@@ -662,10 +767,11 @@ func doResume(args []string) error {
 	}
 	sess := session.New(cfg, st)
 	ev := core.Resume{Cause: core.CauseOperator}
-	_, em, _ := sess.Advance([]core.Event{ev})
+	nextSt, em, _ := sess.Preview([]core.Event{ev})
 	if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
 		return err
 	}
+	sess.Commit(nextSt)
 	fmt.Println("resumed")
 	return nil
 }

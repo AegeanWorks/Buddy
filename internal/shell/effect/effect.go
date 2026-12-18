@@ -73,6 +73,11 @@ func (e *Effector) journalDir() (string, error) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return "", err
 		}
+		// Make the new directory entry durable (best effort).
+		if pd, perr := os.Open(filepath.Dir(dir)); perr == nil {
+			_ = pd.Sync()
+			_ = pd.Close()
+		}
 	}
 	li, err := os.Lstat(dir)
 	if err != nil {
@@ -93,7 +98,9 @@ func (e *Effector) journalDir() (string, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", deny(fmt.Sprintf("journal dir escapes world: %s", resolved))
 	}
-	return dir, nil
+	// Return the RESOLVED directory so later joins/writes use the path that was
+	// actually validated, not a lexical path that could be swapped to a link.
+	return resolved, nil
 }
 
 // Plan resolves and logs the target for an EffectRequested (shell-owned path),
@@ -141,17 +148,24 @@ func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body s
 	if plan.ContentHash != wantHash {
 		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan content hash does not match body"}
 	}
-	existing, rerr := os.ReadFile(plan.Path)
-	switch {
-	case rerr == nil:
+	// Inspect the leaf before reading: os.ReadFile follows symlinks, so a planted
+	// link at world/journal/<id>.md must not be trusted as the existing journal.
+	if fl, lerr := os.Lstat(plan.Path); lerr == nil {
+		if fl.Mode()&os.ModeSymlink != 0 || !fl.Mode().IsRegular() || hasMultipleLinks(plan.Path) {
+			return Result{OK: false, Path: plan.Path, Denied: true, Reason: "journal path is a link, not a plain file"}
+		}
+		existing, rerr := os.ReadFile(plan.Path)
+		if rerr != nil {
+			return Result{OK: false, Path: plan.Path, Reason: "read existing: " + rerr.Error()}
+		}
 		sum := sha256.Sum256(existing)
 		if hex.EncodeToString(sum[:]) == plan.ContentHash {
 			return Result{OK: true, Path: plan.Path, Hash: plan.ContentHash}
 		}
 		// Existing content differs: never silently overwrite another journal.
-		return Result{OK: false, Path: plan.Path, Reason: "journal conflict: existing content differs"}
-	case !errors.Is(rerr, os.ErrNotExist):
-		return Result{OK: false, Path: plan.Path, Reason: "read existing: " + rerr.Error()}
+		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "journal conflict: existing content differs"}
+	} else if !errors.Is(lerr, os.ErrNotExist) {
+		return Result{OK: false, Path: plan.Path, Reason: "stat existing: " + lerr.Error()}
 	}
 	tmp := plan.Path + fmt.Sprintf(".tmp-%d", time.Now().UnixNano())
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)

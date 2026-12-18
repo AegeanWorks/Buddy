@@ -120,3 +120,21 @@ func TestNarrativeMentionsLogTruncation(t *testing.T) {
 		t.Fatalf("narrative should mention the log truncation:\n%s", out)
 	}
 }
+
+// A failed EffectDone marks its ID applied, mirroring the reducer: a later
+// duplicate OK record for the same ID must not be counted/cited as a journal.
+func TestNarrativeSkipsDuplicateOKAfterFailed(t *testing.T) {
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "Tick", Event: core.Tick{Ts: 1, Dt: 1}},
+		{Seq: 3, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: false, Reason: "disk"}},
+		{Seq: 4, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: true, Hash: "h"}},
+	}
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	out := narrative.Render(narrative.Build(cfg, rs, st))
+	if contains(out, "journalled 1") {
+		t.Fatalf("failed-then-duplicate-OK must not count as a journal:\n%s", out)
+	}
+}

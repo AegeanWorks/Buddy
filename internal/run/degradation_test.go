@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -213,13 +214,153 @@ func TestDegradationRung4RecordsHaltedAndClearsPredPending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundHalted := false
+	foundHalted, foundDegraded4 := false, false
 	for _, rec := range recs {
 		if ev, ok := rec.Event.(core.Halted); ok && ev.Reason == core.HaltBudget {
 			foundHalted = true
 		}
+		if ev, ok := rec.Event.(core.Degraded); ok && ev.Level == 4 {
+			foundDegraded4 = true
+		}
 	}
 	if !foundHalted {
 		t.Fatal("rung-4 halt must log Halted{HaltBudget}")
+	}
+	if !foundDegraded4 {
+		t.Fatal("rung-4 climb must log Degraded{Level:4} in the same group")
+	}
+}
+
+// An oversized inbox file must halt the runner with caps and move the file to
+// quarantine (never silently skip it).
+func TestOversizeInboxHaltsRunner(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.MaxBytesPerFile = 4
+	if err := os.WriteFile(filepath.Join(h.world, "inbox", "big.txt"), []byte("way too long"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := h.runner()
+	err := r.Tick(h.clk.Now())
+	if err == nil {
+		t.Fatal("oversize inbox file must halt the runner")
+	}
+	if h.sess.St.Mode != core.ModeHalt {
+		t.Fatalf("expected ModeHalt, got %d", h.sess.St.Mode)
+	}
+	if _, serr := os.Stat(filepath.Join(h.world, "quarantine", "big.txt")); serr != nil {
+		t.Fatalf("oversize file must be quarantined: %v", serr)
+	}
+	// The sensed halt must be durable and replayable: log carries Halted{HaltCaps}
+	// and live state equals fold(log) after the halting batch.
+	recs, rerr := store.ReadSequenced(filepath.Join(h.root, "state", "events.log"))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	foundCaps := false
+	all := make([]core.Event, 0, len(recs))
+	for _, rec := range recs {
+		all = append(all, rec.Event)
+		if h, ok := rec.Event.(core.Halted); ok && h.Reason == core.HaltCaps {
+			foundCaps = true
+		}
+	}
+	if !foundCaps {
+		t.Fatal("log must contain Halted{HaltCaps}")
+	}
+	replayed, _, _ := core.Reduce(h.cfg, core.NewState(), all)
+	if !reflect.DeepEqual(replayed, h.sess.St) {
+		t.Fatalf("live state differs from replay after sensed halt\n live=%+v\n replay=%+v", h.sess.St, replayed)
+	}
+}
+
+// Scheduling lag at or beyond a full cadence logs a BudgetTrip and climbs the
+// degradation ladder (previously untested).
+func TestNoteScheduleLagClimbsLadder(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	if err := r.NoteScheduleLag(1500*time.Millisecond, 500*time.Millisecond, h.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if r.DegradeLevel() != 1 {
+		t.Fatalf("expected rung 1 after scheduler lag, got %d", r.DegradeLevel())
+	}
+	if h.sess.St.BudgetTrips != 1 || h.sess.St.DegLevel != 1 {
+		t.Fatalf("expected folded BudgetTrip=1 DegLevel=1, got %d/%d", h.sess.St.BudgetTrips, h.sess.St.DegLevel)
+	}
+	recs, err := store.ReadSequenced(filepath.Join(h.root, "state", "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, rec := range recs {
+		if d, ok := rec.Event.(core.Degraded); ok && d.Reason == "scheduler-lag" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("scheduler-lag Degraded record not logged")
+	}
+}
+
+// A lag within the cadence budget must not log a BudgetTrip or climb the ladder.
+func TestNoteScheduleLagWithinBudgetIgnored(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	if err := r.NoteScheduleLag(400*time.Millisecond, 500*time.Millisecond, h.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if r.DegradeLevel() != 0 || h.sess.St.BudgetTrips != 0 {
+		t.Fatalf("within-budget lag must not trip: level=%d trips=%d", r.DegradeLevel(), h.sess.St.BudgetTrips)
+	}
+}
+
+// A large backward clock jump (> 1 minute) rebases the shell clock so later
+// ticks resume normal dt instead of freezing until wall time catches up.
+func TestRunnerBackwardClockRebase(t *testing.T) {
+	h := newHarness(t)
+	r := h.runner()
+	base := h.clk.Now()
+	if err := r.Tick(base); err != nil {
+		t.Fatal(err)
+	}
+	// Jump forward two minutes, then back 90 seconds (large backward correction).
+	if err := r.Tick(base.Add(2 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	back := base.Add(30 * time.Second)
+	if err := r.Tick(back); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Tick(back.Add(500 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := store.ReadSequenced(filepath.Join(h.root, "state", "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lastDt int64
+	for _, rec := range recs {
+		if tk, ok := rec.Event.(core.Tick); ok {
+			lastDt = tk.Dt
+		}
+	}
+	if lastDt != int64(500*time.Millisecond) {
+		t.Fatalf("expected dt 500ms after rebase, got %dns", lastDt)
+	}
+}
+
+// A broken inbox halts the runner with the perceive reason (no blind self-journals).
+func TestRunnerInvalidInboxHaltsPerceive(t *testing.T) {
+	h := newHarness(t)
+	if err := os.RemoveAll(filepath.Join(h.world, "inbox")); err != nil {
+		t.Fatal(err)
+	}
+	r := h.runner()
+	err := r.Tick(h.clk.Now())
+	if err == nil || !strings.Contains(err.Error(), "halted: perceive") {
+		t.Fatalf("expected halted: perceive, got %v", err)
+	}
+	if h.sess.St.Mode != core.ModeHalt {
+		t.Fatalf("expected ModeHalt, got %d", h.sess.St.Mode)
 	}
 }

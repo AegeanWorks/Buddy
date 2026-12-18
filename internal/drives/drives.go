@@ -22,6 +22,8 @@ func RestoreAsleep(energy, dtSec, restorePerSec, scale float64) float64 {
 }
 
 // DecayCuriosity applies the idle decay ("no novel item for a while") at a per-minute rate.
+// It is currently unused by the reducer (rise-and-satisfy model only); retained as
+// a pure helper in case decay is reintroduced.
 func DecayCuriosity(curiosity, dtSec, perMin float64) float64 {
 	return clamp01(curiosity - perMin*(dtSec/60.0))
 }

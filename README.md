@@ -87,10 +87,16 @@ internal/shell/*   clock, perceive (sandboxed), effect (idempotent journal), sto
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–18):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
-  torn-tail recovery (`LogTruncated`), replay-equality + codec completeness, minimal ingest
-  redaction (`sensitive_unclassified`, preview memory-only), degradation ladder
-  (`BudgetTrip`/`Degraded`/`Recovered`), perf regression gates.
+- **Hardening done (Runs 12–21):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+  torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
+  and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
+  (`sensitive_unclassified`, preview memory-only), degradation ladder
+  (`BudgetTrip`/`Degraded`/`Recovered`), perf regression gates; topItem argmax/oldest tie-break,
+  input caps (oversize file confined then moved to `world/quarantine/` + `Halted{caps}`),
+  unavailable/linked inbox fails closed (`Halted{perceive}`), compare-and-remove lock reclaim,
+  append-then-commit (`Session.Preview`/`Commit`), store poisoning on failed/short writes,
+  copy-on-write reducer clone, CLI exit-code triad (exit 2 usage errors, per-command `-h` on
+  stdout, halt exits write `ResumeNote`), health 1 s skew tolerance.
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
   idempotent effect exists), snapshot/log compaction (boot is fast; capacity trigger near for a
   long-running log), LLM `think` (needs a model), commitment (needs more running data).
@@ -98,7 +104,8 @@ internal/shell/*   clock, perceive (sandboxed), effect (idempotent journal), sto
 ## Invariants (tested)
 
 - **Replay equality** — folding the log reproduces state; incremental == batch.
-- **Reducer-delta** — every event type provably changes state (no dead events).
+- **Reducer-delta** — every state event type provably changes state (no dead events;
+  `PredictionChecked` is a log-only audit record, exempt by design).
 - **Purity gate** — `core/` may not import `os/net/time/math/rand/...`; helpers may not import core.
 - **Corruption** — a `seq` gap or hash mismatch is detected on open.
 - **Sandbox** — inbox reads refuse escapes/symlinks; journal writes confined to `world/journal/`.
@@ -107,6 +114,7 @@ internal/shell/*   clock, perceive (sandboxed), effect (idempotent journal), sto
 
 ## Design notes
 
-- New lines are LF; the repo is authored LF and Windows turns them CRLF on checkout (harmless).
-- No LLM, no C, no async effects in v1 (Tier A). Stakes/direction organs (commitment,
-  predict-then-check) and the async effect protocol are Tier B, per the plan.
+- New lines are LF; `.gitattributes` pins `* text=auto eol=lf`, so checkout stays LF on every OS.
+- No LLM, no C, no async effects in v1 (Tier A). Prediction accountability (forecast the next
+  action, verify it, report calibration) is done; the commitment organ and the async effect
+  protocol are Tier B, per the plan.

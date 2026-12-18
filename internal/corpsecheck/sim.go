@@ -132,8 +132,13 @@ func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64)
 		case core.Tick:
 			note(e.Ts)
 		case core.Slept:
-			samples = append(samples, Sample{Action: core.ActionSleep, TsMs: lastTs})
+			if seen {
+				samples = append(samples, Sample{Action: core.ActionSleep, TsMs: lastTs})
+			}
 		case core.EffectRequested:
+			if _, dup := pending[e.ID]; dup {
+				break // duplicate pending ID: keep the first armed action
+			}
 			switch e.KindName {
 			case "noticed":
 				pending[e.ID] = core.ActionNoticed
@@ -149,16 +154,14 @@ func FromLog(recs []store.Sequenced) (samples []Sample, durationSeconds float64)
 			// ID armed for a later duplicate OK record to retroactively count.
 			if act, ok := pending[e.ID]; ok {
 				delete(pending, e.ID)
-				if e.OK {
+				if e.OK && seen {
 					samples = append(samples, Sample{Action: act, TsMs: lastTs})
 				}
 			}
 		}
 	}
+	// Duration is derived from Tick timestamps only; a log without ticks yields 0
+	// (Evaluate reports an indeterminate window).
 	durationSeconds = float64(lastTs-firstTs) / 1000.0
-	if durationSeconds <= 0 && len(samples) > 1 {
-		// Logs without Tick records: fall back to the sample span.
-		durationSeconds = float64(samples[len(samples)-1].TsMs-samples[0].TsMs) / 1000.0
-	}
 	return samples, durationSeconds
 }

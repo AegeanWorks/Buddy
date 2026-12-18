@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"math"
 
 	"buddy/internal/attention"
 	"buddy/internal/config"
@@ -20,11 +21,70 @@ const (
 )
 
 func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectRequested) {
-	s := st.Clone()
+	// Copy-on-write clone: scalar fields are copied with the struct value; the
+	// bounded maps/slices (Seen, SeenOrder, AppliedIDs, AppliedOrder, JournalRefs)
+	// are shared until an event that mutates them (novel Perceived, applied
+	// EffectDone) triggers the deep clone. Idle Tick batches allocate nothing.
+	s := st
+	cloned := false
+	ensureClone := func() {
+		if cloned {
+			return
+		}
+		// Clone ONLY the aliasable collections from the original state and attach
+		// them to the current s, preserving scalar mutations made earlier in the
+		// batch (Genesis ids, tick counters, planned, ...).
+		c := st.Clone()
+		s.Seen, s.SeenOrder = c.Seen, c.SeenOrder
+		s.AppliedIDs, s.AppliedOrder = c.AppliedIDs, c.AppliedOrder
+		s.JournalRefs = c.JournalRefs
+		cloned = true
+	}
 	var emitted []Event
 	var effects []EffectRequested
 
 	emit := func(e Event) { emitted = append(emitted, e) }
+
+	// topItem selection: among this tick's perceived items that clear the notice
+	// threshold, the alert is the argmax novelty (tie -> oldest, i.e. first in
+	// event order). Candidates are resolved at the Tick event (or at the end of
+	// the batch when no Tick follows). Items that are not picked are emitted as
+	// NovelIgnored (visible, never silently dropped).
+	type noticeCandidate struct {
+		hash string
+		sal  float64
+	}
+	var noticed []noticeCandidate
+	applyTopNotice := func() {
+		if len(noticed) == 0 {
+			return
+		}
+		pick := noticed[0] // all candidates are newly seen (novelty 1.0): oldest wins
+		if s.Mode == ModeHalt {
+			// Halted in this batch (e.g. sensed Halted{HaltCaps}): nothing may claim
+			// a notice; candidates stay VISIBLE as NovelIgnored (never silently
+			// dropped).
+			for _, c := range noticed {
+				emit(NovelIgnored{Hash: c.hash, Salience: c.sal})
+			}
+			noticed = noticed[:0]
+			return
+		}
+		if s.PendingNotice == "" {
+			s.PendingNotice = pick.hash
+			s.LastNoticed = pick.hash
+			for _, c := range noticed[1:] {
+				emit(NovelIgnored{Hash: c.hash, Salience: c.sal})
+			}
+		} else {
+			// An earlier notice is still pending (e.g. preserved through sleep):
+			// keep it and make the losers visible instead of overwriting it.
+			for _, c := range noticed {
+				emit(NovelIgnored{Hash: c.hash, Salience: c.sal})
+			}
+		}
+		noticed = noticed[:0]
+	}
 
 	for _, ev := range evs {
 		switch e := ev.(type) {
@@ -37,10 +97,16 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Perceived:
+			if s.Mode == ModeHalt {
+				// Halted in this same batch: ignore later perceptions so nothing
+				// perceived after a halt can claim a notice or touch counters.
+				break
+			}
 			if e.Classification == "sensitive_unclassified" {
 				s.SensitiveIngest++
 			}
 			if e.IsNovel {
+				ensureClone() // Seen/SeenOrder are mutated below based on seenBefore
 				// Only claim it if it is a newly-seen hash (not in the LRU) and salient.
 				_, seenBefore := s.Seen[e.Hash]
 				if !seenBefore {
@@ -52,6 +118,17 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 						drop := s.SeenOrder[0]
 						s.SeenOrder = s.SeenOrder[1:]
 						delete(s.Seen, drop)
+					}
+					s.Seen[e.Hash] = s.TickCount
+				} else {
+					// True LRU: promote a re-sighted hash to the tail so hot hashes
+					// are not evicted ahead of one-shot cold ones.
+					for i, h := range s.SeenOrder {
+						if h == e.Hash {
+							copy(s.SeenOrder[i:], s.SeenOrder[i+1:])
+							s.SeenOrder[len(s.SeenOrder)-1] = e.Hash
+							break
+						}
 					}
 					s.Seen[e.Hash] = s.TickCount
 				}
@@ -67,10 +144,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				sal := attention.Salience(cfg.WMismatch, mismatch, cfg.WNovelty, novelty*s.Curiosity.Deficit)
 				// Only a NEWLY-seen hash may be claimed: a repeat (seenBefore, novelty 0)
 				// must not be re-noticed just because mismatch alone clears a lowered
-				// threshold, and must not overwrite LastNoticed.
+				// threshold, and must not overwrite LastNoticed. Salient new items are
+				// candidates for topItem; the argmax novelty (tie -> oldest) is chosen
+				// at the Tick, not the last one seen.
 				if !seenBefore && sal >= s.noticeThreshold(cfg) {
-					s.PendingNotice = e.Hash
-					s.LastNoticed = e.Hash
+					noticed = append(noticed, noticeCandidate{hash: e.Hash, sal: sal})
 				} else {
 					emit(NovelIgnored{Hash: e.Hash, Salience: sal})
 				}
@@ -86,11 +164,12 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// Idempotent per effect ID: a duplicate EffectDone (e.g. from a
 			// duplicated/corrupt log tail) must not double-count the journal,
 			// re-satisfy curiosity or reset idle again.
+			if s.AppliedIDs[e.ID] {
+				break // duplicate (read-only check before cloning)
+			}
+			ensureClone()
 			if s.AppliedIDs == nil {
 				s.AppliedIDs = map[string]bool{}
-			}
-			if s.AppliedIDs[e.ID] {
-				break
 			}
 			s.AppliedIDs[e.ID] = true
 			s.AppliedOrder = append(s.AppliedOrder, e.ID)
@@ -120,6 +199,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Tick:
+			if s.Mode == ModeHalt {
+				// Halted in this same batch (e.g. a sensed Halted{HaltCaps}): a
+				// trailing Tick must not advance counts or arm work after the halt.
+				continue
+			}
 			s.TickCount++
 			dt := e.Dt
 			if dt < 0 {
@@ -133,10 +217,14 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.LivedSeconds += dtSec
 			// Awake-only time for the tuning window; also pause the window clock
 			// while optional analysis is disabled (level >= 3) so degraded time
-			// cannot dilute the measured tempo after recovery.
+			// cannot dilute the measured tempo after recovery. A level reached
+			// during this tick (logged after Reduce) takes effect next tick.
 			if s.Mode == ModeAwake && s.DegLevel < 3 {
 				s.AwakeSeconds += dtSec
 			}
+
+			// Resolve topItem for any perceived items in this tick before deliberation.
+			applyTopNotice()
 
 			meaningful := ActionIdle
 			didMeaningful := false
@@ -302,6 +390,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.RecoveredCount++
 		}
 	}
+	// A batch that ends without a Tick (e.g. a lone Perceived event) still
+	// resolves its topItem candidate immediately.
+	applyTopNotice()
 	return s, emitted, effects
 }
 
@@ -344,7 +435,7 @@ func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg conf
 	if s.Mode == ModeAwake && !s.PredPending && !did && s.DegLevel < 3 {
 		p := PredictNext(cfg, *s)
 		eta := p.ETASeconds
-		if eta < 0 || eta >= 1e9 {
+		if math.IsNaN(eta) || eta < 0 || eta >= 1e9 {
 			eta = 3600
 		}
 		s.PredAction = p.Action

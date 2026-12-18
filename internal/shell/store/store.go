@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -31,6 +32,7 @@ type Store struct {
 	lastHash  string
 	bytes     int64
 	truncated int64
+	poisoned  bool // a failed/partial write may have left torn bytes
 }
 
 func chainHash(prev string, seq uint64, typ string, payload []byte) string {
@@ -73,6 +75,27 @@ func Open(path string) (*Store, []core.Event, error) {
 		if err := os.Truncate(path, newSize); err != nil {
 			return nil, nil, fmt.Errorf("truncate torn tail: %w", err)
 		}
+	}
+	// A complete final record whose trailing newline was lost is kept (scanLog
+	// accepts it); repair the separator so the next append lands on its own line.
+	needNewline := torn == 0 && len(data) > 0 && data[len(data)-1] != '\n' && len(recs) > 0
+	if needNewline {
+		rf, rerr := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+		if rerr != nil {
+			return nil, nil, rerr
+		}
+		if _, werr := rf.WriteString("\n"); werr != nil {
+			_ = rf.Close()
+			return nil, nil, werr
+		}
+		if serr := rf.Sync(); serr != nil {
+			_ = rf.Close()
+			return nil, nil, serr
+		}
+		if cerr := rf.Close(); cerr != nil {
+			return nil, nil, cerr
+		}
+		newSize = int64(len(data)) + 1
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -163,9 +186,8 @@ func parseRecord(line []byte, lastSeq uint64, lastHash string) (Sequenced, strin
 // valid prefix plus tornBytes > 0 with err == nil; the caller decides whether to
 // truncate (Open) or ignore (read-only).
 //
-// A final line without a terminating '\n' is always treated as torn: the writer
-// always terminates a record with '\n', so an unterminated last line is an
-// incomplete write.
+// A final line without a terminating '\n' is accepted when it is a complete,
+// hash-chained record (the separator byte was lost); otherwise it is torn.
 func scanLog(data []byte) (recs []Sequenced, lastSeq uint64, lastHash string, tornBytes int64, err error) {
 	lastHash = genesisPrev
 	pos := 0
@@ -186,9 +208,15 @@ func scanLog(data []byte) (recs []Sequenced, lastSeq uint64, lastHash string, to
 			return nil, 0, "", 0, fmt.Errorf("empty record line at offset %d", pos)
 		}
 		if nl < 0 {
-			// A complete hash-valid record of an unknown newer kind is durable data,
-			// not a torn write, even if its trailing newline was lost.
-			if _, _, perr := parseRecord(line, lastSeq, lastHash); perr != nil {
+			// A final line without '\n' may still be a COMPLETE record whose
+			// separator byte was lost (the chain hash does not cover the newline).
+			// Accept it when it parses and chains; a complete record of an unknown
+			// newer kind is durable data (hard error); anything else is torn.
+			if s, hash, perr := parseRecord(line, lastSeq, lastHash); perr == nil {
+				recs = append(recs, s)
+				lastSeq, lastHash = s.Seq, hash
+				return recs, lastSeq, lastHash, 0, nil
+			} else {
 				var unk *core.UnknownKindError
 				if errors.As(perr, &unk) {
 					return nil, 0, "", 0, perr
@@ -205,9 +233,9 @@ func scanLog(data []byte) (recs []Sequenced, lastSeq uint64, lastHash string, to
 			if errors.As(perr, &unk) {
 				return nil, 0, "", 0, perr
 			}
-			if next >= len(data) {
-				// failure on the final line: a torn or corrupt tail, recoverable
-				// by cutting it off
+			if len(bytes.TrimSpace(data[next:])) == 0 {
+				// failure on the final record (only trailing blank lines after it):
+				// a torn or corrupt tail, recoverable by cutting it off
 				return recs, lastSeq, lastHash, int64(len(data) - pos), nil
 			}
 			return nil, 0, "", 0, perr
@@ -223,6 +251,9 @@ func scanLog(data []byte) (recs []Sequenced, lastSeq uint64, lastHash string, to
 // cannot leave a half-written group, and advances lastSeq/lastHash/bytes only
 // after the write succeeded. fsync=true makes the group durable before return.
 func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
+	if s.poisoned {
+		return fmt.Errorf("store poisoned: a previous write failed or was partial")
+	}
 	all := make([]core.Event, 0, len(input)+len(emitted))
 	all = append(all, input...)
 	all = append(all, emitted...)
@@ -251,8 +282,20 @@ func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
 		buf = append(buf, '\n')
 		lastHash = h
 	}
-	if _, err := s.file.Write(buf); err != nil {
-		return err
+	n, werr := s.file.Write(buf)
+	if werr == nil && n != len(buf) {
+		werr = io.ErrShortWrite
+	}
+	if werr != nil {
+		// A failed/short write may have left a torn partial record. Best effort:
+		// cut back to the last good size so a later append cannot turn the torn
+		// tail into interior corruption. The store is poisoned either way: no
+		// further appends are allowed from this process.
+		if terr := os.Truncate(s.path, s.bytes); terr == nil {
+			_, _ = s.file.Seek(s.bytes, io.SeekStart)
+		}
+		s.poisoned = true
+		return werr
 	}
 	s.bytes += int64(len(buf))
 	s.lastSeq = seq

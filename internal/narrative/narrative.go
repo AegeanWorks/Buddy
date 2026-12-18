@@ -1,5 +1,5 @@
 // Package narrative builds a citation-backed story of Buddy from its own log.
-// Every claim carries the event seq positions it is derived from — prose is a
+// Every claim carries the event seq positions it is derived from â€” prose is a
 // VIEW over the log, never an authority that can drift from it. No language
 // model: the wording is templated, the facts and their citations are exact.
 package narrative
@@ -24,7 +24,7 @@ type Narrative struct {
 	Claims []Claim
 }
 
-// Uncited returns claims with no citation — there must be none (a claim that
+// Uncited returns claims with no citation â€” there must be none (a claim that
 // cannot point at the log is an assertion, not knowledge).
 func (n Narrative) Uncited() []Claim {
 	var out []Claim
@@ -43,7 +43,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		n.Claims = append(n.Claims, Claim{Text: text, Cites: cites})
 	}
 
-	// Identity — from the genesis record. Claims are only emitted with a real
+	// Identity â€” from the genesis record. Claims are only emitted with a real
 	// citation: a claim that cannot point at the log is an assertion, not knowledge.
 	var genesisSeq uint64
 	var haveGenesis bool
@@ -62,16 +62,42 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		anchor = recs[0].Seq
 	}
 	if anchor > 0 {
-		add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, core.EffectiveNoticeThr(cfg, st)), anchor)
+		// The notice threshold is constitution (Genesis) until self-tuning changes
+		// it; then the claim cites the ParamTuned record that set it, not Genesis.
+		cites := anchor
+		if st.ThrLearned {
+			for _, r := range recs {
+				if pt, ok := r.Event.(core.ParamTuned); ok && pt.Param == "notice_thr" {
+					cites = r.Seq
+				}
+			}
+		}
+		add(fmt.Sprintf("I am made to sleep when energy passes %.2f and to notice when salience reaches %.2f.", cfg.EnergySleepAt, core.EffectiveNoticeThr(cfg, st)), cites)
 	}
 
-	// History — folded facts, citing the records that produced them.
+	// History â€” folded facts, citing the records that produced them.
 	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
+	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
+	// "most recent entry" citation never points at a duplicate/unapplied record.
+	const appliedJournalCap = 256
+	appliedJournal := map[string]bool{}
+	var appliedOrder []string
 	for _, r := range recs {
 		switch r.Event.(type) {
 		case core.EffectDone:
-			if d := r.Event.(core.EffectDone); d.OK {
-				journalSeqs = append(journalSeqs, r.Seq)
+			// Mirror the reducer exactly: every EffectDone ID is marked applied
+			// (even a failed one), and only an applied OK record counts a journal.
+			d := r.Event.(core.EffectDone)
+			if !appliedJournal[d.ID] {
+				appliedJournal[d.ID] = true
+				appliedOrder = append(appliedOrder, d.ID)
+				if len(appliedOrder) > appliedJournalCap {
+					delete(appliedJournal, appliedOrder[0])
+					appliedOrder = appliedOrder[1:]
+				}
+				if d.OK {
+					journalSeqs = append(journalSeqs, r.Seq)
+				}
 			}
 		case core.Slept:
 			sleepSeqs = append(sleepSeqs, r.Seq)
@@ -88,7 +114,9 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 
 	if len(journalSeqs) > 0 {
 		latest := journalSeqs[len(journalSeqs)-1]
-		count := st.JournalCount // deduped total (duplicate EffectDone IDs are folded once)
+		// Folded total is authoritative when present; a fresh State built only from
+		// the records falls back to the deduped applied-journal count.
+		count := st.JournalCount
 		if count == 0 {
 			count = uint64(len(journalSeqs))
 		}
@@ -98,8 +126,12 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	}
 	// Sleeps are now a first-class record (Slept), not inferred from Wake counts.
 	if len(sleepSeqs) > 0 {
+		count := st.SleepCount
+		if count == 0 {
+			count = uint64(len(sleepSeqs))
+		}
 		add(fmt.Sprintf("I have slept %d time(s) and woken %d time(s); my last sleep is logged at seq %d.",
-			len(sleepSeqs), len(wakeSeqs), sleepSeqs[len(sleepSeqs)-1]), sleepSeqs[len(sleepSeqs)-1])
+			count, len(wakeSeqs), sleepSeqs[len(sleepSeqs)-1]), sleepSeqs[len(sleepSeqs)-1])
 	}
 	if len(ignoredSeqs) > 0 {
 		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded (e.g. seq %d).", len(ignoredSeqs), ignoredSeqs[0]), ignoredSeqs[0])
@@ -114,7 +146,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			len(truncSeqs), truncSeqs[len(truncSeqs)-1]), truncSeqs[len(truncSeqs)-1])
 	}
 
-	// Present + forecast — from state, cited to the latest record.
+	// Present + forecast â€” from state, cited to the latest record.
 	if len(recs) > 0 {
 		latestSeq := recs[len(recs)-1].Seq
 		p := core.PredictNext(cfg, st)
@@ -122,10 +154,14 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		if st.Dead {
 			mode = "sealed"
 		}
+		next := actionName(p.Action)
+		if st.Mode == core.ModeAsleep && p.Action == core.ActionSleep {
+			next = "wake" // asleep: the next meaningful event is the wake
+		}
 		add(fmt.Sprintf("Right now I am %s with energy %.2f and curiosity %.2f; next I expect to %s.",
-			mode, st.Energy.Deficit, st.Curiosity.Deficit, actionName(p.Action)), latestSeq)
+			mode, st.Energy.Deficit, st.Curiosity.Deficit, next), latestSeq)
 		if st.DegLevel > 0 {
-			add(fmt.Sprintf("I am running degraded at level %d after %d budget trip(s).", st.DegLevel, st.BudgetTrips), latestSeq)
+			add(fmt.Sprintf("I am running degraded at level %d (budget trips so far: %d).", st.DegLevel, st.BudgetTrips), latestSeq)
 		}
 	}
 
@@ -158,8 +194,10 @@ func modeName(m core.Mode) string {
 		return "awake"
 	case core.ModeAsleep:
 		return "asleep"
-	default:
+	case core.ModeHalt:
 		return "halted"
+	default:
+		return "?"
 	}
 }
 

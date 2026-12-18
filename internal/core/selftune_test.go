@@ -151,7 +151,7 @@ func TestSelfTuningReplayEquality(t *testing.T) {
 		}
 	}
 	if tuned == 0 {
-		t.Skip("no tuning occurred")
+		t.Fatal("no tuning occurred: self-tuning regression (test data should trigger ParamTuned)")
 	}
 	// Replay the whole log in one batch from a fresh state.
 	replayed, _, _ := core.Reduce(cfg, core.NewState(), all)

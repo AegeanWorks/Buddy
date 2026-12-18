@@ -152,3 +152,21 @@ func TestFromLogFailedDoneSettlesPending(t *testing.T) {
 		t.Fatalf("failed done must settle pending, got %d samples", len(samples))
 	}
 }
+
+// Actions logged before the first Tick cannot be timestamped: they are skipped
+// rather than stamped with TsMs=0 (which would skew interval CV).
+func TestFromLogSkipsLeadingActions(t *testing.T) {
+	recs := []store.Sequenced{
+		{Seq: 1, Kind: "Slept", Event: core.Slept{Energy: 0.9}},
+		{Seq: 2, Kind: "Tick", Event: core.Tick{Ts: 1000}},
+		{Seq: 3, Kind: "EffectRequested", Event: core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "noticed"}},
+		{Seq: 4, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: true}},
+	}
+	samples, dur := corpsecheck.FromLog(recs)
+	if len(samples) != 1 || samples[0].TsMs != 1000 {
+		t.Fatalf("expected one timestamped sample, got %+v", samples)
+	}
+	if dur != 0 {
+		t.Fatalf("single tick span should be 0, got %v", dur)
+	}
+}

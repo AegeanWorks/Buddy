@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -187,6 +188,13 @@ func TestCheckConfigHash(t *testing.T) {
 	if err := checkConfigHash(cfg, []core.Event{core.Genesis{OrganismID: "b"}}); err != nil {
 		t.Fatalf("legacy empty hash must pass: %v", err)
 	}
+	// A log must begin with Genesis: a chain without one has no immutable config.
+	if err := checkConfigHash(cfg, []core.Event{core.Tick{Ts: 1, Dt: 1}}); err == nil {
+		t.Fatal("log without a leading Genesis must fail")
+	}
+	if err := checkConfigHash(cfg, nil); err == nil {
+		t.Fatal("empty log must fail")
+	}
 }
 
 // Simulated ticks must land at ~real now, not in the future: otherwise `status`
@@ -198,23 +206,85 @@ func TestSimulateDoesNotStampFutureTicks(t *testing.T) {
 	if err := doInit([]string{"-dir", state, "-world", world}); err != nil {
 		t.Fatal(err)
 	}
+	before := time.Now().UnixMilli()
+	const n = 200
 	if err := doSimulate([]string{"-dir", state, "-world", world, "-n", "200"}); err != nil {
 		t.Fatal(err)
 	}
+	after := time.Now().UnixMilli()
 	recs, err := store.ReadSequenced(eventsPath(state))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var lastTick int64
+	var ticks []int64
 	for _, r := range recs {
 		if tk, ok := r.Event.(core.Tick); ok {
-			lastTick = tk.Ts
+			ticks = append(ticks, tk.Ts)
 		}
 	}
-	if lastTick == 0 {
+	if len(ticks) == 0 {
 		t.Fatal("no ticks logged")
 	}
-	if limit := time.Now().UnixMilli() + 1000; lastTick > limit {
-		t.Fatalf("last simulated tick %d is >1s in the future (now %d)", lastTick, time.Now().UnixMilli())
+	for i := 1; i < len(ticks); i++ {
+		if ticks[i] < ticks[i-1] {
+			t.Fatalf("tick timestamps not monotonic at %d: %d < %d", i, ticks[i], ticks[i-1])
+		}
+	}
+	safeAfter := after + 1000
+	if ticks[len(ticks)-1] > safeAfter {
+		t.Fatalf("last simulated tick %d is in the future (after %d)", ticks[len(ticks)-1], safeAfter)
+	}
+	// 200 ticks * 500 ms: the first tick must be backdated near before - 99.5s.
+	if minFirst := before - int64(n)*500 - 5000; ticks[0] < minFirst {
+		t.Fatalf("first simulated tick %d is too far in the past (min %d)", ticks[0], minFirst)
+	}
+}
+
+// Simulate must accept a single tick (the span check applies only for n > 1).
+func TestSimulateAcceptsSingleTick(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	world := filepath.Join(dir, "world")
+	if err := doInit([]string{"-dir", state, "-world", world}); err != nil {
+		t.Fatal(err)
+	}
+	if err := doSimulate([]string{"-dir", state, "-world", world, "-n", "1"}); err != nil {
+		t.Fatalf("simulate -n 1 must be accepted: %v", err)
+	}
+}
+
+// Flag/argument validation failures are usage errors (exit 2 in main), never the
+// generic runtime failure path (exit 1).
+func TestCLIValidationReturnsUsageError(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	world := filepath.Join(dir, "world")
+	if err := doInit([]string{"-dir", state, "-world", world}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		fn   func([]string) error
+		args []string
+	}{
+		{"tail negative", doTail, []string{"-dir", state, "-n", "-5"}},
+		{"simulate negative n", doSimulate, []string{"-dir", state, "-world", world, "-n", "-3"}},
+		{"simulate zero dt", doSimulate, []string{"-dir", state, "-world", world, "-dt", "0"}},
+		{"simulate dt overflow", doSimulate, []string{"-dir", state, "-world", world, "-dt", "9000000000000000"}},
+		{"run negative ticks", doRun, []string{"-dir", state, "-world", world, "-ticks", "-1"}},
+		{"corpse cancel ticks", doCorpseCheck, []string{"-dir", state, "-ticks", "0"}},
+		{"corpse novel negative", doCorpseCheck, []string{"-dir", state, "-novel-every", "-1"}},
+		{"stray positional", doStatus, []string{"-dir", state, "extra"}},
+	}
+	for _, tc := range cases {
+		err := tc.fn(tc.args)
+		if err == nil {
+			t.Errorf("%s: expected an error", tc.name)
+			continue
+		}
+		var ue usageError
+		if !errors.As(err, &ue) {
+			t.Errorf("%s: expected usageError, got %T %v", tc.name, err, err)
+		}
 	}
 }

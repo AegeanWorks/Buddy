@@ -15,9 +15,13 @@ type Prediction struct {
 // the same cascade the reducer executes, evaluated forward instead of applied.
 func PredictNext(cfg config.Config, s State) Prediction {
 	scale := cfg.TimeScale
+	if s.Dead {
+		// A sealed organism has no next action and no wake ETA (1e9 = unknown).
+		return Prediction{ActionIdle, 1e9, "sealed; life ended"}
+	}
 	switch s.Mode {
 	case ModeHalt:
-		return Prediction{ActionIdle, 0, "halted; waiting for resume"}
+		return Prediction{ActionIdle, 1e9, "halted; waiting for resume"}
 	case ModeAsleep:
 		eta := 1e9
 		if rate := cfg.AsleepRestorePerSec * scale; rate > 0 {
@@ -59,7 +63,9 @@ func PredictNext(cfg config.Config, s State) Prediction {
 
 	window := s.IdleWindowS
 	if window == 0 {
-		window = idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
+		// The reducer freezes the window at the NEXT Tick (after TickCount++); use
+		// the same tick number here so forecast and behavior agree exactly.
+		window = idleAfterSeconds(s.OrganismID, s.TickCount+1, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
 	}
 	elapsed := s.IdleSeconds
 	timeToSelf := window - elapsed

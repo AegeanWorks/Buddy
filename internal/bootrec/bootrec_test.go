@@ -1,6 +1,8 @@
 package bootrec_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -60,7 +62,7 @@ func TestCrashBetweenEffectAndAppend(t *testing.T) {
 	state, _, _ := core.Reduce(cfg, core.NewState(), evs)
 	sess := session.New(cfg, state)
 
-	recovered, orphaned, err := bootrec.Reconcile(sess, s2, evs, effect.ArtifactMatches)
+	recovered, orphaned, err := bootrec.Reconcile(sess, s2, evs, func(path, hash string) (bool, bool) { return effect.ArtifactMatches(path, hash), false })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +118,7 @@ func TestOrphanedEffectHaltsAndReplaysEqual(t *testing.T) {
 	}
 	state, _, _ := core.Reduce(cfg, core.NewState(), slice)
 	sess := session.New(cfg, state)
-	recovered, orphaned, err := bootrec.Reconcile(sess, s2, slice, func(string, string) bool { return false })
+	recovered, orphaned, err := bootrec.Reconcile(sess, s2, slice, func(string, string) (bool, bool) { return false, false })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,5 +140,65 @@ func TestOrphanedEffectHaltsAndReplaysEqual(t *testing.T) {
 	replayed, _, _ := core.Reduce(cfg, core.NewState(), all)
 	if !reflect.DeepEqual(replayed, sess.St) {
 		t.Fatalf("live state differs from replay\n live=%+v\n replay=%+v", sess.St, replayed)
+	}
+}
+
+// A planned effect whose path is outside world/journal (confinement denial, even
+// if the file exists with matching hash) halts with HaltVeto at boot, and the
+// outside file is never treated as recovered evidence.
+func TestEscapingPlannedPathHaltsVeto(t *testing.T) {
+	root := t.TempDir()
+	world := filepath.Join(root, "world")
+	if err := os.MkdirAll(filepath.Join(world, "journal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "outside body"
+	sum := sha256.Sum256([]byte(body))
+	hash := hex.EncodeToString(sum[:])
+	outside := filepath.Join(root, "outside.md")
+	if err := os.WriteFile(outside, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	stPath := filepath.Join(root, "state", "events.log")
+	s, _, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{
+		core.Genesis{OrganismID: "buddy-escape"},
+		core.EffectPlanned{ID: "e-0000000000000e01", Type: "write-journal", Path: outside, ContentHash: hash},
+	}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s2, evs, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ := core.Reduce(cfg, core.NewState(), evs)
+	sess := session.New(cfg, state)
+	recovered, orphaned, err := bootrec.Reconcile(sess, s2, evs, func(path, h string) (bool, bool) {
+		return effect.ArtifactCheck(world, path, h)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+	if recovered != 0 || orphaned != 1 {
+		t.Fatalf("expected 0 recovered / 1 orphaned, got %d/%d", recovered, orphaned)
+	}
+	recs, err := store.ReadSequenced(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundVeto := false
+	for _, rec := range recs {
+		if h, ok := rec.Event.(core.Halted); ok && h.Reason == core.HaltVeto {
+			foundVeto = true
+		}
+	}
+	if !foundVeto {
+		t.Fatal("escaping planned path must halt with HaltVeto, not HaltAppend")
 	}
 }

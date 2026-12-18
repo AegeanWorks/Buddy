@@ -50,7 +50,9 @@ func New(cfg config.Config, sess *session.Session, st *store.Store, world string
 		interval: 500 * time.Millisecond,
 
 		// Restore the ladder rung from folded state so shell behavior and the
-		// reducer agree after a restart/resume (no split brain).
+		// reducer agree after a restart/resume (no split brain). Recovery timing
+		// (healthyTicks) deliberately starts fresh: a restart needs a full
+		// DegradeRecoverTicks healthy streak before stepping down.
 		degradeLevel: int(sess.St.DegLevel),
 	}
 }
@@ -133,23 +135,43 @@ func (r *Runner) Tick(now time.Time) error {
 	evs = append(evs, sensed...)
 	dt := now.Sub(r.last)
 	if dt < 0 {
-		dt = 0 // backward clock jump: dt clamped, and do NOT move the reference back
+		// Backward clock jump: clamp dt to 0. Do not move the reference back, but
+		// a large backward jump (> 1 minute, e.g. NTP correction) rebases to now so
+		// the organism's clock does not stay frozen until wall time catches up.
+		dt = 0
+		if r.last.Sub(now) > time.Minute {
+			r.last = now
+		}
 	}
 	if !now.Before(r.last) {
 		r.last = now
 	}
 	evs = append(evs, core.Tick{Ts: now.UnixMilli(), Dt: int64(dt)})
 
-	_, emitted, reqs := r.sess.Advance(evs)
-	fsync := len(reqs) > 0
+	// Stage the fold first (no mutation), append durably, then commit: a failed
+	// append never leaves live state ahead of the log.
+	nextSt, emitted, reqs := r.sess.Preview(evs)
+	// fsync when this group carries an effect OR a halt (a sensed Halted{HaltCaps}
+	// must be durable, not written without sync).
+	fsync := len(reqs) > 0 || nextSt.Mode == core.ModeHalt
 	if err := r.store.AppendGroup(evs, emitted, fsync); err != nil {
 		return fmt.Errorf("append: %w", err)
 	}
-	if len(emitted) > 0 {
-		// Fold the reducer-emitted events into the live state exactly as replay
-		// will: they are in the log, so the live fold must include them too
-		// (otherwise, e.g., NovelIgnoredCount drifts from fold(log)).
-		_, _, _ = r.sess.Advance(emitted)
+	r.sess.Commit(nextSt)
+	if r.sess.St.Mode == core.ModeHalt {
+		// A Halted event in this batch (e.g. a sensed input-caps halt) folded to
+		// Halt this tick. Stop the loop like any halt, naming the actual reason.
+		reason := ""
+		for i := len(evs) - 1; i >= 0; i-- {
+			if h, ok := evs[i].(core.Halted); ok {
+				reason = reasonString(h.Reason)
+				break
+			}
+		}
+		if reason == "" {
+			reason = "halted"
+		}
+		return fmt.Errorf("halted: %s", reason)
 	}
 	if len(reqs) > 1 {
 		return r.halt(core.HaltCaps, "too many effects in one tick", now)
@@ -168,10 +190,11 @@ func (r *Runner) Tick(now time.Time) error {
 			return r.halt(reason, err.Error(), now)
 		}
 		// Log the plan BEFORE running (crash-safe recovery by hash).
-		if err := r.store.AppendGroup([]core.Event{plan}, nil, true); err != nil {
+		planSt, planEm, _ := r.sess.Preview([]core.Event{plan})
+		if err := r.store.AppendGroup([]core.Event{plan}, planEm, true); err != nil {
 			return fmt.Errorf("append plan: %w", err)
 		}
-		_, _, _ = r.sess.Advance([]core.Event{plan})
+		r.sess.Commit(planSt)
 		res := r.eff.Run(req, plan, body)
 		done := core.EffectDone{ID: req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason}
 		if !res.OK {
@@ -184,22 +207,18 @@ func (r *Runner) Tick(now time.Time) error {
 				reason = core.HaltVeto
 			}
 			halt := core.Halted{Reason: reason}
-			_, em2, _ := r.sess.Advance([]core.Event{done, halt})
+			nextSt, em2, _ := r.sess.Preview([]core.Event{done, halt})
 			if err := r.store.AppendGroup([]core.Event{done, halt}, em2, true); err != nil {
 				return fmt.Errorf("append failed effect + halt: %w", err)
 			}
-			if len(em2) > 0 {
-				_, _, _ = r.sess.Advance(em2)
-			}
+			r.sess.Commit(nextSt)
 			return fmt.Errorf("halted: effect failed (%s)", res.Reason)
 		}
-		_, em2, _ := r.sess.Advance([]core.Event{done})
+		nextSt, em2, _ := r.sess.Preview([]core.Event{done})
 		if err := r.store.AppendGroup([]core.Event{done}, em2, true); err != nil {
 			return fmt.Errorf("append done (effect ran): %w", err)
 		}
-		if len(em2) > 0 {
-			_, _, _ = r.sess.Advance(em2)
-		}
+		r.sess.Commit(nextSt)
 	}
 	return r.observeBudget(time.Since(start), now)
 }
@@ -242,6 +261,12 @@ func (r *Runner) NoteScheduleLag(late, budget time.Duration, now time.Time) erro
 	if r.sess.St.Dead || r.sess.St.Mode == core.ModeHalt {
 		return nil
 	}
+	if budget > 0 && late <= budget {
+		return nil // within cadence: not a dropped grid slot
+	}
+	// Keep the shell rung synced with folded state (e.g. after an in-process
+	// Resume) so a stale shell rung cannot skip or double-climb the ladder.
+	r.degradeLevel = int(r.sess.St.DegLevel)
 	return r.trip(late, budget, "scheduler-lag", now)
 }
 
@@ -271,13 +296,11 @@ func (r *Runner) trip(work, budget time.Duration, reason string, now time.Time) 
 			core.Degraded{Level: uint8(next), SinceMs: now.UnixMilli(), Reason: reason},
 			core.Halted{Reason: core.HaltBudget},
 		}
-		_, em, _ := r.sess.Advance(evs)
+		nextSt, em, _ := r.sess.Preview(evs)
 		if err := r.store.AppendGroup(evs, em, true); err != nil {
 			return fmt.Errorf("append rung-4 halt: %w", err)
 		}
-		if len(em) > 0 {
-			_, _, _ = r.sess.Advance(em)
-		}
+		r.sess.Commit(nextSt)
 		r.degradeLevel = next
 		return fmt.Errorf("halted: degradation ladder reached halt (%s)", reasonString(core.HaltBudget))
 	}
@@ -295,13 +318,11 @@ func (r *Runner) trip(work, budget time.Duration, reason string, now time.Time) 
 // logEvent appends a shell-originated event as its own fsynced group and folds it
 // (and anything it emits) into the live session so live state matches the log.
 func (r *Runner) logEvent(ev core.Event, now time.Time) error {
-	_, em, _ := r.sess.Advance([]core.Event{ev})
+	nextSt, em, _ := r.sess.Preview([]core.Event{ev})
 	if err := r.store.AppendGroup([]core.Event{ev}, em, true); err != nil {
 		return fmt.Errorf("append %s: %w", ev.Kind(), err)
 	}
-	if len(em) > 0 {
-		_, _, _ = r.sess.Advance(em)
-	}
+	r.sess.Commit(nextSt)
 	return nil
 }
 
@@ -310,13 +331,11 @@ func (r *Runner) halt(reason core.HaltReason, why string, now time.Time) error {
 		return fmt.Errorf("halted: %s (%s)", why, reasonString(reason))
 	}
 	h := core.Halted{Reason: reason}
-	_, em, _ := r.sess.Advance([]core.Event{h})
+	nextSt, em, _ := r.sess.Preview([]core.Event{h})
 	if err := r.store.AppendGroup([]core.Event{h}, em, true); err != nil {
 		return fmt.Errorf("halt append: %w", err)
 	}
-	if len(em) > 0 {
-		_, _, _ = r.sess.Advance(em)
-	}
+	r.sess.Commit(nextSt)
 	return fmt.Errorf("halted: %s (%s)", why, reasonString(reason))
 }
 
@@ -334,6 +353,8 @@ func reasonString(r core.HaltReason) string {
 		return "corruption"
 	case core.HaltKillSwitch:
 		return "killswitch"
+	case core.HaltPerceive:
+		return "perceive"
 	default:
 		return "unknown"
 	}

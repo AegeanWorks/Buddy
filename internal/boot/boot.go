@@ -11,15 +11,18 @@ import (
 )
 
 // ArtifactChecker reports whether the file at path exists with exactly the given
-// content hash. Injected so boot has no hard I/O dependency and stays testable.
-type ArtifactChecker func(path, contentHash string) bool
+// content hash, and whether the path was DENIED by confinement (as opposed to
+// merely missing/mismatched). Injected so boot has no hard I/O dependency and
+// stays testable.
+type ArtifactChecker func(path, contentHash string) (matched, denied bool)
 
 // RecoverOrphans returns the EffectDone events needed to resolve effects that were
-// planned but have no terminal record. It is pure given the checker.
+// planned but have no terminal record, plus whether any path was DENIED by
+// confinement (so the caller can pick the veto halt reason). Pure given check.
 //
 //	planned + artifact matches hash  -> EffectDone{OK:true,  reason:"recovered"}
 //	planned + artifact missing/mismatch -> EffectDone{OK:false, reason:"orphaned"}
-func RecoverOrphans(events []core.Event, check ArtifactChecker) []core.Event {
+func RecoverOrphans(events []core.Event, check ArtifactChecker) ([]core.Event, bool) {
 	planned := map[string]core.EffectPlanned{}
 	done := map[string]bool{}
 	for _, e := range events {
@@ -39,14 +42,26 @@ func RecoverOrphans(events []core.Event, check ArtifactChecker) []core.Event {
 	// Deterministic order: map iteration order must not decide the seq positions
 	// of recovery records (replay has to be identical across runs).
 	sort.Strings(ids)
-	var out []core.Event
+	// Recovered (OK) done records come BEFORE orphaned failures: a failed
+	// EffectDone is terminal in the fold, so a recovered journal must be applied
+	// before any orphan halts the organism. Order stays deterministic (sorted ids
+	// within each group, OK group first).
+	var okOut, failOut []core.Event
+	deniedAny := false
 	for _, id := range ids {
 		p := planned[id]
-		if check != nil && check(p.Path, p.ContentHash) {
-			out = append(out, core.EffectDone{ID: id, OK: true, Path: p.Path, Hash: p.ContentHash, Reason: "recovered"})
+		matched, denied := false, false
+		if check != nil {
+			matched, denied = check(p.Path, p.ContentHash)
+		}
+		if matched {
+			okOut = append(okOut, core.EffectDone{ID: id, OK: true, Path: p.Path, Hash: p.ContentHash, Reason: "recovered"})
 		} else {
-			out = append(out, core.EffectDone{ID: id, OK: false, Path: p.Path, Reason: core.EffectReasonOrphaned})
+			if denied {
+				deniedAny = true
+			}
+			failOut = append(failOut, core.EffectDone{ID: id, OK: false, Path: p.Path, Reason: core.EffectReasonOrphaned})
 		}
 	}
-	return out
+	return append(okOut, failOut...), deniedAny
 }

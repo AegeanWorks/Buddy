@@ -5,9 +5,10 @@ package attention
 
 import "math"
 
-// Salience = wMismatch*mismatch + wNovelty*novelty.
+// Salience = wMismatch*mismatch + wNovelty*novelty, clamped to [0,1] so a
+// misconfigured weight or negative input cannot exceed the notice scale.
 func Salience(wMismatch, mismatch, wNovelty, novelty float64) float64 {
-	return wMismatch*mismatch + wNovelty*novelty
+	return clamp01(wMismatch*mismatch + wNovelty*novelty)
 }
 
 // Mismatch = mean absolute deviation of each deficit from its rest setpoint.

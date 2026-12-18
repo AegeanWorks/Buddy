@@ -330,3 +330,156 @@ Closed the two remaining v1/audit gaps from the Run 15 swarm:
 
 Still open (recorded): log compaction/checkpoint (B-tier, trigger: log near cap),
 remaining minor test-gap suggestions.
+
+## Run 19 - C-swarm audits and plan-conformance reconciliation
+
+- **topItem selection:** among newly-seen items above notice threshold in one tick,
+  the alert is the argmax novelty (tie -> oldest), resolved at the Tick instead of
+  last-item-wins (plan.md topItem rule). Test: `TestTopItemPicksOldestOnTie`.
+- **Input caps:** an oversized inbox file is confined then moved to
+  `world/quarantine/<name>` (quarantine root itself validated: no link/junction, under
+  world) and emits `Halted{reason:caps}` even if the move fails; the runner stops
+  like any halt. `TestSenseRefusesOversize` updated.
+- **Lock reclaim:** re-validates content/liveness, then compare-and-remove via
+  atomic rename-to-trash + content check (restores a fresh lock if replaced in the
+  gap). Residual same-user TOCTOU on post-validation artifact/perceive reads is
+  accepted (documented local threat model).
+- **Post-checkpoint fixes:** effect leaf Lstat + conflict-as-denial + resolved
+  journal dir + parent fsync; artifact confinement resolves symlinked parents;
+  `NoteScheduleLag` re-syncs shell rung; timer grid paces from post-tick cadence;
+  sealed prediction has no ETA; health future-tick STALE uses a 1 s skew tolerance and
+  no age-0 before the first Tick; store lock re-validates before reclaim; Windows
+  liveness requests SYNCHRONIZE; corrupt final record + trailing blank line is a
+  tail cut; PERF wording corrected (~35% of the 500 ms heartbeat at 200 files).
+
+**Accepted plan-sketch deviations (deliberate, documented):**
+- Record schema hashes `prev || u64be(seq) || type || payload` with event time in the
+  payload (`Tick.ts`) instead of a record-level `ts` field; changing it would break
+  every existing log and test fixture while the chain still detects tampering.
+- Timer grid replaces `time.Ticker` (a Ticker silently drops ticks; Run 17).
+- Custom atomic PID-file lock instead of `gofrs/flock` (no external dependencies).
+- Idle window defaults 150-220 s (LAB Run 2; plan sketch says 90-150).
+- No idle curiosity decay (LAB Run 4: it fought the boredom rise).
+- `ModeHalt` returns an error from `Tick`; `buddy resume` is the explicit exit
+  instead of blocking the loop. `-ticks N` stop writes only `ResumeNote` (resumable);
+  Ctrl-C seals `Dead`. Log cap halts at 100% (no 75% stderr warning yet; B-tier).
+- Foreground `os.Interrupt` only: no kill-file/poll fallback, no max-halt watchdog,
+  no SIGTERM/console-handler lifecycle (v1 ships signal-only stop; `HaltKillSwitch`,
+  `HaltCtxDone`, `HaltSignal` are reserved enum values with no producer).
+- Binary novelty + bounded LRU `Seen` instead of the plan sketch's age-decayed
+  `seenness = exp(-age/T1/2)` formula (`attention.Seenness/Novelty` stay as pure
+  helpers; `Seen` stores tick numbers), so repeats are never re-noticed (Run 15).
+- `ParseMs` (50 ms parse budget) is declared/validated but not enforced; mitigated
+  by the 1 MiB file cap, streaming hash, and the degradation ladder (PERF.md gap).
+- Newborn state starts with `Curiosity = 1.0` (Run 10), not 0; required for the
+  curiosity-scaling gate.
+
+Still open (recorded): log compaction/checkpoint (B-tier, trigger: log near cap),
+`world/journal`/`world/quarantine` archival, remaining minor test-gap suggestions.
+
+## Run 20 - D-swarm hardening (append-then-commit, store poison, quarantine no-clobber)
+
+- **Append-then-commit:** `session.Preview` computes the next state + emitted events
+  without mutating the session; runner, bootrec and the CLI (loadWrite LogTruncated,
+  Briefing, shutdown, resume) stage, append durably, and only then `Commit`. A failed
+  append no longer leaves live state ahead of the log.
+- **Store poisoning:** `AppendGroup` checks the Write count; a failed or short write
+  best-effort truncates back to the last good size and marks the store poisoned so
+  no later append can turn a torn tail into interior corruption.
+- **Quarantine no-clobber:** the move tries `os.Link` to the first non-existing
+  candidate (fails on EEXIST instead of overwriting), unlinks the source, and fsyncs
+  the quarantine dir (best effort); falls back to a checked rename only where hard
+  links are unsupported.
+- **Lock reclaim:** restore path checks the link result (EEXIST = already
+  republished; guarded rename otherwise), snapshot/pid parsed from the same bytes,
+  stale `.stale-*` trash swept on acquire, Windows liveness treats unknown errors
+  conservatively, sym mtime grace.
+- **Observability/CLI:** sealed/halted forecast ETA uses the unknown sentinel;
+  asleep forecast renders "wake"; self reports the degradation rung; narrative cites
+  the last ParamTuned for a learned threshold and dedupes journal seqs like the
+  reducer; CLI validates numeric flags, exits 2 on usage errors, per-command `-h` to
+  stdout, halt exits write ResumeNote + specific fix, init logs LogTruncated, write
+  commands pre-check initialization (no state-dir litter).
+- **Reducer copy-on-write:** `Reduce` starts from the struct value and deep-clones the
+  bounded collections only when an event mutates them (any `IsNovel` Perceived, new or
+  re-sighted, and a non-duplicate applied `EffectDone`), preserving scalars mutated
+  earlier in the batch; idle Tick batches no longer allocate the five collection copies.
+  Guarded by `TestReduceCopyOnWriteKeepsScalarsAndPurity`.
+- **Design note:** a still-pending notice has priority over new candidates; blocked
+  candidates are emitted as NovelIgnored (visible drop, not silent) and are not
+  re-noticed while the hash stays in `Seen`. Halted-in-batch ignores later events
+  after the halt; items perceived before the halt in the same batch still folded.
+
+## Run 21 - E-swarm hardening (quarantine fallback, caps-on-grow, lock publish verify, halt visibility)
+
+- **Perceive:** quarantine fallback loops to the next suffix when the candidate
+  appeared in the gap (no rename overwrite); a file that grows past the cap between
+  stat and read (`errTooLarge` sentinel) takes the same confine+quarantine+HaltCaps
+  path as a stat-detected oversize input; inbox root comment clarifies junction
+  rejection via !IsDir on Windows.
+- **Lock fallback publish:** after writing the pid, reads the path back and only
+  reports success if the content is still our pid; `removeOwnLock` removes only an
+  empty file or one holding exactly our pid (no prefix collision), and a lost race
+  never removes another owner's content.
+- **Reducer:** candidates accumulated before a Halted in the same batch are emitted
+  as NovelIgnored (visible), never silently dropped.
+- **Narrative:** journal dedupe mirrors the reducer's 256-entry AppliedIDs cap.
+- **Runner:** a backward clock jump larger than one minute rebases the shell clock
+  to now (dt=0 for that tick) instead of freezing dt until wall time catches up.
+- **Inbox unavailable/linked -> HaltPerceive:** `Sense` with an unusable inbox root
+  (missing or link/junction; `New` refuses linked roots) emits a visible
+  `Halted{reason:perceive}`, so the organism halts instead of ticking blind
+  with self-journals. Tests: `TestSenseInvalidInboxRootHalts`,
+  `TestRunnerInvalidInboxHaltsPerceive`.
+- **Boot denial classification:** `effect.ArtifactCheck` returns (matched, denied);
+  boot.RecoverOrphans propagates the denied flag; bootrec logs `HaltVeto` for a
+  confinement-denied planned path (matching the live effect path) and
+  `HaltAppend` for a plain missing/mismatched artifact. Tests:
+  `TestArtifactCheckDeniedClassification`, `TestEscapingPlannedPathHaltsVeto`.
+- **Unterminated complete record:** a final hash-valid record missing only its
+  trailing newline is accepted (not truncated); `Open` repairs the separator
+  before the append handle so the next append stays on its own line.
+- **Lock restore fail-closed:** if the displaced lock cannot be restored
+  (stat error / rename-back error), acquire returns an error and leaves the
+  trash instead of dropping it; `Release` retry fails safe when ownership
+  cannot be confirmed; `.lock-*` publish temps are swept.
+- **Stuck oversize file (documented):** if an oversized inbox file cannot be
+  quarantined (unusable quarantine root / link exhaustion), caps stay enforced
+  fail-closed: every scan re-emits `HaltCaps`, so after `resume` the organism
+  halts again until the operator removes/relocates the file or fixes the
+  quarantine root. (`buddy run` halt output names this fix.)
+- **Accepted residual (local same-user threat model):** path-based TOCTOU on
+  quarantine link/rename (confine then link) and effect/artifact reopen after
+  Lstat; a same-user attacker who can write world/ could already alter state.
+
+## Run 22 - E-swarm hardening (config validation, narrative/corpsecheck parity, inbox halt)
+
+- **Config validation:** `Validate` rejects negative zero floats (`-0.0` JSON-encodes as
+  `-0` and would change the Genesis hash), bounds the idle-window span to fit
+  `uint32`, allows `max_line_len = 0` (perceive uses the 4096 default) and
+  `max_log_bytes = 0` (cap disabled, matching the runner), and the test table covers
+  the full rule set.
+- **Config hash:** `checkConfigHash` requires the log to begin with a `Genesis`
+  record (a chain without one has no immutable config). Note: the hash covers the
+  whole `Config` struct, so adding config fields changes the hash and older logs
+  need a fresh `init`; there are no released organisms yet.
+- **Narrative parity:** journal dedupe marks every `EffectDone` ID applied (failed
+  ones too, like the reducer), journal/sleep counts prefer folded
+  `JournalCount`/`SleepCount` with the deduped record count as fallback, and the
+  learned-threshold claim cites only `notice_thr` `ParamTuned` records.
+- **Corpsecheck:** dropped the impossible tickless duration fallback; leading
+  actions before the first `Tick` are skipped instead of stamped `TsMs=0`;
+  duplicate pending effect IDs keep the first action; `-ticks`/`-novel-every` are
+  validated only in synthetic mode; ablation uses the `-novel-every` cadence.
+- **Status line:** `next_expected_s=` renamed to `next_expected=` (it prints a
+  human duration, not numeric seconds).
+- **Tests:** `TestNarrativeSkipsDuplicateOKAfterFailed`, `TestFromLogSkipsLeadingActions`,
+  `TestCLIValidationReturnsUsageError`, `TestPreviewFoldsEmittedEvents`,
+  `TestArtifactCheckDeniedClassification` (full tri-state), `TestReduceCopyOnWriteKeepsScalarsAndPurity`,
+  `TestUnterminatedCompleteRecordIsAccepted`, `TestSenseInvalidInboxRootHalts`,
+  `TestRunnerInvalidInboxHaltsPerceive`, `TestEscapingPlannedPathHaltsVeto`,
+  `TestRunnerBackwardClockRebase`, `TestTopItemHaltBatchEmitsNovelIgnored`,
+  `TestAcquireSweepsOldStaleTrash`, `TestSimulateAcceptsSingleTick`, `TestTopItemLosersExact`,
+  `TestFutureTickSkewBoundary`, `TestSenseQuarantineSecondCollision`,
+  `TestArtifactMatchesConfinedRefusesHardLink`, `TestNoteScheduleLagClimbsLadder`,
+  `TestNoteScheduleLagWithinBudgetIgnored`.

@@ -105,6 +105,18 @@ func TestFutureTickIsStaleNotAlive(t *testing.T) {
 	if r.Verdict != health.STALE {
 		t.Fatalf("expected STALE for future tick, got %s (%s)", r.Verdict, r.Reason)
 	}
+	// Exact boundary: tick == now is NOT a future jump (must not be STALE).
+	st.Mode = core.ModeAwake
+	r = health.Assess(cfg, []store.Sequenced{rec(1, core.Tick{Ts: 5000})}, st, 5000)
+	if r.Verdict == health.STALE {
+		t.Fatalf("tick == now must not be STALE: %s", r.Reason)
+	}
+	// Same boundary in the asleep branch.
+	st.Mode = core.ModeAsleep
+	r = health.Assess(cfg, []store.Sequenced{rec(1, core.Tick{Ts: 5000})}, st, 5000)
+	if r.Verdict != health.ASLEEP {
+		t.Fatalf("asleep tick == now should be ASLEEP, got %s (%s)", r.Verdict, r.Reason)
+	}
 }
 
 // A process that dies while asleep must read ZOMBIE once wall silence passes
@@ -143,5 +155,25 @@ func TestDeadIsSealedNotHalted(t *testing.T) {
 	r := health.Assess(cfg, nil, st, 1000)
 	if r.Verdict != health.DEAD {
 		t.Fatalf("expected DEAD, got %s (%s)", r.Verdict, r.Reason)
+	}
+}
+
+// Boundary: a tick exactly 1s in the future is tolerated; 1.001s is STALE.
+func TestFutureTickSkewBoundary(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	recs := []store.Sequenced{rec(1, core.Tick{Ts: 6000})}
+	if r := health.Assess(cfg, recs, st, 5000); r.Verdict == health.STALE {
+		t.Fatalf("1s future tick must not be STALE: %s", r.Reason)
+	}
+	if r := health.Assess(cfg, recs, st, 4999); r.Verdict != health.STALE {
+		t.Fatalf("1.001s future tick must be STALE, got %s (%s)", r.Verdict, r.Reason)
+	}
+	st.Mode = core.ModeAsleep
+	if r := health.Assess(cfg, recs, st, 5000); r.Verdict != health.ASLEEP {
+		t.Fatalf("asleep within skew tolerance should be ASLEEP, got %s (%s)", r.Verdict, r.Reason)
+	}
+	if r := health.Assess(cfg, recs, st, 4999); r.Verdict != health.STALE {
+		t.Fatalf("asleep past skew tolerance must be STALE, got %s (%s)", r.Verdict, r.Reason)
 	}
 }

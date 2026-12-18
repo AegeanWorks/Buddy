@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
@@ -75,7 +78,10 @@ func TestSequenceGapDetected(t *testing.T) {
 	if len(lines) < 3 {
 		t.Fatalf("expected >=3 lines")
 	}
-	if err := os.WriteFile(path, append(lines[1], lines[2]...), 0o644); err != nil {
+	joined := make([]byte, 0, len(lines[1])+len(lines[2]))
+	joined = append(joined, lines[1]...)
+	joined = append(joined, lines[2]...)
+	if err := os.WriteFile(path, joined, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := store.Open(path); err == nil {
@@ -264,12 +270,9 @@ func readPID(t *testing.T, path string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
-	for _, c := range string(b) {
-		if c < '0' || c > '9' {
-			break
-		}
-		n = n*10 + int(c-'0')
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("lock %s has no valid pid: %q (%v)", path, b, err)
 	}
 	return n
 }
@@ -290,5 +293,169 @@ func TestLockReleaseOwnershipGuarded(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("release removed a lock owned by another pid: %v", err)
+	}
+}
+
+// A corrupt final record followed by a stray blank line is still a recoverable
+// tail (the trailing whitespace does not turn it into an interior error).
+func TestCorruptFinalRecordWithTrailingBlankLineIsTailCut(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.log")
+	s, _, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 1, Dt: 1}, core.Tick{Ts: 2, Dt: 1}}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := len(b) - 5
+	b[idx] ^= 0x01
+	b = append(b, '\n')
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := store.ReadSequenced(path)
+	if err != nil {
+		t.Fatalf("corrupt final record + trailing blank line should still be a tail cut: %v", err)
+	}
+	if len(recs) != 1 {
+		t.Fatalf("expected 1 valid record kept, got %d", len(recs))
+	}
+}
+
+// Stale-lock reclaim must not leave ".stale-*" trash files behind.
+func TestStaleLockReclaimLeavesNoTrash(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	if err := os.WriteFile(path, []byte("999999"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l, err := store.AcquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "lock" {
+			t.Fatalf("unexpected leftover after reclaim: %s", e.Name())
+		}
+	}
+}
+
+// A crash-leftover .stale-* trash file older than a minute is swept on acquire.
+func TestAcquireSweepsOldStaleTrash(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	trash := path + ".stale-1-1"
+	if err := os.WriteFile(trash, []byte("999999"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(trash, old, old); err != nil {
+		t.Fatal(err)
+	}
+	l, err := store.AcquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	if _, err := os.Stat(trash); !os.IsNotExist(err) {
+		t.Fatalf("old stale trash should be swept, err=%v", err)
+	}
+}
+
+// A failed write poisons the store: the next append is refused instead of
+// appending after possibly torn bytes (which would become interior corruption).
+func TestStorePoisonedAfterFailedWrite(t *testing.T) {
+	dir := t.TempDir()
+	s, _, err := store.Open(filepath.Join(dir, "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "events.log")
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 1, Dt: 1}}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	sizeBefore := fileSize(t, path)
+	// Simulate a write failure (closed handle).
+	_ = s.Close()
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 2, Dt: 1}}, nil, true); err == nil {
+		t.Fatal("append on a closed store must fail")
+	}
+	// The store is now poisoned: further appends are refused before touching the
+	// file again, and the log bytes are unchanged.
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 3, Dt: 1}}, nil, true); err == nil {
+		t.Fatal("poisoned store must refuse further appends")
+	}
+	if sizeAfter := fileSize(t, path); sizeAfter != sizeBefore {
+		t.Fatalf("poisoned store modified the log: %d -> %d bytes", sizeBefore, sizeAfter)
+	}
+}
+
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Size()
+}
+
+// A complete, hash-chained final record missing only its trailing newline is a
+// durable record (lost separator), not a torn write: it must be kept.
+func TestUnterminatedCompleteRecordIsAccepted(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.log")
+	s, _, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 1, Dt: 1}, core.Tick{Ts: 2, Dt: 1}}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Drop the final separator byte.
+	if err := os.WriteFile(path, b[:len(b)-1], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := store.ReadSequenced(path)
+	if err != nil {
+		t.Fatalf("complete unterminated record must parse: %v", err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("expected both records kept, got %d", len(recs))
+	}
+	// Opening for append repairs the separator so a following append stays on its
+	// own line and the chain remains valid.
+	s2, evs, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("open after repair: %v", err)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("expected 2 verified events on open, got %d", len(evs))
+	}
+	if err := s2.AppendGroup([]core.Event{core.Tick{Ts: 3, Dt: 1}}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+	recs, err = store.ReadSequenced(path)
+	if err != nil {
+		t.Fatalf("replay after repair+append: %v", err)
+	}
+	if len(recs) != 3 {
+		t.Fatalf("expected 3 records after append, got %d", len(recs))
 	}
 }

@@ -73,8 +73,23 @@ func TestRunRefusesEscapedPlanPath(t *testing.T) {
 	}
 	plan.Path = strings.Replace(plan.Path, "journal", "..", 1)
 	r := eff.Run(req, plan, "body")
-	if r.OK {
-		t.Fatalf("Run must refuse a plan path outside journal dir: %+v", r)
+	if r.OK || !r.Denied {
+		t.Fatalf("Run must refuse (as denial) a plan path outside journal dir: %+v", r)
+	}
+}
+
+// A plan whose path names a SIBLING effect's journal file (flat inside the journal
+// dir but not derived from this request) is refused.
+func TestRunRefusesSiblingEffectPath(t *testing.T) {
+	_, eff := newWorld(t)
+	req := validReq()
+	plan, err := eff.Plan(req, "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Path = filepath.Join(filepath.Dir(plan.Path), "e-ffffffffffffffff.md")
+	if r := eff.Run(req, plan, "body"); r.OK || !r.Denied {
+		t.Fatalf("sibling effect path must be denied: %+v", r)
 	}
 }
 
@@ -119,8 +134,8 @@ func TestRunConflictsOnExistingDifferentContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := eff.Run(req, plan, "new body")
-	if r.OK {
-		t.Fatalf("conflicting existing journal must not be overwritten: %+v", r)
+	if r.OK || !r.Denied {
+		t.Fatalf("conflicting existing journal must be denied, not overwritten: %+v", r)
 	}
 	after, err := os.ReadFile(plan.Path)
 	if err != nil || string(after) != "other content" {
@@ -174,5 +189,121 @@ func TestArtifactMatchesConfined(t *testing.T) {
 		if effect.ArtifactMatchesConfined(world, link, hash) {
 			t.Fatal("symlink leaf must be refused")
 		}
+	}
+}
+
+// A symlink planted at the plan path must not be trusted as the existing journal:
+// Run refuses it as a denial rather than reading bytes outside the world.
+func TestRunRefusesSymlinkLeaf(t *testing.T) {
+	root := t.TempDir()
+	world := filepath.Join(root, "world")
+	if err := os.MkdirAll(filepath.Join(world, "journal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eff := effect.New(world)
+	req := validReq()
+	plan, err := eff.Plan(req, "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside.txt")
+	if err := os.WriteFile(outside, []byte("body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, plan.Path); err != nil {
+		t.Skip("symlinks not permitted on this platform:", err)
+	}
+	if r := eff.Run(req, plan, "body"); r.OK || !r.Denied {
+		t.Fatalf("symlink leaf must be denied, got %+v", r)
+	}
+}
+
+// A hard link planted at the plan path is refused by Run just like a symlink.
+func TestRunRefusesHardLinkLeaf(t *testing.T) {
+	root := t.TempDir()
+	world := filepath.Join(root, "world")
+	if err := os.MkdirAll(filepath.Join(world, "journal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eff := effect.New(world)
+	req := validReq()
+	plan, err := eff.Plan(req, "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside.txt")
+	if err := os.WriteFile(outside, []byte("body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, plan.Path); err != nil {
+		t.Skip("hard links not permitted on this platform:", err)
+	}
+	if r := eff.Run(req, plan, "body"); r.OK || !r.Denied {
+		t.Fatalf("hard-link leaf must be denied, got %+v", r)
+	}
+}
+
+// A hard-linked artifact is refused by ArtifactMatchesConfined (the link count
+// guard, not only the symlink check).
+func TestArtifactMatchesConfinedRefusesHardLink(t *testing.T) {
+	root := t.TempDir()
+	world := filepath.Join(root, "world")
+	jdir := filepath.Join(world, "journal")
+	if err := os.MkdirAll(jdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "journal body"
+	sum := sha256.Sum256([]byte(body))
+	hash := hex.EncodeToString(sum[:])
+	outside := filepath.Join(root, "outside.md")
+	if err := os.WriteFile(outside, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(jdir, "e-0123456789abcdef.md")
+	if err := os.Link(outside, link); err != nil {
+		t.Skip("hard links not permitted on this platform:", err)
+	}
+	if effect.ArtifactMatchesConfined(world, link, hash) {
+		t.Fatal("hard-linked artifact must be refused")
+	}
+}
+
+// A confined check reports DENIED for paths outside/escaping world/journal (even
+// if an identically hashed file exists there), and NOT denied for a missing file
+// inside the journal: bootrec maps that denial to HaltVeto.
+func TestArtifactCheckDeniedClassification(t *testing.T) {
+	root := t.TempDir()
+	world := filepath.Join(root, "world")
+	jdir := filepath.Join(world, "journal")
+	if err := os.MkdirAll(jdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "outside body"
+	sum := sha256.Sum256([]byte(body))
+	hash := hex.EncodeToString(sum[:])
+	// An escaping path whose file exists with matching content.
+	escape := filepath.Join(root, "outside.md")
+	if err := os.WriteFile(escape, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if matched, denied := effect.ArtifactCheck(world, escape, hash); matched || !denied {
+		t.Fatalf("escaping path must be denied, got matched=%v denied=%v", matched, denied)
+	}
+	// Missing file directly inside the journal: ordinary orphan, not denied.
+	missing := filepath.Join(jdir, "e-00000000000000aa.md")
+	if matched, denied := effect.ArtifactCheck(world, missing, hash); matched || denied {
+		t.Fatalf("missing journal file must not be denied, got matched=%v denied=%v", matched, denied)
+	}
+	// Matching file in the journal: matched, not denied.
+	matchPath := filepath.Join(jdir, "e-00000000000000bb.md")
+	if err := os.WriteFile(matchPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if matched, denied := effect.ArtifactCheck(world, matchPath, hash); !matched || denied {
+		t.Fatalf("matching journal file must be matched/not denied, got matched=%v denied=%v", matched, denied)
+	}
+	// Existing journal file with a DIFFERENT hash: not matched, not denied (orphan).
+	if matched, denied := effect.ArtifactCheck(world, matchPath, strings.Repeat("0", 64)); matched || denied {
+		t.Fatalf("hash-mismatched journal file must be orphan (not denied), got matched=%v denied=%v", matched, denied)
 	}
 }

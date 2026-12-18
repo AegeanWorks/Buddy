@@ -14,16 +14,21 @@ type Lock struct {
 	pid  int
 }
 
-func readLockPID(path string) (pid int, ok bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0, false
-	}
+// parseLockPID extracts the owner PID from lock file bytes.
+func parseLockPID(b []byte) (pid int, ok bool) {
 	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || n <= 0 {
 		return 0, false
 	}
 	return n, true
+}
+
+func readLockPID(path string) (pid int, ok bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	return parseLockPID(b)
 }
 
 // publishLock atomically creates path containing pid: write a temp file, then
@@ -60,16 +65,56 @@ func publishLock(path string, pid int) (bool, error) {
 		}
 		if _, werr := f.WriteString(strconv.Itoa(pid)); werr != nil {
 			_ = f.Close()
-			_ = os.Remove(path)
+			removeOwnLock(path, pid)
 			return false, werr
 		}
 		if cerr := f.Close(); cerr != nil {
-			_ = os.Remove(path)
+			removeOwnLock(path, pid)
 			return false, cerr
+		}
+		// Verify we still own the path: on a filesystem without hard links the
+		// lock is visible while empty, so another acquirer could have reclaimed
+		// and republished it before our write landed. Never report success in
+		// that case (and never remove the other owner's content).
+		if cur, rerr := os.ReadFile(path); rerr != nil || string(cur) != strconv.Itoa(pid) {
+			removeOwnLock(path, pid)
+			return false, nil
 		}
 		return true, nil
 	}
 	return true, nil
+}
+
+// removeOwnLock removes path only when its content is still empty or exactly our
+// own pid: a failed fallback publish must never delete another process's lock
+// (a prefix match could collide with a different PID that starts with the same
+// digits, or with another owner's partially written file).
+func removeOwnLock(path string, pid int) {
+	cur, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if len(cur) == 0 || string(cur) == strconv.Itoa(pid) {
+		_ = os.Remove(path)
+	}
+}
+
+// sweepStaleTrash removes leftover .stale-* reclaim trash files and .lock-*
+// publish temp files older than a minute (a crash between create/rename and
+// remove must not accumulate forever).
+func sweepStaleTrash(path string) {
+	dir := filepath.Dir(path)
+	for _, pat := range []string{path + ".stale-*", filepath.Join(dir, ".lock-*")} {
+		matches, err := filepath.Glob(pat)
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			if info, err := os.Stat(m); err == nil && time.Since(info.ModTime()) > time.Minute {
+				_ = os.Remove(m)
+			}
+		}
+	}
 }
 
 // AcquireLock takes an exclusive state-dir lock. A lock left by a crashed process
@@ -79,6 +124,7 @@ func AcquireLock(path string) (*Lock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
+	sweepStaleTrash(path)
 	me := os.Getpid()
 	for attempt := 0; attempt < 5; attempt++ {
 		ok, err := publishLock(path, me)
@@ -88,26 +134,72 @@ func AcquireLock(path string) (*Lock, error) {
 		if ok {
 			return &Lock{path: path, pid: me}, nil
 		}
-		pid, parsed := readLockPID(path)
+		// Snapshot the stale lock before reclaiming it (pid + content + identity
+		// from the SAME read so validation cannot desync).
+		before, _ := os.ReadFile(path)
+		pid, parsed := parseLockPID(before)
 		if parsed {
 			if pid == me || processAlive(pid) {
 				return nil, fmt.Errorf("already running: lock %s held by pid %d", path, pid)
 			}
 		} else {
 			// Corrupt/empty lock: give a concurrent creator a moment to publish,
-			// and only reclaim once the file is also not fresh. A future mtime
-			// (clock jump) counts as stale, never as fresh forever.
+			// and only reclaim once the file is also not fresh. Clock skew (mtime
+			// in the future) gets the same grace, but a file far in the future is
+			// still stale (absolute age is used).
 			if info, statErr := os.Stat(path); statErr == nil {
-				if age := time.Since(info.ModTime()); age >= 0 && age < 2*time.Second {
+				if age := time.Since(info.ModTime()); age > -2*time.Second && age < 2*time.Second {
 					time.Sleep(50 * time.Millisecond)
 					continue
 				}
 			}
 		}
-		// Stale lock (dead owner, corrupt, or aged empty): reclaim and retry.
-		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
-			return nil, fmt.Errorf("stale lock %s could not be reclaimed: %w", path, rmErr)
+		// Re-validate immediately before removing: if another acquirer already
+		// reclaimed the stale lock and published its own live PID, do NOT delete
+		// its fresh lock (that would let two processes both believe they own the
+		// state dir). If the content changed or its pid is now alive, retry the
+		// acquire loop instead.
+		now, _ := os.ReadFile(path)
+		if string(now) != string(before) {
+			continue
 		}
+		if pidNow, okNow := readLockPID(path); okNow && (pidNow == me || processAlive(pidNow)) {
+			return nil, fmt.Errorf("already running: lock %s held by pid %d", path, pidNow)
+		}
+		// Compare-and-remove: rename is atomic, then verify the moved file is
+		// still the stale lock we validated. If another acquirer replaced it in
+		// the gap, put the fresh lock back and retry instead of deleting it.
+		trash := fmt.Sprintf("%s.stale-%d-%d", path, me, time.Now().UnixNano())
+		if rerr := os.Rename(path, trash); rerr != nil {
+			if os.IsNotExist(rerr) {
+				continue
+			}
+			return nil, fmt.Errorf("stale lock %s could not be reclaimed: %w", path, rerr)
+		}
+		got, _ := os.ReadFile(trash)
+		if string(got) != string(before) {
+			// Another acquirer replaced the lock in the gap: put its lock back.
+			// Link fails when path already exists (already republished) or on
+			// filesystems without hard links; only then try a guarded rename.
+			_, serr := os.Stat(path)
+			switch {
+			case os.Link(trash, path) == nil || os.IsExist(serr):
+				_ = os.Remove(trash)
+			case os.IsNotExist(serr):
+				if rerr := os.Rename(trash, path); rerr != nil {
+					// Leave trash in place; fail closed rather than lose the lock.
+					return nil, fmt.Errorf("stale lock %s could not be restored: %w", path, rerr)
+				}
+			case serr != nil:
+				// Stat error: uncertain whether path exists; leave trash and fail closed.
+				return nil, fmt.Errorf("stale lock %s restore uncertain: %w", path, serr)
+			default:
+				// path exists (another owner published): safe to drop the displaced trash.
+				_ = os.Remove(trash)
+			}
+			continue
+		}
+		_ = os.Remove(trash)
 	}
 	return nil, fmt.Errorf("already running: lock %s exists", path)
 }
@@ -129,9 +221,17 @@ func (l *Lock) Release() error {
 		return nil
 	}
 	if err := os.Remove(l.path); err != nil && !os.IsNotExist(err) {
-		// Retry briefly: on Windows a just-closed handle can linger.
+		// Retry briefly: on Windows a just-closed handle can linger. Re-confirm
+		// ownership; if it cannot be read, fail safe (do not remove).
 		time.Sleep(10 * time.Millisecond)
-		if pid2, ok2 := readLockPID(l.path); ok2 && pid2 != l.pid {
+		pid2, ok2 := readLockPID(l.path)
+		if !ok2 {
+			if _, serr := os.Stat(l.path); os.IsNotExist(serr) {
+				return nil
+			}
+			return nil // ownership unconfirmed: leave the lock in place
+		}
+		if pid2 != l.pid {
 			return nil
 		}
 		if err2 := os.Remove(l.path); err2 != nil && !os.IsNotExist(err2) {

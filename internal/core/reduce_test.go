@@ -168,11 +168,178 @@ func TestFailedEffectHaltRule(t *testing.T) {
 	if st.Mode != core.ModeHalt {
 		t.Fatal("orphaned EffectDone must halt on replay (torn Halted defense)")
 	}
-	st.PredPending = true
-	st, _, _ = core.Reduce(cfg, st, []core.Event{
+	// Live failure from an AWAKE state with a pending forecast: must halt and clear it.
+	st2 := core.NewState()
+	st2.PredPending = true
+	st2, _, _ = core.Reduce(cfg, st2, []core.Event{
 		core.EffectDone{ID: "e2", OK: false, Reason: "disk"},
 	})
-	if st.Mode != core.ModeHalt || st.PredPending {
-		t.Fatalf("live failure must halt and clear pending forecast: mode=%d pending=%v", st.Mode, st.PredPending)
+	if st2.Mode != core.ModeHalt || st2.PredPending {
+		t.Fatalf("live failure must halt and clear pending forecast: mode=%d pending=%v", st2.Mode, st2.PredPending)
+	}
+}
+
+// topItem: among several newly-seen salient items in one tick, the alert is the
+// argmax novelty (tie -> oldest), not the last item processed.
+func TestTopItemPicksOldestOnTie(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Curiosity.Deficit = 1.0
+	out, em, reqs := core.Reduce(cfg, st, []core.Event{
+		core.Perceived{Hash: "first", IsNovel: true},
+		core.Perceived{Hash: "second", IsNovel: true},
+		core.Tick{Ts: 1000, Dt: 1},
+	})
+	_ = em
+	if out.LastNoticed != "first" {
+		t.Fatalf("topItem tie should pick the oldest (first), got LastNoticed=%q", out.LastNoticed)
+	}
+	if len(reqs) != 1 || reqs[0].KindName != "noticed" {
+		t.Fatalf("expected one noticed effect, got %+v", reqs)
+	}
+	// The emitted effect must be the one derived from "first": compare against a
+	// reduction that only saw "first".
+	_, _, solo := core.Reduce(cfg, func() core.State { s := core.NewState(); s.Curiosity.Deficit = 1.0; return s }(), []core.Event{
+		core.Perceived{Hash: "first", IsNovel: true},
+		core.Tick{Ts: 1000, Dt: 1},
+	})
+	if len(solo) != 1 || solo[0].ID != reqs[0].ID {
+		t.Fatalf("topItem chose the wrong item: got %+v, want id %+v", reqs[0], solo)
+	}
+	// A batch with no Tick still resolves topItem at the end of Reduce.
+	noTick, _, _ := core.Reduce(cfg, func() core.State { s := core.NewState(); s.Curiosity.Deficit = 1.0; return s }(), []core.Event{
+		core.Perceived{Hash: "alpha", IsNovel: true},
+		core.Perceived{Hash: "beta", IsNovel: true},
+	})
+	if noTick.LastNoticed != "alpha" {
+		t.Fatalf("no-Tick batch should still resolve topItem (oldest), got %q", noTick.LastNoticed)
+	}
+}
+
+// topItem losers must not be silently dropped: they emit NovelIgnored.
+func TestTopItemLosersEmitNovelIgnored(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Curiosity.Deficit = 1.0
+	_, em, _ := core.Reduce(cfg, st, []core.Event{
+		core.Perceived{Hash: "first", IsNovel: true},
+		core.Perceived{Hash: "second", IsNovel: true},
+		core.Tick{Ts: 1000, Dt: 1},
+	})
+	ignored := 0
+	for _, e := range em {
+		if ni, ok := e.(core.NovelIgnored); ok && ni.Hash == "second" {
+			ignored++
+		}
+	}
+	if ignored != 1 {
+		t.Fatalf("non-picked candidate must emit NovelIgnored once, got %d (emitted=%v)", ignored, em)
+	}
+}
+
+// A still-pending notice is not overwritten by a later candidate; the later one
+// is emitted as NovelIgnored instead.
+func TestPendingNoticeNotOverwritten(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Curiosity.Deficit = 1.0
+	st.PendingNotice = "old"
+	st.LastNoticed = "old"
+	out, em, reqs := core.Reduce(cfg, st, []core.Event{
+		core.Perceived{Hash: "new", IsNovel: true},
+		core.Tick{Ts: 1000, Dt: 1},
+	})
+	if out.LastNoticed != "old" {
+		t.Fatalf("pending notice overwritten: LastNoticed=%q", out.LastNoticed)
+	}
+	ignored := false
+	for _, e := range em {
+		if ni, ok := e.(core.NovelIgnored); ok && ni.Hash == "new" {
+			ignored = true
+		}
+	}
+	if !ignored {
+		t.Fatalf("blocked candidate must emit NovelIgnored, got %v", em)
+	}
+	// The consumed action must be the OLD notice, not the new candidate.
+	_, _, solo := core.Reduce(cfg, func() core.State {
+		s := core.NewState()
+		s.Curiosity.Deficit = 1.0
+		s.PendingNotice = "old"
+		return s
+	}(), []core.Event{core.Tick{Ts: 1000, Dt: 1}})
+	if len(reqs) != 1 || len(solo) != 1 || reqs[0].ID != solo[0].ID {
+		t.Fatalf("expected action for old notice: reqs=%+v solo=%+v", reqs, solo)
+	}
+}
+
+// Copy-on-write clone regression: scalar mutations made BEFORE a clone trigger
+// (Genesis ids before a novel Perceived; tick counters before an EffectDone) must
+// survive, and Reduce must not mutate the caller's state.
+func TestReduceCopyOnWriteKeepsScalarsAndPurity(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Curiosity.Deficit = 1.0
+	out, _, _ := core.Reduce(cfg, st, []core.Event{
+		core.Genesis{OrganismID: "cow", SoftIdentity: "curious"},
+		core.Perceived{Hash: "h", IsNovel: true},
+	})
+	if out.OrganismID != "cow" || out.LastNoticed != "h" {
+		t.Fatalf("COW clone lost scalars: %+v", out)
+	}
+	if len(st.Seen) != 0 || st.OrganismID != "" {
+		t.Fatal("Reduce mutated the caller's state")
+	}
+	// EffectDone after a Tick in the same batch keeps the tick's counters too.
+	out2, _, _ := core.Reduce(cfg, core.NewState(), []core.Event{
+		core.Tick{Ts: 1000, Dt: int64(500 * time.Millisecond)},
+		core.EffectDone{ID: "e", OK: true, Hash: "h"},
+	})
+	if out2.TickCount != 1 || out2.JournalCount != 1 {
+		t.Fatalf("COW clone lost tick scalars: ticks=%d journals=%d", out2.TickCount, out2.JournalCount)
+	}
+}
+
+// topItem loser assertions: exactly one NovelIgnored (the loser), none for the
+// picked item.
+func TestTopItemLosersExact(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Curiosity.Deficit = 1.0
+	_, em, _ := core.Reduce(cfg, st, []core.Event{
+		core.Perceived{Hash: "pick", IsNovel: true},
+		core.Perceived{Hash: "loser", IsNovel: true},
+		core.Tick{Ts: 1000, Dt: 1},
+	})
+	ignored := map[string]int{}
+	for _, e := range em {
+		if ni, ok := e.(core.NovelIgnored); ok {
+			ignored[ni.Hash]++
+		}
+	}
+	if ignored["loser"] != 1 || ignored["pick"] != 0 {
+		t.Fatalf("expected loser ignored once and pick not ignored, got %v", ignored)
+	}
+}
+
+// Candidates collected before a Halted in the same tick stay visible as
+// NovelIgnored (never silently dropped).
+func TestTopItemHaltBatchEmitsNovelIgnored(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Curiosity.Deficit = 1.0
+	_, em, _ := core.Reduce(cfg, st, []core.Event{
+		core.Perceived{Hash: "cand", IsNovel: true},
+		core.Halted{Reason: core.HaltCaps},
+		core.Tick{Ts: 1000, Dt: 1},
+	})
+	ignored := false
+	for _, e := range em {
+		if ni, ok := e.(core.NovelIgnored); ok && ni.Hash == "cand" {
+			ignored = true
+		}
+	}
+	if !ignored {
+		t.Fatalf("halt-batch candidate must emit NovelIgnored, got %v", em)
 	}
 }

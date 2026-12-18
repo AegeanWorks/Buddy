@@ -2,6 +2,7 @@ package perceive_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -55,8 +56,32 @@ func TestSenseRefusesOversize(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := perceive.New(w, cfg)
+	evs := p.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("oversize file should emit a caps halt, got %v", evs)
+	}
+	if h, ok := evs[0].(core.Halted); !ok || h.Reason != core.HaltCaps {
+		t.Fatalf("expected Halted{HaltCaps}, got %+v", evs[0])
+	}
+	if _, err := os.Stat(filepath.Join(w, "quarantine", "big.txt")); err != nil {
+		t.Fatalf("oversize file should be quarantined: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(w, "inbox", "big.txt")); !os.IsNotExist(err) {
+		t.Fatalf("oversize file should be moved out of inbox, err=%v", err)
+	}
+	// Re-scanning after quarantine emits nothing (the file is gone from inbox).
 	if n := len(p.Sense()); n != 0 {
-		t.Fatalf("oversize file should be skipped, got %d", n)
+		t.Fatalf("rescan after quarantine should emit nothing, got %d", n)
+	}
+	// A second oversize file with the same name collides and gets a numeric suffix.
+	if err := os.WriteFile(filepath.Join(w, "inbox", "big.txt"), []byte("way too long 2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if evs := p.Sense(); len(evs) != 1 {
+		t.Fatalf("second oversize file should emit caps halt, got %v", evs)
+	}
+	if _, err := os.Stat(filepath.Join(w, "quarantine", "big.txt.1")); err != nil {
+		t.Fatalf("colliding quarantine name should get a numeric suffix: %v", err)
 	}
 }
 
@@ -292,5 +317,133 @@ func TestSenseCapCountsDirectoryEntries(t *testing.T) {
 	second := len(p.Sense())
 	if first != 0 || second != 1 {
 		t.Fatalf("expected dir to consume first capped scan (0 then 1), got %d then %d", first, second)
+	}
+}
+
+// A secret split across the 32 KiB read-chunk boundary must still be classified:
+// the scan carries a tail overlap across chunks.
+func TestSenseSecretAcrossChunkBoundary(t *testing.T) {
+	w := world(t)
+	prefix := strings.Repeat("x", 32*1024-4) // AKIA starts 4 bytes before the boundary
+	content := prefix + "AKIAABCDEFGHIJKLMNOP"
+	if err := os.WriteFile(filepath.Join(w, "inbox", "boundary.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ev := perceive.New(w, config.Default()).Sense()[0].(core.Perceived)
+	if ev.Classification != "sensitive_unclassified" {
+		t.Fatalf("boundary-spanning secret not classified: %q", ev.Classification)
+	}
+}
+
+// Quarantine must not move a file through a symlinked quarantine root: the caps
+// halt is still emitted (fail closed) and the file stays in the inbox.
+func TestSenseOversizeQuarantineRefusesLinkedRoot(t *testing.T) {
+	w := world(t)
+	outside := filepath.Join(t.TempDir(), "outside-q")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	qlink := filepath.Join(w, "quarantine")
+	if err := os.Symlink(outside, qlink); err != nil {
+		// Windows without symlink privilege: a directory junction needs none.
+		if mk := exec.Command("cmd", "/c", "mklink", "/J", qlink, outside); mk.Run() != nil {
+			t.Skip("symlinks/junctions not permitted on this platform:", err)
+		}
+	}
+	cfg := config.Default()
+	cfg.MaxBytesPerFile = 4
+	if err := os.WriteFile(filepath.Join(w, "inbox", "big.txt"), []byte("way too long"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evs := perceive.New(w, cfg).Sense()
+	if len(evs) != 1 {
+		t.Fatalf("caps halt must still be emitted, got %v", evs)
+	}
+	if h, ok := evs[0].(core.Halted); !ok || h.Reason != core.HaltCaps {
+		t.Fatalf("expected Halted{HaltCaps}, got %+v", evs[0])
+	}
+	if _, err := os.Stat(filepath.Join(w, "inbox", "big.txt")); err != nil {
+		t.Fatalf("file must not be moved through linked quarantine root: %v", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("outside quarantine dir received entries: %v", entries)
+	}
+}
+
+// A quarantine path that exists as a regular file refuses the move (fail closed):
+// HaltCaps is still emitted and the inbox file stays put.
+func TestSenseOversizeQuarantineRootIsFile(t *testing.T) {
+	w := world(t)
+	if err := os.WriteFile(filepath.Join(w, "quarantine"), []byte("not a dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.MaxBytesPerFile = 4
+	if err := os.WriteFile(filepath.Join(w, "inbox", "big.txt"), []byte("way too long"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evs := perceive.New(w, cfg).Sense()
+	if len(evs) != 1 {
+		t.Fatalf("expected caps halt, got %v", evs)
+	}
+	if _, err := os.Stat(filepath.Join(w, "inbox", "big.txt")); err != nil {
+		t.Fatalf("file must stay in inbox when quarantine root is not a directory: %v", err)
+	}
+}
+
+// The quarantine collision loop picks the first free suffix (name.2 when name and
+// name.1 already exist).
+func TestSenseQuarantineSecondCollision(t *testing.T) {
+	w := world(t)
+	if err := os.MkdirAll(filepath.Join(w, "quarantine"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"big.txt", "big.txt.1"} {
+		if err := os.WriteFile(filepath.Join(w, "quarantine", n), []byte("existing"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Default()
+	cfg.MaxBytesPerFile = 4
+	if err := os.WriteFile(filepath.Join(w, "inbox", "big.txt"), []byte("way too long"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	perceive.New(w, cfg).Sense()
+	if _, err := os.Stat(filepath.Join(w, "quarantine", "big.txt.2")); err != nil {
+		t.Fatalf("expected quarantine to land on big.txt.2: %v", err)
+	}
+}
+
+// An inbox root that is a link (or disappeared) must fail closed: Sense emits
+// Halted{HaltPerceive} instead of silently ticking blind.
+func TestSenseInvalidInboxRootHalts(t *testing.T) {
+	w := world(t)
+	if err := os.RemoveAll(filepath.Join(w, "inbox")); err != nil {
+		t.Fatal(err)
+	}
+	evs := perceive.New(w, config.Default()).Sense()
+	if len(evs) != 1 {
+		t.Fatalf("missing inbox must emit one halt, got %v", evs)
+	}
+	if h, ok := evs[0].(core.Halted); !ok || h.Reason != core.HaltPerceive {
+		t.Fatalf("expected Halted{HaltPerceive}, got %+v", evs[0])
+	}
+	// Linked inbox root is refused by New and also halts.
+	w2 := world(t)
+	outside := t.TempDir()
+	if err := os.RemoveAll(filepath.Join(w2, "inbox")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(w2, "inbox")); err != nil {
+		if mk := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(w2, "inbox"), outside); mk.Run() != nil {
+			t.Skip("symlinks/junctions not permitted on this platform:", err)
+		}
+	}
+	evs2 := perceive.New(w2, config.Default()).Sense()
+	if len(evs2) != 1 {
+		t.Fatalf("linked inbox must emit one halt, got %v", evs2)
+	}
+	if h, ok := evs2[0].(core.Halted); !ok || h.Reason != core.HaltPerceive {
+		t.Fatalf("expected Halted{HaltPerceive}, got %+v", evs2[0])
 	}
 }

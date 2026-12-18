@@ -36,6 +36,17 @@ func TestValidateRejectsIncoherentConfig(t *testing.T) {
 		{"zero per scan", func(c *config.Config) { c.FilesPerScan = 0 }},
 		{"zero seen cap", func(c *config.Config) { c.SeenLRUCap = 0 }},
 		{"zero degrade recover", func(c *config.Config) { c.DegradeRecoverTicks = 0 }},
+		{"negative parse_ms", func(c *config.Config) { c.ParseMs = -1 }},
+		{"zero tick cap", func(c *config.Config) { c.TickCapPerSec = 0 }},
+		{"negative seed notes", func(c *config.Config) { c.SeedNotes = -1 }},
+		{"notice min negative", func(c *config.Config) { c.NoticeThrMin = -0.1 }},
+		{"notice max > 1", func(c *config.Config) { c.NoticeThrMax, c.NoticeThr = 1.2, 0.5 }},
+		{"NaN energy rate", func(c *config.Config) { c.EnergyRate = math.NaN() }},
+		{"Inf time scale", func(c *config.Config) { c.TimeScale = math.Inf(1) }},
+		{"negative zero rate", func(c *config.Config) { c.EnergyRate = math.Copysign(0, -1) }},
+		{"negative max log bytes", func(c *config.Config) { c.MaxLogBytes = -1 }},
+		{"idle span overflow", func(c *config.Config) { c.IdleAfterMinS, c.IdleAfterMaxS = 1, int64(math.MaxUint32)+2 }},
+		{"negative max line len", func(c *config.Config) { c.MaxLineLen = -1 }},
 	}
 	for _, b := range bad {
 		t.Run(b.name, func(t *testing.T) {

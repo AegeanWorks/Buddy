@@ -62,7 +62,11 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 		}
 		if meaningful {
 			r.Meaningful++
-			lastMeaningfulMs = latestTickMs // the tick on which this action happened
+			// Only date the action to a tick we actually saw: a meaningful event
+			// before any Tick must not read as age 0 (fresh) forever.
+			if latestTickMs > 0 {
+				lastMeaningfulMs = latestTickMs
+			}
 		}
 	}
 	if lastMeaningfulMs > 0 {
@@ -90,7 +94,7 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	if st.Mode == core.ModeAsleep {
 		// A future tick timestamp (clock jumped backward / clock skew) must not be
 		// mistaken for fresh sleep: silence would be negative and ASLEEP forever.
-		if latestTickMs > 0 && nowMs+5000 < latestTickMs {
+		if latestTickMs > 0 && nowMs+1000 < latestTickMs {
 			r.Verdict = STALE
 			r.Reason = "clock jumped; tick timestamps are in the future"
 			return r
@@ -115,7 +119,8 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 		return r
 	}
 	// A timestamp in the future (forward wall-clock jump) must not read as fresh.
-	if latestTickMs > 0 && nowMs+5000 < latestTickMs {
+	// A 1s tolerance absorbs NTP/scheduling jitter without hiding a real jump.
+	if latestTickMs > 0 && nowMs+1000 < latestTickMs {
 		r.Verdict = STALE
 		r.Reason = "clock jumped; tick timestamps are in the future"
 		return r

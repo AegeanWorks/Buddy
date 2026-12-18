@@ -39,6 +39,8 @@ type Facts struct {
 	NextETASeconds float64
 	NextReason     string
 	Alive          bool
+	DegLevel       uint8
+	BudgetTrips    uint64
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -48,6 +50,11 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 	mode := modeName(st.Mode)
 	if st.Dead {
 		mode = "sealed"
+	}
+	nextAction := actionName(p.Action)
+	if st.Mode == core.ModeAsleep && p.Action == core.ActionSleep {
+		// Asleep: the next meaningful event is the wake, not another sleep.
+		nextAction = "wake"
 	}
 	f := Facts{
 		OrganismID:     st.OrganismID,
@@ -69,10 +76,12 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		Briefings:      st.Briefings,
 		ResumeNotes:    st.ResumeNotes,
 		ChainSeq:       chainSeq,
-		NextAction:     actionName(p.Action),
+		NextAction:     nextAction,
 		NextETASeconds: p.ETASeconds,
 		NextReason:     p.Reason,
 		Alive:          st.Mode != core.ModeHalt && !st.Dead,
+		DegLevel:       st.DegLevel,
+		BudgetTrips:    st.BudgetTrips,
 	}
 	return f
 }
@@ -95,6 +104,9 @@ func Render(f Facts, cfg config.Config) string {
 		state = "HALTED"
 	}
 	fmt.Fprintf(&b, "  self:  %s, log chain length %d\n", state, f.ChainSeq)
+	if f.DegLevel > 0 {
+		fmt.Fprintf(&b, "  deg:   level %d (%d budget trips)\n", f.DegLevel, f.BudgetTrips)
+	}
 	if f.LogTruncations > 0 {
 		fmt.Fprintf(&b, "  scar:  survived %d log tear(s) - a torn tail was cut and the chain resumed\n", f.LogTruncations)
 	}
@@ -116,7 +128,7 @@ func modeName(m core.Mode) string {
 	case core.ModeAsleep:
 		return "asleep"
 	case core.ModeHalt:
-		return "halt"
+		return "halted"
 	default:
 		return "?"
 	}

@@ -15,7 +15,7 @@ import (
 // All recovery events are folded and appended as ONE fsynced group, so a crash
 // mid-reconciliation cannot leave a partially recovered set.
 func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check boot.ArtifactChecker) (recovered, orphaned int, err error) {
-	recs := boot.RecoverOrphans(events, check)
+	recs, denied := boot.RecoverOrphans(events, check)
 	if len(recs) == 0 {
 		return 0, 0, nil
 	}
@@ -30,15 +30,19 @@ func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check
 	}
 	if orphaned > 0 {
 		// A planned effect whose artifact is missing/mismatched must not continue
-		// silently: halting is part of the same fsynced recovery group.
-		recs = append(recs, core.Halted{Reason: core.HaltAppend})
+		// silently: halting is part of the same fsynced recovery group. A
+		// confinement denial (tampered/escaping path) is logged as HaltVeto,
+		// matching the live effect path; a plain missing/mismatch is HaltAppend.
+		reason := core.HaltAppend
+		if denied {
+			reason = core.HaltVeto
+		}
+		recs = append(recs, core.Halted{Reason: reason})
 	}
-	_, em, _ := sess.Advance(recs)
+	nextSt, em, _ := sess.Preview(recs)
 	if err := s.AppendGroup(recs, em, true); err != nil {
 		return recovered, orphaned, err
 	}
-	if len(em) > 0 {
-		_, _, _ = sess.Advance(em)
-	}
+	sess.Commit(nextSt)
 	return recovered, orphaned, nil
 }

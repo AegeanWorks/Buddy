@@ -15,11 +15,17 @@ type Config struct {
 	WNovelty  float64 `json:"w_novelty"`
 	NoticeThr float64 `json:"notice_thr"`
 
-	EnergyRate           float64 `json:"energy_rate"`
-	CuriosityRate        float64 `json:"curiosity_rate"`
+	EnergyRate    float64 `json:"energy_rate"`
+	CuriosityRate float64 `json:"curiosity_rate"`
+
+	// Reserved (inert) knobs from the removed idle-decay model: the reducer now
+	// uses rise-and-satisfy only (see core/reduce.go). Kept, validated and hashed
+	// so existing organisms' Genesis ConfigHash stays stable; they do not affect
+	// behavior.
 	CuriosityDecayPerMin float64 `json:"curiosity_decay_per_min"`
 	CuriosityIdleAfterS  float64 `json:"curiosity_idle_after_s"`
-	AsleepRestorePerSec  float64 `json:"asleep_restore_per_sec"`
+
+	AsleepRestorePerSec float64 `json:"asleep_restore_per_sec"`
 
 	WakeThreshold float64 `json:"wake_threshold"`
 	EnergySleepAt float64 `json:"energy_sleep_at"`
@@ -99,6 +105,11 @@ func (c Config) Validate() error {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return fmt.Errorf("%s must be finite, got %v", name, v)
 		}
+		if v == 0 && math.Signbit(v) {
+			// -0.0 encodes as "-0" in JSON and would change the Genesis hash
+			// relative to 0.0: reject it.
+			return fmt.Errorf("%s must not be negative zero", name)
+		}
 		return nil
 	}
 	for _, p := range []struct {
@@ -139,8 +150,8 @@ func (c Config) Validate() error {
 	if c.EnergyRate < 0 || c.CuriosityRate < 0 || c.AsleepRestorePerSec < 0 {
 		return fmt.Errorf("drive rates must be >= 0")
 	}
-	if c.FilesPerScan < 1 || c.MaxBytesPerFile < 1 || c.MaxLineLen < 1 {
-		return fmt.Errorf("perceive caps must be >= 1: files_per_scan=%d max_bytes_per_file=%d max_line_len=%d",
+	if c.FilesPerScan < 1 || c.MaxBytesPerFile < 1 || c.MaxLineLen < 0 {
+		return fmt.Errorf("perceive caps invalid: files_per_scan=%d (>=1) max_bytes_per_file=%d (>=1) max_line_len=%d (>=0, 0=default 4096)",
 			c.FilesPerScan, c.MaxBytesPerFile, c.MaxLineLen)
 	}
 	if c.SeenLRUCap < 1 {
@@ -164,11 +175,14 @@ func (c Config) Validate() error {
 	if c.IdleAfterMinS < 1 || c.IdleAfterMaxS < c.IdleAfterMinS {
 		return fmt.Errorf("idle window invalid: min=%d max=%d (need 1<=min<=max)", c.IdleAfterMinS, c.IdleAfterMaxS)
 	}
+	if c.IdleAfterMaxS-c.IdleAfterMinS > int64(math.MaxUint32)-1 {
+		return fmt.Errorf("idle window span too large: min=%d max=%d (span must fit uint32)", c.IdleAfterMinS, c.IdleAfterMaxS)
+	}
 	if c.MaxSleepS < 1 {
 		return fmt.Errorf("max_sleep_s must be >= 1, got %d", c.MaxSleepS)
 	}
-	if c.MaxLogBytes < 1 || c.DtCapNs < 1 {
-		return fmt.Errorf("max_log_bytes and dt_cap_ns must be >= 1")
+	if c.MaxLogBytes < 0 || c.DtCapNs < 1 {
+		return fmt.Errorf("max_log_bytes must be >= 0 (0 disables the cap) and dt_cap_ns must be >= 1")
 	}
 	if c.ParseMs < 0 || c.EffectsPerMin < 1 || c.TickCapPerSec < 1 || c.SeedNotes < 0 {
 		return fmt.Errorf("limits invalid: parse_ms=%d effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",
