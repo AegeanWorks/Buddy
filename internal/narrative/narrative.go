@@ -6,6 +6,7 @@ package narrative
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"buddy/internal/config"
@@ -77,6 +78,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 
 	// History — folded facts, citing the records that produced them.
 	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
+	var commitSeqs, keptSeqs, brokenSeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
 	const appliedJournalCap = 256
@@ -109,6 +111,12 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			tunedSeqs = append(tunedSeqs, r.Seq)
 		case core.LogTruncated:
 			truncSeqs = append(truncSeqs, r.Seq)
+		case core.Committed:
+			commitSeqs = append(commitSeqs, r.Seq)
+		case core.CommitmentKept:
+			keptSeqs = append(keptSeqs, r.Seq)
+		case core.CommitmentBroken:
+			brokenSeqs = append(brokenSeqs, r.Seq)
 		}
 	}
 
@@ -144,6 +152,27 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	if len(truncSeqs) > 0 {
 		add(fmt.Sprintf("A torn tail of my log was cut %d time(s) and the chain resumed; the last cut is logged at seq %d.",
 			len(truncSeqs), truncSeqs[len(truncSeqs)-1]), truncSeqs[len(truncSeqs)-1])
+	}
+	var commitAll []uint64
+	commitAll = append(commitAll, commitSeqs...)
+	commitAll = append(commitAll, keptSeqs...)
+	commitAll = append(commitAll, brokenSeqs...)
+	if len(commitAll) > 0 {
+		sort.Slice(commitAll, func(i, j int) bool { return commitAll[i] < commitAll[j] })
+		made := uint64(len(commitSeqs))
+		kept := uint64(len(keptSeqs))
+		broken := uint64(len(brokenSeqs))
+		if st.CommitmentsKept+st.CommitmentsBroken > 0 {
+			kept, broken = st.CommitmentsKept, st.CommitmentsBroken
+			if made < kept+broken {
+				made = kept + broken
+			}
+		} else if made == 0 {
+			made = kept + broken
+		}
+		latest := commitAll[len(commitAll)-1]
+		add(fmt.Sprintf("I have made %d commitment(s): kept %d, broke %d; the latest is logged at seq %d.",
+			made, kept, broken, latest), latest)
 	}
 
 	// Present + forecast — from state, cited to the latest record.

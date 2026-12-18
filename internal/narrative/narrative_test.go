@@ -147,6 +147,37 @@ func TestNarrativeMentionsLogTruncation(t *testing.T) {
 	}
 }
 
+// Commitments are reported as cited claims with kept/broken totals.
+func TestNarrativeMentionsCommitments(t *testing.T) {
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "Committed", Event: core.Committed{Action: core.ActionNoticed, Target: "a", DeadlineS: 440}},
+		{Seq: 3, Kind: "CommitmentKept", Event: core.CommitmentKept{Action: core.ActionNoticed, Target: "a"}},
+		{Seq: 4, Kind: "Committed", Event: core.Committed{Action: core.ActionSelf, Target: "self", DeadlineS: 440}},
+		{Seq: 5, Kind: "CommitmentBroken", Event: core.CommitmentBroken{Action: core.ActionSelf, Target: "self", Reason: "deadline"}},
+	}
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	st.CommitmentsKept, st.CommitmentsBroken = 1, 1
+	n := narrative.Build(cfg, rs, st)
+	found := false
+	for _, c := range n.Claims {
+		if contains(c.Text, "commitment(s): kept 1, broke 1") {
+			found = true
+			if len(c.Cites) != 1 || c.Cites[0] != 5 {
+				t.Fatalf("commitment claim cites = %v, want [5]", c.Cites)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing commitment claim:\n%s", narrative.Render(n))
+	}
+	if u := n.Uncited(); len(u) != 0 {
+		t.Fatalf("uncited claims: %+v", u)
+	}
+}
+
 // A failed EffectDone marks its ID applied, mirroring the reducer: a later
 // duplicate OK record for the same ID must not be counted/cited as a journal.
 func TestNarrativeSkipsDuplicateOKAfterFailed(t *testing.T) {

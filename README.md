@@ -123,7 +123,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–31):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–32):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -146,10 +146,12 @@ Buddy/
   snapshot (Run 30; `snapshot_records=0` disables rotation and keeps the old cap halt),
   plus periodic/coma liveness gates (action-kind autocorrelation, spectral peakiness,
   identical `(action, template)` runs, 5-min awake gap, journal-hash repeats, and
-  log-derived inbox notice latency; Run 31).
+  log-derived inbox notice latency; Run 31), and the voluntary commitment slot
+  (`Committed`/`CommitmentKept`/`CommitmentBroken`, awake-clock deadline, kept/broken
+  audit in self/narrative; Run 32).
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
   idempotent effect exists), archive retention pruning (segments are retained as P8 evidence),
-  LLM `think` (needs a model), commitment (needs more running data).
+  LLM `think` (needs a model).
 
 ## Invariants (tested)
 

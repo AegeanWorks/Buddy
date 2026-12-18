@@ -127,6 +127,15 @@ type State struct {
 	PredHits       uint64 `json:"pred_hits"`
 	PredMisses     uint64 `json:"pred_misses"`
 
+	// Commitment slot (B2): one active voluntary intention (closed action +
+	// target) with an awake-seconds deadline, plus kept/broken audit counters.
+	CommitmentActive    bool    `json:"commitment_active"`
+	CommitmentAction    Action  `json:"commitment_action"`
+	CommitmentTarget    string  `json:"commitment_target"`
+	CommitmentDeadlineS float64 `json:"commitment_deadline_s"`
+	CommitmentsKept     uint64  `json:"commitments_kept"`
+	CommitmentsBroken   uint64  `json:"commitments_broken"`
+
 	Dead bool `json:"dead"`
 }
 

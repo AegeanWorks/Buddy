@@ -16,16 +16,16 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-11 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+12 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (1): 11
-- **git** (1): 5
+- **git** (2): 5, 12
 - **ledger** (1): 8
 - **other** (4): 3, 6, 7, 10
 - **security** (1): 4
-- **state** (3): 1, 2, 9
+- **state** (4): 1, 2, 9, 12
 
 <!-- adr-index:end -->
 
@@ -105,3 +105,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: The §3B/§7 audit checklist required periodic-zombie detection beyond interval CV (action-kind autocorrelation, identical `(action, template)` runs, spectral peakiness), a 5-minute rolling awake window, stimulus-to-notice latency, and journal content_hash repetition checks; the previous corpse-check only measured hourly rate, diversity, entropy, max-share and CV, which a regular rhythm diluted by sleep could pass
 - **Decision**: Sample carries TemplateHash and JournalHash (reconstructed from EffectPlanned in FromLog, templates in Simulate); Evaluate adds gated lag-1 action-kind autocorrelation >=0.75, one-sided periodogram peakiness >=0.85, identical-run >8, awake gap >300s (full sample stream; FromLog emits an Idle awake marker at Wake and sleeps are excluded), and journal-hash repeats >2; FromLogWithStats/EvaluateLog track novel-hash first-seen-to-notice/NovelIgnored latency and unresolved stimulus age with a >120s gate; CLI prints the new metrics
 - **Consequences**: clockwork/diluted rhythms, awake comas, repeated journal content and late/never notices fail; live arms, five seeds, scale-1 smoke, self-tuning flood and the quiet two-type real trace still pass (peakiness limit kept above the real trace's 0.68); §6b sleep rule stays unmeasured without per-tick energy (no Physiology record); thresholds are constants in `internal/corpsecheck/periodic.go` with calibration evidence in LAB Run 31
+
+### ADR-012: Commitment slot with awake-clock deadline and kept/broken audit
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: B2 "stakes & thought" reserved a deterministic commitment slot; the organism needs continuity of intention across sleep/interruption and a visible follow-through record, without introducing free-text goals or LLM control
+- **Decision**: one active commitment in State (closed action + hash/"self" target + awake-seconds deadline); selecting a notice or self-initiating emits `Committed`, OK journal completion emits `CommitmentKept`, failed effect or awake deadline emits `CommitmentBroken`; deadline expiry clears the matching pending notice; narrative cites kept/broken totals and self-model renders active intentions
+- **Consequences**: intentions survive sleep without consuming the deadline, kept/broken commitments are auditable and replay-stable, golden/liveness behaviour is unchanged; tests cover kept, sleep-preserved, deadline-broken and failed effects; boundary targets remain closed values (no free text from perception)

@@ -64,6 +64,29 @@ type Slept struct {
 	Energy float64 `json:"energy"`
 }
 
+// Committed records the organism taking a voluntary commitment (B2 commitment
+// slot): a single active intention with a closed action and target (a noticed
+// content hash or the constant "self") and an awake-seconds deadline.
+type Committed struct {
+	Action    Action  `json:"action"`
+	Target    string  `json:"target"`
+	DeadlineS float64 `json:"deadline_s"`
+}
+
+// CommitmentKept resolves an active commitment that was fulfilled (journal
+// effect completed).
+type CommitmentKept struct {
+	Action Action `json:"action"`
+	Target string `json:"target"`
+}
+
+// CommitmentBroken resolves an active commitment that failed or expired.
+type CommitmentBroken struct {
+	Action Action `json:"action"`
+	Target string `json:"target"`
+	Reason string `json:"reason"`
+}
+
 // ParamTuned is logged self-improvement (P8: growth is logged evolution). The
 // organism adjusted one of its own behavioural parameters, within operator-set
 // bounds; the event records from/to, why, and the measurement that justified it,
@@ -165,6 +188,9 @@ func (EffectPlanned) Kind() string     { return "EffectPlanned" }
 func (EffectDone) Kind() string        { return "EffectDone" }
 func (Wake) Kind() string              { return "Wake" }
 func (Slept) Kind() string             { return "Slept" }
+func (Committed) Kind() string         { return "Committed" }
+func (CommitmentKept) Kind() string    { return "CommitmentKept" }
+func (CommitmentBroken) Kind() string  { return "CommitmentBroken" }
 func (ParamTuned) Kind() string        { return "ParamTuned" }
 func (Resume) Kind() string            { return "Resume" }
 func (Halted) Kind() string            { return "Halted" }

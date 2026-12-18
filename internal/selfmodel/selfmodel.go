@@ -41,6 +41,12 @@ type Facts struct {
 	Alive          bool
 	DegLevel       uint8
 	BudgetTrips    uint64
+
+	CommitmentsKept   uint64
+	CommitmentsBroken uint64
+	CommitmentActive  bool
+	CommitmentAction  core.Action
+	CommitmentTarget  string
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -82,6 +88,12 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		Alive:          st.Mode != core.ModeHalt && !st.Dead,
 		DegLevel:       st.DegLevel,
 		BudgetTrips:    st.BudgetTrips,
+
+		CommitmentsKept:   st.CommitmentsKept,
+		CommitmentsBroken: st.CommitmentsBroken,
+		CommitmentActive:  st.CommitmentActive,
+		CommitmentAction:  st.CommitmentAction,
+		CommitmentTarget:  st.CommitmentTarget,
 	}
 	return f
 }
@@ -117,6 +129,14 @@ func Render(f Facts, cfg config.Config) string {
 	if f.TunedCount > 0 {
 		fmt.Fprintf(&b, "  tuned: notice_thr %.2f (default %.2f) after %d adjustment(s)\n",
 			f.NoticeThrNow, cfg.NoticeThr, f.TunedCount)
+	}
+	if total := f.CommitmentsKept + f.CommitmentsBroken; total > 0 {
+		fmt.Fprintf(&b, "  word:  kept %d/%d commitments (broke %d)\n",
+			f.CommitmentsKept, total, f.CommitmentsBroken)
+	}
+	if f.CommitmentActive {
+		fmt.Fprintf(&b, "  intent: committed to %s (%s)\n",
+			actionName(f.CommitmentAction), f.CommitmentTarget)
 	}
 	return b.String()
 }

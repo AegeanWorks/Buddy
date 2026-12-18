@@ -86,6 +86,10 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			for _, c := range noticed[1:] {
 				emit(NovelIgnored{Hash: c.hash, Salience: c.sal})
 			}
+			// Voluntary commitment slot: selecting a notice commits to journaling it
+			// (awake-clock deadline; sleep does not count). The slot is folded when
+			// Committed is applied, and resolved by CommitmentKept/Broken.
+			emit(Committed{Action: ActionNoticed, Target: pick.hash, DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
 		} else {
 			// An earlier notice is still pending (e.g. preserved through sleep):
 			// keep it and make the losers visible instead of overwriting it.
@@ -192,6 +196,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// Any failed effect — live or boot-orphaned — is terminal in replay
 				// too, so a crash that persisted the failed EffectDone but lost the
 				// trailing Halted record cannot leave the organism awake.
+				if s.CommitmentActive {
+					emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: "effect-failed"})
+				}
 				s.enterHalt()
 			}
 			if e.OK {
@@ -205,6 +212,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.IdleWindowS = 0
 				if s.LastAction == ActionNoticed {
 					s.Curiosity.Deficit = drives.SatisfyCuriosity(s.Curiosity.Deficit, curiositySatisfyAmt)
+				}
+				if s.CommitmentActive {
+					emit(CommitmentKept{Action: s.CommitmentAction, Target: s.CommitmentTarget})
 				}
 			}
 
@@ -231,6 +241,17 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// during this tick (logged after Reduce) takes effect next tick.
 			if s.Mode == ModeAwake && s.DegLevel < 3 {
 				s.AwakeSeconds += dtSec
+			}
+
+			// Commitment deadline: while awake, an intention that outlives its
+			// awake-seconds deadline is broken (visible, not silent). A pending
+			// noticed commitment abandons its pending notice so the organism can
+			// attend to a fresh item instead of looping on an unreachable one.
+			if s.CommitmentActive && s.Mode == ModeAwake && s.AwakeSeconds >= s.CommitmentDeadlineS {
+				if s.CommitmentAction == ActionNoticed && s.PendingNotice == s.CommitmentTarget {
+					s.PendingNotice = ""
+				}
+				emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: "deadline"})
 			}
 
 			// Resolve topItem for any perceived items in this tick before deliberation.
@@ -286,6 +307,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				if req != nil {
 					effects = append(effects, *req)
 					emit(*req)
+					if act == ActionSelf {
+						emit(Committed{Action: ActionSelf, Target: "self", DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
+					}
 					meaningful = act
 					didMeaningful = true
 				}
@@ -322,6 +346,32 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// Replay-stable: entering sleep is already applied on the Tick that
 			// emitted this; folding the record itself must not double-count.
 			s.Mode = modeNext(s.Mode, machine.TrigEnergyHigh)
+
+		case Committed:
+			// A voluntary commitment occupies the single slot (idempotent if the
+			// same record is folded twice).
+			s.CommitmentActive = true
+			s.CommitmentAction = e.Action
+			s.CommitmentTarget = e.Target
+			s.CommitmentDeadlineS = e.DeadlineS
+
+		case CommitmentKept:
+			if s.CommitmentActive && s.CommitmentAction == e.Action && s.CommitmentTarget == e.Target {
+				s.CommitmentActive = false
+				s.CommitmentAction = ActionIdle
+				s.CommitmentTarget = ""
+				s.CommitmentDeadlineS = 0
+				s.CommitmentsKept++
+			}
+
+		case CommitmentBroken:
+			if s.CommitmentActive && s.CommitmentAction == e.Action && s.CommitmentTarget == e.Target {
+				s.CommitmentActive = false
+				s.CommitmentAction = ActionIdle
+				s.CommitmentTarget = ""
+				s.CommitmentDeadlineS = 0
+				s.CommitmentsBroken++
+			}
 
 		case ParamTuned:
 			// Replay-stable: the tuning itself was applied inline on the Tick that
@@ -560,6 +610,14 @@ func (s *State) effectID(nowMs int64, salt string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|%d|%d|%s", s.OrganismID, s.TickCount, nowMs, salt)
 	return fmt.Sprintf("e-%x", h.Sum(nil)[:8])
+}
+
+func commitTimeoutSeconds(cfg config.Config) float64 {
+	t := 2 * float64(cfg.IdleAfterMaxS)
+	if t <= 0 {
+		t = 300
+	}
+	return t
 }
 
 func idleAfterSeconds(orgID string, tickCount uint64, minS, maxS int64) float64 {

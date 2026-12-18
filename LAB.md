@@ -773,3 +773,34 @@ audit items without touching the LLM organ.
   time-to-first-action/cycle band is covered by the scale-1 test; plan §9
   defaults still hold. Async protocol, archive pruning, LLM `think` and
   commitment remain the next open items.
+
+## Run 32 - commitment slot (voluntary intentions with kept/broken audit)
+
+Implements the remaining deterministic B2 "stakes" organ (no LLM): a single
+voluntary commitment in State, logged as evolution and resolvable by outcome.
+
+- **Events:** `Committed{action,target,deadline_s}` opens the slot (closed action
+  plus hash target or the constant "self"); `CommitmentKept{action,target}`
+  resolves it when the journal effect completes OK; `CommitmentBroken{action,
+  target,reason}` resolves failure ("effect-failed") or expiry ("deadline").
+  All three are codec round-tripped, reducer-delta tested and state-affecting
+  (folding is idempotent/conditional on the active slot).
+- **When commitments open:** selecting a notice commits to journaling that hash
+  (deadline `AwakeSeconds + 2*IdleAfterMaxS`, so sleep does not consume the
+  commitment clock); self-initiation emits a "self" commitment with the same
+  awake-clock deadline. A notice commitment survives sleep and is kept when the
+  journal completes; an active commitment past its awake deadline breaks and
+  abandons its pending notice (so the organism does not loop on an unreachable
+  one); a failed effect breaks the commitment with reason "effect-failed".
+- **State/audit:** `CommitmentActive`, `CommitmentAction`, `CommitmentTarget`,
+  `CommitmentDeadlineS`, `CommitmentsKept`, `CommitmentsBroken`; `buddy self`
+  prints kept/total + broke counts and the active intention; `buddy narrative`
+  emits a cited commitment claim (kept/broken totals, latest seq); status JSON
+  carries the fields via folded state.
+- **Tests:** notice commitment kept, sleep preservation of the awake-clock
+  deadline, deadline break clears pending notice, self commitment kept and
+  failed-effect broken, narrative citation, self-model render; all existing
+  liveness/golden/rotation tests remain green.
+- **Still open (next runs):** archive retention pruning, kill-file/console
+  governance, perf/fuzz/chaos gaps, async delivery protocol (untriggered: only
+  one inline idempotent effect exists), LLM `think` (deferred by request).

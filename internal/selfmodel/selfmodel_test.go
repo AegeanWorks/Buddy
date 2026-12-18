@@ -29,6 +29,23 @@ func TestDescribeForecastAwakeIdle(t *testing.T) {
 	}
 }
 
+func TestRenderCommitments(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-c"
+	st.CommitmentsKept = 3
+	st.CommitmentsBroken = 1
+	st.CommitmentActive = true
+	st.CommitmentAction = core.ActionNoticed
+	st.CommitmentTarget = "h123"
+	out := selfmodel.Render(selfmodel.Describe(cfg, st, 9), cfg)
+	for _, want := range []string{"kept 3/4 commitments", "intent: committed to journal-noticed (h123)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestForecastAsleep(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()
