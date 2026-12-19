@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797687125.16228,
-    "completed_head": "98ce3c47920a5f71c1c4c4de675338532f81916d",
-    "completed_tree": "2b5fa83c582ec6847cdee4725520a22c5004cbc3",
+    "completed_at": 1797688400.04516,
+    "completed_head": "f63ca6422a87539e20be2e1d2570dc27c46da468",
+    "completed_tree": "5186d1039981e0c58ae2a070995f319672437c9d",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797694323.33006,
+    "lease_until": 1797695591.30983,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
     "status": "completed",
-    "task_id": "buddy-guideline-third-pass-2026-12-19",
-    "updated_at": 1797687123.33006,
+    "task_id": "buddy-guideline-fourth-pass-2026-12-19",
+    "updated_at": 1797688391.30983,
     "workspaces": [
       {
         "name": "Buddy",
@@ -20,82 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:ctier",
-      "description": "[1/1] C-tier broader persistent state: persistent operator memories with forget/archive, recall/self/narrative surfaces",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Remembered/Forgotten events + bounded MemoryCap=32 COW/snapshot-safe State.Memories; operator-only CLI under lock; recall/self/narrative integrate memories; forgotten history stays in log archive; ConfigHash unchanged.",
-        "mitigation": "Core COW/cap/forget tests, reducer-delta/codec/fuzz/snapshot coverage, CLI lifecycle/recall/self tests, narrative/self tests; full gates re-run",
-        "risks": "contract: new Remembered/Forgotten events, State.Memories, CLI memory + recall doc source; dependency: stdlib only; concurrency: CLI writes lock + append-then-commit; state: bounded 32, COW clone, codec/replay/snapshot invariant; perf: no idle-tick work.",
-        "why": "Plan C lists broader persistent state and §4 B/C names forgetting archives; goals cover intentions but not durable semantic memory notes."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "7c0bb7ddc78aa968a3ce97604e9cd2ea559927997616b5fea89dc1f17b0f2132",
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-memory-2026-12-18",
-      "timestamp": 1797664857.11735,
-      "timestamp_str": "2026-12-19 10:20:57",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "description": "[1/1] Implemented memory events/state/reducer, CLI memory, recall/self/narrative, tests, LAB Run 43, README, PERF note, ADR-022",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-memory-2026-12-18",
-      "timestamp": 1797664859.07461,
-      "timestamp_str": "2026-12-19 10:20:59",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "checklists": "passed",
-      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet); checklists: passed",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-memory-2026-12-18",
-      "timestamp": 1797664935.18118,
-      "timestamp_str": "2026-12-19 10:22:15",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-c-tier-memory-2026-12-18' completed successfully.",
-      "head": "cc123de9b1af70fe3812cd775dd309862b1f7693",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-c-tier-memory-2026-12-18",
-      "timestamp": 1797665020.44724,
-      "timestamp_str": "2026-12-19 10:23:40"
-    },
     {
       "agent": "t3:ctier",
       "description": "[1/1] Free-model swarm audit + verified hardening fixes + project guidelines G-001..G-008",
@@ -411,6 +335,85 @@
       "task_id": "buddy-guideline-third-pass-2026-12-19",
       "timestamp": 1797687125.16228,
       "timestamp_str": "2026-12-19 16:32:05"
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Fourth guideline review: stale effect temp sweep and wording cleanup",
+      "files_affected": [],
+      "head": "f63ca6422a87539e20be2e1d2570dc27c46da468",
+      "impact_assessment": {
+        "benefits": "Stale effect temp files swept safely at boot with diagnostic; docs accurately describe unversioned logical v1 Record and ParamTuned allowlist; race detector verified clean",
+        "mitigation": "Focused sweep test, full tests/vet, race detector, strict gates",
+        "risks": "contract: best-effort temp sweep only for exact effect temp pattern; dependency: stdlib only; concurrency: runs under write lock at loadWrite; state: no event/state schema changes",
+        "why": "Continue guideline alignment analysis; fourth read-only review found no rule violations but one undocumented crash-temp cleanup gap plus wording notes"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "4801979b4214a54237b86c5e43537d43599a8d08f84e6749999210f2c790955d",
+      "status": "in_progress",
+      "task_id": "buddy-guideline-fourth-pass-2026-12-19",
+      "timestamp": 1797688314.16389,
+      "timestamp_str": "2026-12-19 16:51:54",
+      "workspaces": [
+        {
+          "name": "Buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Added effect.SweepStaleTemps boot cleanup, ParamTuned/G-007 wording, PERF known-gap note, focused tests; commit f63ca64; race detector clean",
+      "files_affected": [],
+      "head": "f63ca6422a87539e20be2e1d2570dc27c46da468",
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-guideline-fourth-pass-2026-12-19",
+      "timestamp": 1797688382.53013,
+      "timestamp_str": "2026-12-19 16:53:02",
+      "workspaces": [
+        {
+          "name": "Buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: go test ./..., go vet ./..., race checks, aikit check buddy 5/5",
+      "files_affected": [],
+      "head": "f63ca6422a87539e20be2e1d2570dc27c46da468",
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-guideline-fourth-pass-2026-12-19",
+      "timestamp": 1797688391.30983,
+      "timestamp_str": "2026-12-19 16:53:11",
+      "workspaces": [
+        {
+          "name": "Buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-guideline-fourth-pass-2026-12-19' completed successfully.",
+      "head": "f63ca6422a87539e20be2e1d2570dc27c46da468",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-guideline-fourth-pass-2026-12-19",
+      "timestamp": 1797688400.04516,
+      "timestamp_str": "2026-12-19 16:53:20"
     }
   ],
   "version": 1
