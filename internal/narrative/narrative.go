@@ -78,7 +78,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 
 	// History — folded facts, citing the records that produced them.
 	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
-	var commitSeqs, keptSeqs, brokenSeqs, unknownOutSeqs []uint64
+	var commitSeqs, keptSeqs, brokenSeqs, unknownOutSeqs, goalSeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
 	const appliedJournalCap = 256
@@ -119,6 +119,8 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			brokenSeqs = append(brokenSeqs, r.Seq)
 		case core.OutcomeUnknown:
 			unknownOutSeqs = append(unknownOutSeqs, r.Seq)
+		case core.GoalSet, core.GoalRetired:
+			goalSeqs = append(goalSeqs, r.Seq)
 		}
 	}
 
@@ -180,6 +182,26 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		add(fmt.Sprintf("I surfaced %d unknown effect outcome(s) rather than guessing; the latest is logged at seq %d.",
 			len(unknownOutSeqs), unknownOutSeqs[len(unknownOutSeqs)-1]), unknownOutSeqs...)
 	}
+	if anchor > 0 || len(goalSeqs) > 0 {
+		latest := uint64(0)
+		if len(goalSeqs) > 0 {
+			latest = goalSeqs[len(goalSeqs)-1]
+		} else if len(recs) > 0 {
+			latest = recs[len(recs)-1].Seq
+		}
+		if latest > 0 {
+			if len(st.Goals) > 0 {
+				parts := make([]string, 0, len(st.Goals))
+				for _, g := range st.Goals {
+					parts = append(parts, fmt.Sprintf("%s (%s/%s)", oneLine(g.Text, 40), g.Provenance, g.Mutability))
+				}
+				add(fmt.Sprintf("I hold %d persistent goal(s): %s; the latest goal change is logged at seq %d.",
+					len(st.Goals), strings.Join(parts, "; "), latest), latest)
+			} else if len(goalSeqs) > 0 {
+				add(fmt.Sprintf("I hold no active goals; the last goal change is logged at seq %d.", latest), latest)
+			}
+		}
+	}
 
 	// Present + forecast — from state, cited to the latest record.
 	if len(recs) > 0 {
@@ -221,6 +243,26 @@ func citeList(seqs []uint64) string {
 		parts[i] = fmt.Sprintf("%d", s)
 	}
 	return strings.Join(parts, ",")
+}
+
+func oneLine(s string, max int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' {
+			r = ' '
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		if n >= max {
+			b.WriteString("...")
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
 }
 
 func modeName(m core.Mode) string {

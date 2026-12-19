@@ -16,14 +16,14 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-16 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+17 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (2): 11, 15
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (7): 3, 6, 7, 10, 13, 14, 16
+- **other** (8): 3, 6, 7, 10, 13, 14, 16, 17
 - **security** (1): 4
 - **state** (4): 1, 2, 9, 12
 
@@ -140,3 +140,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Plan B1 reserved the async effect lifecycle (delivery classes, EffectStarted, OutcomeUnknown, reserve-lease-reconcile, crash-in-flight golden) pending the first async effect; the runner only supported inline write-journal, while unknown outcomes must be surfaced never guessed
 - **Decision**: EffectRequested gains Delivery classes (InlineTrusted default, Async, reserved Egress vetoed by safety); EffectStarted sets State.ActiveEffectID and blocks deliberate overlap/rotation while in flight; OutcomeUnknown clears the active effect, breaks any open commitment, increments OutcomesUnknown and folds to Halt (HaltUnknown); async requests reserve an O_EXCL state/leases/<id>.lease, log EffectStarted, run in a goroutine and deliver EffectDone (or failed+halt) on a later Tick, releasing the lease; boot.RecoverOrphansEx surfaces OutcomeUnknown for started/leased planned effects with unverified artifacts (matching artifacts still recover), and bootrec clears stale leases and reports Unknown/HaltUnknown
 - **Consequences**: async infrastructure and crash-in-flight golden are tested end-to-end while production write-journal stays inline by default; a slow effect cannot wedge the tick because completions are drained on later ticks; double execution is refused by lease conflict (HaltVeto); egress delivery stays closed until a redaction boundary exists; narrative/self surface in-flight and unknown outcomes
+
+### ADR-017: Persistent operator goals and deterministic vector retrieval (C-tier start)
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: Plan C lists vectors/persistent state and §4 B/C names goals `{text,provenance,mutability}` and retrieval `recency + substring`; goals were reserved in the Genesis schema but never implemented, and there was no memory retrieval surface
+- **Decision**: add bounded `State.Goals` (GoalCap 16, COW-cloned) folded from operator-only `GoalSet`/`GoalRetired` events with `buddy goal [-add|-retire|-id|-mutability]` under lock; add deterministic 256-dim signed-FNV token vectors (`internal/vectors`) and `internal/retrieval.Rank` scoring recency (24h half-life .2) + substring (.5) + vector cosine (.3) with deterministic tie-breaks; add `buddy recall` over journal/notes/goals and surface goals in narrative/self
+- **Consequences**: goals persist across replay/snapshots and cannot come from perceived input; recall is reproducible with no model/dependency; narrative cites goal changes; remaining C-tier items (hierarchical states, dreaming, social, broader persistent state, C kernel) stay measured-need/deferred; ConfigHash unchanged

@@ -48,6 +48,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		s.Seen, s.SeenOrder = c.Seen, c.SeenOrder
 		s.AppliedIDs, s.AppliedOrder = c.AppliedIDs, c.AppliedOrder
 		s.JournalRefs = c.JournalRefs
+		s.Goals = c.Goals
 		cloned = true
 	}
 	var emitted []Event
@@ -393,6 +394,34 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.CommitmentTarget = ""
 				s.CommitmentDeadlineS = 0
 				s.CommitmentsBroken++
+			}
+
+		case GoalSet:
+			ensureClone()
+			g := Goal{ID: e.ID, Text: e.Text, Provenance: e.Provenance, Mutability: e.Mutability, Ts: e.Ts}
+			replaced := false
+			for i := range s.Goals {
+				if s.Goals[i].ID == g.ID {
+					s.Goals[i] = g
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				if len(s.Goals) >= GoalCap {
+					s.Goals = append(s.Goals[1:], g)
+				} else {
+					s.Goals = append(s.Goals, g)
+				}
+			}
+
+		case GoalRetired:
+			for i := range s.Goals {
+				if s.Goals[i].ID == e.ID {
+					ensureClone()
+					s.Goals = append(s.Goals[:i], s.Goals[i+1:]...)
+					break
+				}
 			}
 
 		case ParamTuned:

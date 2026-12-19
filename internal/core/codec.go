@@ -58,6 +58,12 @@ func Decode(kind string, payload []byte) (Event, error) {
 	case "CommitmentBroken":
 		var v CommitmentBroken
 		return v, json.Unmarshal(payload, &v)
+	case "GoalSet":
+		var v GoalSet
+		return v, json.Unmarshal(payload, &v)
+	case "GoalRetired":
+		var v GoalRetired
+		return v, json.Unmarshal(payload, &v)
 	case "ParamTuned":
 		var v ParamTuned
 		return v, json.Unmarshal(payload, &v)

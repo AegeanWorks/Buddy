@@ -21,6 +21,7 @@ import (
 	"buddy/internal/corpsecheck"
 	"buddy/internal/health"
 	"buddy/internal/narrative"
+	"buddy/internal/retrieval"
 	"buddy/internal/run"
 	"buddy/internal/selfmodel"
 	"buddy/internal/session"
@@ -146,6 +147,10 @@ func main() {
 		err = doSelf(args)
 	case "narrative":
 		err = doNarrative(args)
+	case "goal":
+		err = doGoal(args)
+	case "recall":
+		err = doRecall(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -201,6 +206,8 @@ const usageText = `buddy <command> [flags]
   tail       last N log records (seq + kind + payload)
   self       deterministic self-record + forward forecast
   narrative  citation-backed self-story
+  goal       list / add / retire persistent operator goals (-add, -retire, -id, -mutability)
+  recall     rank memories by recency + substring + vector similarity (-q, -n)
   simulate   run N synthetic ticks (real runner, fake clock)
   corpse-check  liveness gate (live/dead/metronome + drive ablation); -log for a real run
 
@@ -949,6 +956,261 @@ func doCorpseCheck(args []string) error {
 		return fmt.Errorf("corpse-check failed: a live drive is decorative")
 	}
 	fmt.Println("corpse-check: OK (live alive; dead & metronome rejected; drives causal)")
+	return nil
+}
+
+func validateGoalText(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", fmt.Errorf("goal text must not be empty")
+	}
+	if len([]rune(s)) > 200 {
+		return "", fmt.Errorf("goal text too long (max 200 runes)")
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return "", fmt.Errorf("goal text must not contain control characters")
+		}
+	}
+	return s, nil
+}
+
+func validGoalID(id string) bool {
+	if len(id) < 1 || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func newGoalID() (string, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "g-" + hex.EncodeToString(b[:]), nil
+}
+
+func cliOneLine(s string, max int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' {
+			r = ' '
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		if n >= max {
+			b.WriteString("...")
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
+
+// doGoal lists, adds (upserts), or retires persistent operator goals. Goal
+// writes go through the same append-then-commit log path under the state lock.
+func doGoal(args []string) error {
+	fs := newFlagSet("goal")
+	p := addPathFlags(fs)
+	add := fs.String("add", "", "add or replace a goal with this text")
+	retire := fs.String("retire", "", "retire a goal by id")
+	id := fs.String("id", "", "goal id for -add (default: generated)")
+	mutability := fs.String("mutability", core.GoalMutabilityFixed, "goal mutability: fixed|adjustable")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if *add == "" && *retire == "" {
+		_, st, _, err := readModel(p)
+		if err != nil {
+			return err
+		}
+		if len(st.Goals) == 0 {
+			fmt.Println("no goals")
+			return nil
+		}
+		for _, g := range st.Goals {
+			fmt.Printf("%s\t%s\t%s\t%s\n", g.ID, g.Mutability, g.Provenance, cliOneLine(g.Text, 200))
+		}
+		return nil
+	}
+	if *add != "" && *retire != "" {
+		return usagef("-add and -retire are mutually exclusive")
+	}
+	if *add != "" {
+		text, err := validateGoalText(*add)
+		if err != nil {
+			return usagef("%v", err)
+		}
+		if *mutability != core.GoalMutabilityFixed && *mutability != core.GoalMutabilityAdjustable {
+			return usagef("-mutability must be %q or %q, got %q", core.GoalMutabilityFixed, core.GoalMutabilityAdjustable, *mutability)
+		}
+		if *id == "" {
+			gen, gerr := newGoalID()
+			if gerr != nil {
+				return gerr
+			}
+			*id = gen
+		}
+		if !validGoalID(*id) {
+			return usagef("invalid goal id %q", *id)
+		}
+		if err := requireInitialized(p); err != nil {
+			return err
+		}
+		lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+		cfg, st, s, _, err := loadWrite(p)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		if st.Dead {
+			return deadSealError(p)
+		}
+		sess := session.New(cfg, st)
+		ev := core.GoalSet{ID: *id, Text: text, Provenance: "operator", Mutability: *mutability, Ts: time.Now().UnixMilli()}
+		nextSt, em, _ := sess.Preview([]core.Event{ev})
+		if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
+			return err
+		}
+		sess.Commit(nextSt)
+		fmt.Printf("goal set %s\n", *id)
+		return nil
+	}
+	// -retire
+	if !validGoalID(*retire) {
+		return usagef("invalid goal id %q", *retire)
+	}
+	if err := requireInitialized(p); err != nil {
+		return err
+	}
+	lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	cfg, st, s, _, err := loadWrite(p)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if st.Dead {
+		return deadSealError(p)
+	}
+	found := false
+	for _, g := range st.Goals {
+		if g.ID == *retire {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("no such goal %q; run `buddy goal -dir %s` to list", *retire, p.dir)
+	}
+	sess := session.New(cfg, st)
+	ev := core.GoalRetired{ID: *retire}
+	nextSt, em, _ := sess.Preview([]core.Event{ev})
+	if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
+		return err
+	}
+	sess.Commit(nextSt)
+	fmt.Printf("goal retired %s\n", *retire)
+	return nil
+}
+
+const maxRecallDocBytes = 64 * 1024
+
+func readWorldDocs(world, subdir, source string) ([]retrieval.Doc, error) {
+	dir := filepath.Join(world, subdir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var docs []retrieval.Doc
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		f, oerr := os.Open(filepath.Join(dir, e.Name()))
+		if oerr != nil {
+			continue
+		}
+		data, rerr := io.ReadAll(io.LimitReader(f, maxRecallDocBytes))
+		_ = f.Close()
+		if rerr != nil {
+			continue
+		}
+		docs = append(docs, retrieval.Doc{
+			ID: e.Name(), Source: source, Text: string(data), TsMs: info.ModTime().UnixMilli(),
+		})
+	}
+	return docs, nil
+}
+
+// collectDocs gathers recallable memories: journal entries, notes, and the
+// folded persistent goals (when state is initialized).
+func collectDocs(p *paths) ([]retrieval.Doc, error) {
+	docs, err := readWorldDocs(p.world, "journal", "journal")
+	if err != nil {
+		return nil, err
+	}
+	notes, err := readWorldDocs(p.world, "notes", "notes")
+	if err != nil {
+		return nil, err
+	}
+	docs = append(docs, notes...)
+	if _, st, _, rerr := readModel(p); rerr == nil {
+		for _, g := range st.Goals {
+			docs = append(docs, retrieval.Doc{ID: g.ID, Source: "goal", Text: g.Text, TsMs: g.Ts})
+		}
+	}
+	return docs, nil
+}
+
+// doRecall ranks world memories (journal, notes, goals) by recency, substring
+// and deterministic vector similarity.
+func doRecall(args []string) error {
+	fs := newFlagSet("recall")
+	p := addPathFlags(fs)
+	q := fs.String("q", "", "query text (empty ranks by recency)")
+	n := fs.Int("n", 5, "maximum results")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if *n < 1 {
+		return usagef("-n must be >= 1, got %d", *n)
+	}
+	docs, err := collectDocs(p)
+	if err != nil {
+		return err
+	}
+	if len(docs) == 0 {
+		return fmt.Errorf("no memories found under %s (state=%s); write journal entries/notes first", p.world, p.dir)
+	}
+	hits := retrieval.Rank(docs, *q, time.Now().UnixMilli(), *n)
+	for _, h := range hits {
+		fmt.Printf("%.3f\t%s\t%s\tsub=%.0f\tvec=%.2f\t%s\n",
+			h.Score, h.Doc.Source, h.Doc.ID, h.Substring, h.Similarity, cliOneLine(h.Doc.Text, 120))
+	}
 	return nil
 }
 

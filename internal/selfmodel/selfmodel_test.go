@@ -60,6 +60,17 @@ func TestRenderAsyncState(t *testing.T) {
 	}
 }
 
+func TestRenderGoals(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-g"
+	st.Goals = []core.Goal{{ID: "g-1", Text: "rest well\nplease", Provenance: "operator", Mutability: core.GoalMutabilityFixed}}
+	out := selfmodel.Render(selfmodel.Describe(cfg, st, 4), cfg)
+	if !strings.Contains(out, "goal:  rest well please (operator/fixed)") {
+		t.Fatalf("goal line missing/sanitized wrong:\n%s", out)
+	}
+}
+
 func TestForecastAsleep(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

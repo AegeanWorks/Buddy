@@ -66,6 +66,8 @@ func TestReducerDelta(t *testing.T) {
 		{"CommitmentBroken", []core.Event{core.Committed{Action: core.ActionSelf, Target: "self", DeadlineS: 440}}, core.CommitmentBroken{Action: core.ActionSelf, Target: "self", Reason: "deadline"}},
 		{"ParamTuned", nil, core.ParamTuned{Param: "notice_thr", From: 0.5, To: 0.55, Reason: "tempo-high"}},
 		{"LogTruncated", nil, core.LogTruncated{BytesRemoved: 12, ResumedAtSeq: 5}},
+		{"GoalSet", nil, core.GoalSet{ID: "g1", Text: "rest", Provenance: "operator", Mutability: core.GoalMutabilityFixed}},
+		{"GoalRetired", []core.Event{core.GoalSet{ID: "g1", Text: "rest", Provenance: "operator", Mutability: core.GoalMutabilityFixed}}, core.GoalRetired{ID: "g1"}},
 		{"SegmentArchived", nil, core.SegmentArchived{Segment: "seg-1-9.log", FirstSeq: 1, LastSeq: 9, Records: 9}},
 		{"BudgetTrip", nil, core.BudgetTrip{WorkMs: 900, BudgetMs: 500}},
 		{"Degraded", nil, core.Degraded{Level: 1, Reason: "over-budget"}},

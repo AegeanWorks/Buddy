@@ -51,6 +51,8 @@ type Facts struct {
 	ActiveEffectID  string
 	EffectsStarted  uint64
 	OutcomesUnknown uint64
+
+	Goals []core.Goal
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -102,6 +104,8 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		ActiveEffectID:  st.ActiveEffectID,
 		EffectsStarted:  st.EffectsStarted,
 		OutcomesUnknown: st.OutcomesUnknown,
+
+		Goals: append([]core.Goal(nil), st.Goals...),
 	}
 	return f
 }
@@ -151,6 +155,29 @@ func Render(f Facts, cfg config.Config) string {
 	}
 	if f.OutcomesUnknown > 0 {
 		fmt.Fprintf(&b, "  unknown: %d effect outcome(s) unverified\n", f.OutcomesUnknown)
+	}
+	for _, g := range f.Goals {
+		fmt.Fprintf(&b, "  goal:  %s (%s/%s)\n", selfOneLine(g.Text, 80), g.Provenance, g.Mutability)
+	}
+	return b.String()
+}
+
+func selfOneLine(s string, max int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' {
+			r = ' '
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		if n >= max {
+			b.WriteString("...")
+			break
+		}
+		b.WriteRune(r)
+		n++
 	}
 	return b.String()
 }

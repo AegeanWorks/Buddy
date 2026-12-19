@@ -76,6 +76,8 @@ Idle with an empty inbox long enough and it self-initiates:
 | `tail` | last N log records (`-n`, seq + kind + payload) |
 | `self` | the deterministic self-record + forward forecast (no LLM) |
 | `narrative` | citation-backed self-story: every claim cites a log `seq` |
+| `goal` | list / add / retire persistent operator goals (`-add`, `-retire`, `-id`, `-mutability`) |
+| `recall` | rank world journal/notes/goals by recency + substring + vector similarity (`-q`, `-n`) |
 | `simulate` | run N ticks with the real runner + fake clock (journals actually written) |
 | `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE; also the drive-ablation gate (each drive must change the action mix); add `-log` to measure a real run from `-dir`'s log |
 
@@ -100,10 +102,12 @@ Buddy/
 │   ├── health/
 │   ├── machine/
 │   ├── narrative/
+│   ├── retrieval/
 │   ├── run/
 │   ├── selfmodel/
 │   ├── session/
-│   └── shell/
+│   ├── shell/
+│   └── vectors/
 ├── COMMERCIAL.md
 ├── go.mod
 ├── LAB.md
@@ -123,7 +127,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–37):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–38):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -157,10 +161,12 @@ Buddy/
   plus fuzz/property targets (reducer events, codec, store bytes, inbox bytes, corpsecheck
   samples) and deterministic rotation/torn-tail chaos coverage (Run 36), and the B1 async
   delivery protocol (delivery classes, EffectStarted/OutcomeUnknown, reserve leases with
-  boot reconcile, in-flight guard, crash-in-flight golden; Run 37).
-- **Deferred by trigger (per plan):** LLM `think` (needs a model); C-tier measured-need
-  items (C kernel, vectors, hierarchical states, persistent state, dreaming, social) and the
-  documented max-halt watchdog deviation are not triggered.
+  boot reconcile, in-flight guard, crash-in-flight golden; Run 37), and the first C-tier
+  memory slice: persistent operator goals (`GoalSet`/`GoalRetired`, `buddy goal`), deterministic
+  hashed vectors, and recency+substring+vector retrieval (`buddy recall`; Run 38).
+- **Deferred by trigger (per plan):** LLM `think` (needs a model); remaining C-tier measured-need
+  items (C kernel, hierarchical states, dreaming, social, broader persistent state) and the
+  documented max-halt watchdog deviation are not triggered yet.
 
 ## Invariants (tested)
 

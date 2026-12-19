@@ -103,6 +103,21 @@ type CommitmentBroken struct {
 	Reason string `json:"reason"`
 }
 
+// GoalSet adds or replaces a persistent operator goal (C-tier memory). Goal
+// text comes only from the trusted operator CLI, never from perceived input.
+type GoalSet struct {
+	ID         string `json:"id"`
+	Text       string `json:"text"`
+	Provenance string `json:"provenance"`
+	Mutability string `json:"mutability"`
+	Ts         int64  `json:"ts,omitempty"`
+}
+
+// GoalRetired removes a persistent goal by id.
+type GoalRetired struct {
+	ID string `json:"id"`
+}
+
 // ParamTuned is logged self-improvement (P8: growth is logged evolution). The
 // organism adjusted one of its own behavioural parameters, within operator-set
 // bounds; the event records from/to, why, and the measurement that justified it,
@@ -209,6 +224,8 @@ func (Slept) Kind() string             { return "Slept" }
 func (Committed) Kind() string         { return "Committed" }
 func (CommitmentKept) Kind() string    { return "CommitmentKept" }
 func (CommitmentBroken) Kind() string  { return "CommitmentBroken" }
+func (GoalSet) Kind() string           { return "GoalSet" }
+func (GoalRetired) Kind() string       { return "GoalRetired" }
 func (ParamTuned) Kind() string        { return "ParamTuned" }
 func (Resume) Kind() string            { return "Resume" }
 func (Halted) Kind() string            { return "Halted" }

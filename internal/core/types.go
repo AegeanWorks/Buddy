@@ -69,6 +69,24 @@ type Drive struct {
 	Deficit float64 `json:"deficit"`
 }
 
+// Goal is a persistent, operator-set intention (plan §4 goals {text,
+// provenance, mutability}). Goals live in folded state (survive replay and
+// snapshots) and cannot be created from perceived content (closed effect
+// boundary: only the operator CLI appends GoalSet/GoalRetired).
+type Goal struct {
+	ID         string `json:"id"`
+	Text       string `json:"text"`
+	Provenance string `json:"provenance"`
+	Mutability string `json:"mutability"`
+	Ts         int64  `json:"ts,omitempty"`
+}
+
+const (
+	GoalMutabilityFixed      = "fixed"
+	GoalMutabilityAdjustable = "adjustable"
+	GoalCap                  = 16
+)
+
 type Ref struct {
 	Hash string `json:"hash"`
 	Seq  uint64 `json:"seq"`
@@ -157,6 +175,10 @@ type State struct {
 	EffectsStarted  uint64 `json:"effects_started"`
 	OutcomesUnknown uint64 `json:"outcomes_unknown"`
 
+	// Persistent operator goals (C-tier memory/persistence): bounded slice,
+	// cloned copy-on-write with the other collections.
+	Goals []Goal `json:"goals,omitempty"`
+
 	Dead bool `json:"dead"`
 }
 
@@ -195,6 +217,9 @@ func (s State) Clone() State {
 	}
 	if s.AppliedOrder != nil {
 		c.AppliedOrder = append([]string(nil), s.AppliedOrder...)
+	}
+	if s.Goals != nil {
+		c.Goals = append([]Goal(nil), s.Goals...)
 	}
 	return c
 }

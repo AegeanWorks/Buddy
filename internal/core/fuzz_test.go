@@ -20,7 +20,7 @@ func fuzzEvents(data []byte) []core.Event {
 		b := data[i+2]
 		c := data[i+3]
 		id := fmt.Sprintf("e-%016x", b&0x7f)
-		switch data[i] % 16 {
+		switch data[i] % 18 {
 		case 0:
 			evs = append(evs, core.Genesis{OrganismID: fmt.Sprintf("g%d", a%10), SoftIdentity: "fuzz"})
 		case 1:
@@ -57,6 +57,10 @@ func fuzzEvents(data []byte) []core.Event {
 			evs = append(evs, core.Degraded{Level: b % 5, Reason: "fuzz"})
 		case 15:
 			evs = append(evs, core.SegmentArchived{Segment: "seg-1-1.log", FirstSeq: 1, LastSeq: 1, Records: 1})
+		case 16:
+			evs = append(evs, core.GoalSet{ID: fmt.Sprintf("g-%d", a%8), Text: "goal", Provenance: "operator", Mutability: core.GoalMutabilityFixed})
+		case 17:
+			evs = append(evs, core.GoalRetired{ID: fmt.Sprintf("g-%d", a%8)})
 		}
 	}
 	return evs
@@ -90,6 +94,9 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 	}
 	if !st.CommitmentActive && (st.CommitmentTarget != "" || st.CommitmentDeadlineS != 0) {
 		t.Fatalf("inactive commitment has stale fields: %+v", st)
+	}
+	if len(st.Goals) > core.GoalCap {
+		t.Fatalf("goals unbounded: %d > %d", len(st.Goals), core.GoalCap)
 	}
 }
 

@@ -992,3 +992,42 @@ effect):
 - **Still open:** LLM `think` (deferred by request); C-tier measured-need items
   (C kernel, vectors, hierarchical states, persistent state, dreaming, social)
   and the documented max-halt watchdog deviation are not triggered.
+
+## Run 38 - C-tier start: persistent goals + deterministic vector retrieval
+
+First C-tier slice, built from the plan's B/C §4 primitives (`goals {text,
+provenance, mutability}`; `retrieval = recency + substring`) plus the C-tier
+`vectors` idea — still no LLM and no control path from perceived content.
+
+- **Persistent goals (core):** `Goal{ID, Text, Provenance, Mutability, Ts}` in
+  `State.Goals` (bounded `GoalCap=16`, oldest evicted on overflow; cloned
+  copy-on-write alongside Seen/Applied/JournalRefs); events `GoalSet` (upsert by
+  id) and `GoalRetired` (remove by id; missing id is a state no-op), codec
+  round-trip, reducer-delta and fuzz coverage. Goals survive replay and
+  snapshots (snapshot test round-trips a goal). Only the operator CLI appends
+  them; perceived input cannot set goals (closed boundary).
+- **`buddy goal`:** `-add TEXT [-id ID] [-mutability fixed|adjustable]` upserts
+  a goal under the state lock via append-then-commit (provenance `operator`,
+  generated `g-<8hex>` ids); `-retire ID` removes; no flags lists. Text validated
+  (trimmed, non-empty, <=200 runes, no control chars), ids restricted to
+  `[A-Za-z0-9._-]{1,64}`; sealed `Dead` refuses writes.
+- **Vectors (`internal/vectors`):** deterministic 256-dim signed FNV-1a hashed
+  bag-of-words, lowercase unicode tokenization capped at 2048 tokens, L2
+  normalized cosine similarity; zero dependencies/RNG/I/O. Tests cover
+  deterministic identical cosine, shared-token vs unrelated separation, Unicode,
+  empty text.
+- **Retrieval (`internal/retrieval`):** `Rank(docs, query, nowMs, limit)` combines
+  recency (24 h half-life, weight 0.2), case-insensitive substring (0.5) and
+  non-negative vector cosine (0.3); deterministic tie-break score -> recency ->
+  id -> source. Tests: substring beats unrelated, vector-shared beats unrelated,
+  recency decay, tie order, limit, empty-query recency.
+- **`buddy recall`:** gathers world `journal/` and `notes/` (mtime recency, 64 KiB
+  per-doc cap) plus folded goals, ranks with `-q`/`-n`, prints
+  score/source/id/sub/vec/preview; empty world errors clearly. CLI test covers
+  goal add/upsert/retire/invalid usage/list, `collectDocs` sources and `doRecall`.
+- **Narrative/self:** narrative adds a cited persistent-goals claim (text
+  sanitized/truncated, latest goal-change seq); `buddy self` renders each goal
+  `goal: text (provenance/mutability)`.
+- **C-tier remaining:** hierarchical states, dreaming, social, broader
+  persistent-state semantics, and the C kernel (needs a C toolchain and measured
+  need). LLM `think` remains deferred by request.

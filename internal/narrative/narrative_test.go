@@ -178,6 +178,34 @@ func TestNarrativeMentionsCommitments(t *testing.T) {
 	}
 }
 
+// Persistent goals are reported with the latest goal-change citation.
+func TestNarrativeMentionsGoals(t *testing.T) {
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "GoalSet", Event: core.GoalSet{ID: "g-1", Text: "rest well", Provenance: "operator", Mutability: core.GoalMutabilityFixed}},
+	}
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	st.Goals = []core.Goal{{ID: "g-1", Text: "rest well", Provenance: "operator", Mutability: core.GoalMutabilityFixed}}
+	n := narrative.Build(cfg, rs, st)
+	found := false
+	for _, c := range n.Claims {
+		if contains(c.Text, "1 persistent goal(s)") && contains(c.Text, "rest well") {
+			found = true
+			if len(c.Cites) != 1 || c.Cites[0] != 2 {
+				t.Fatalf("goal claim cites = %v, want [2]", c.Cites)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing goal claim:\n%s", narrative.Render(n))
+	}
+	if u := n.Uncited(); len(u) != 0 {
+		t.Fatalf("uncited claims: %+v", u)
+	}
+}
+
 // Unknown-outcome events are surfaced as cited claims, never dropped.
 func TestNarrativeMentionsUnknownOutcome(t *testing.T) {
 	rs := []store.Sequenced{
