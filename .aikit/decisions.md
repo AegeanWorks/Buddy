@@ -16,7 +16,7 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-30 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+31 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
@@ -25,9 +25,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **ledger** (1): 8
 - **other** (12): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22, 29
 - **projects** (3): 18, 23, 25
+- **reforge** (1): 31
 - **security** (2): 4, 26
 - **state** (6): 1, 2, 9, 12, 19, 28
-- **ui** (3): 23, 24, 25
+- **ui** (4): 23, 24, 25, 31
 
 <!-- adr-index:end -->
 
@@ -72,6 +73,7 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: The v1 implementation diverges deliberately from several details of the scratch plan sketch while keeping its invariants
 - **Decision**: Novelty is binary with a bounded LRU Seen set instead of age-decayed seenness; the run loop uses a resyncing timer grid, not time.Ticker; idle window defaults 150-220s; no curiosity idle decay; ModeHalt returns an error and buddy resume is the explicit exit; Ctrl-C seals Dead while -ticks N is resumable; ParseMs is declared but not enforced; v1 stops on foreground os.Interrupt only
 - **Consequences**: Deviations are recorded in LAB.md as the accepted register; age-decay helpers remain unused; kill-file/poll fallback, max-halt watchdog and log compaction stay B-tier
+- **Later superseded:** ParseMs enforcement (ADR-015), kill-file/SIGTERM/console/75% cap (ADR-014), rotation/pruning (ADR-013), and no-clobber moves (ADR-028); max-halt watchdog remains the tracked deviation (ADR-029/030)
 
 ### ADR-007: Mode transitions route through internal/machine; init seeds first-run notes
 - **Date**: 2026-12-18
@@ -198,6 +200,7 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Verification found that unsupported snapshot versions were wrapped as `ErrSnapshotCorrupt` and quarantined, contradicting G-007 and the persisted-format version rule; guidelines also overstated cold-scan BudgetTrip and I/O ownership, the helper purity gate did not cover every listed pure package, and the reducer fuzz stream omitted event kinds
 - **Decision**: add `ErrSnapshotUnsupported`; `Snapshot.Validate` returns it for an unsupported version and `LoadRead`/`LoadWrite`/`ReadAllSequenced` refuse without modifying/quarantining (tests added); correct G-006/G-009/G-012 wording to match implemented contracts while keeping G-007 enforced; expand `TestNoHelperToCoreImport` to hierarchy/ckernel/vectors/retrieval; extend `FuzzReduceArbitraryStream` to the remaining event kinds; assert `Stalls()==0` and `BudgetTrips==0` in the steady-state gate; make `Lock.Release` compare-and-remove/restore-safe; add `effect.LeaseIDs` + `boot.RecoverOrphansWithLeases` so lease-only effects surface as unknown; record that the Windows truncate-failure claim was refuted by a local probe
 - **Consequences**: unsupported versions fail closed read-only and are never quarantined; lease-only and started-only effects with missing plans halt visibly; lock release cannot delete a replaced owner's lock; remaining deferred items are cold-scan-specific BudgetTrip tier, slog/error-class IDs, max-halt watchdog, async in-Tick cancellation, archived-prefix snapshot-head cross-check, quarantine rename-fallback race, and broader secret detectors
+- **Later closures (ADR-031):** cold-scan BudgetTrip (ADR-027), slog/error IDs (ADR-027/028), async in-Tick cancellation (ADR-029), snapshot archive anchor (ADR-025), quarantine fallback race (ADR-028), broader secret/PII (ADR-026), dual CGO/pure gate (ADR-026/030)
 
 ### ADR-025: Expanded project guidelines and enforcement follow-ups
 - **Date**: 2026-12-19
@@ -205,6 +208,7 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Three fresh free-model reviews of the expanded guideline set (under the raised 7.5k char budget) found unenforced or stale claims: helper packages were not scanned for banned imports, wall p50 budget was not asserted, EffectRequested lacked a log-only declaration, tail output was unbounded, snapshot archive anchors were not verified, and several rules needed clearer wording
 - **Decision**: expand `.aikit/guidelines.md` to 7,160 chars covering stall detector, periodicity/coma/latency gates, untrusted sources/prompt injection, EffectPlanned/async lease lifecycle, archive pruning semantics, terminal protocol, log wire-format v1, and source-of-truth note; document EffectRequested as log-only/reducer-delta-exempt; extend `TestCoreImportAllowlist` banned-import scan to all pure helpers; assert non-effect tick p50 <20ms in the perf gate; cap `tail -n` at 10,000; verify snapshot archive anchor against oldest retained archive in LoadRead/LoadWrite/ReadAllSequenced with a mismatch test
 - **Consequences**: guidelines and code agree on enforced contracts; gates remain 5/5; tracked gaps remain max-halt watchdog, structured slog/error class IDs, cold-scan BudgetTrip tier, async in-Tick cancellation, quarantine fallback race, broader secret detectors, and a dual CGO/pure build gate
+- **Later closures (ADR-031):** all listed gaps except the max-halt watchdog deviation were closed by ADR-026–030
 
 ### ADR-026: Dual-backend C-kernel parity reference and broader secret/PII detectors
 - **Date**: 2026-12-19
@@ -240,3 +244,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: ckernel parity tests only exercised the currently compiled backend, so a cgo-enabled gate run could never verify the pure-Go backend built under CGO_ENABLED=0
 - **Decision**: add `TestPureBackendParityGate` running `go test -run ^TestKernelMatchesGoReference$ .` in a CGO_ENABLED=0 subprocess with a 60s timeout and environment override; keep the always-compiled Go reference comparison for the active backend
 - **Consequences**: the standard `go test ./...` gate now verifies both backends in one run (active cgo vs reference and pure Go vs reference); guidelines G-008 are enforced by tests in both build modes
+
+### ADR-031: Follow-up guideline alignment review and operator-provenance enforcement
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: Four read-only review agents re-audited G-001..G-015 at commit 9ba15f3; they flagged reducer acceptance of non-operator GoalSet/Remembered records, missing direct tests for the tail cap/log-only no-op behavior/cgo mode selection/the reserved-sibling confinement claim, and stale deferred-gap notes in historical ADRs/LAB
+- **Decision**: enforce operator provenance, non-empty ID/text and valid goal mutability (fixed|adjustable) in the GoalSet/Remembered fold; use `core.ProvenanceOperator` in CLI writes; add regression tests for operator-only folding, log-only no-op folding, tail `-n` cap, cgo/pure Backend assertions, and confinement refusal of links to sibling state/.git/config/secret paths; clarify G-004 (scan caps vs size/parse caps; world-channel containment) and G-015; add superseding cross-references to ADR-006/024/025 and LAB Run 19
+- **Consequences**: non-operator/invalid goal/memory records are rejected at fold as state no-ops; stale deferred-gap claims are cross-referenced to their closing ADRs; the max-halt watchdog remains the only tracked guideline deviation; full gates remain green

@@ -131,7 +131,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–51):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–52):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -192,7 +192,8 @@ Buddy/
   cold-scan BudgetTrip tier and structured slog/CLI class diagnostics (Run 48),
   plus atomic no-clobber fallback and stable CLI error IDs (Run 49), plus
   in-Tick cancellation of in-flight async effects (Run 50), plus an automated
-  CGO_ENABLED=0 ckernel parity gate (Run 51).
+  CGO_ENABLED=0 ckernel parity gate (Run 51), plus operator-provenance fold
+  enforcement and review regression tests (ADR-031, Run 52).
 - **Deferred by trigger (per plan):** LLM `think` (needs a model; excluded by request)
   and the documented max-halt watchdog deviation are not triggered yet.
 

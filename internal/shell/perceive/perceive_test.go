@@ -471,6 +471,7 @@ func TestSenseColdIngestBudgetGate(t *testing.T) {
 	w := world(t)
 	cfg := config.Default()
 	cfg.FilesPerScan = 100
+	cfg.ParseMs = 0                                       // isolate cold-ingest timing from parse-quarantine (tested separately)
 	payload := []byte(strings.Repeat("abcdefgh", 8*1024)) // 64 KiB
 	names := make([]string, 0, 10)
 	for i := 0; i < 10; i++ {

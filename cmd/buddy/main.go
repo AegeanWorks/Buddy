@@ -1131,7 +1131,7 @@ func doGoal(args []string) error {
 			return fmt.Errorf("organism is halted; run `buddy resume` before changing goals")
 		}
 		sess := session.New(cfg, st)
-		ev := core.GoalSet{ID: *id, Text: text, Provenance: "operator", Mutability: *mutability, Ts: time.Now().UnixMilli()}
+		ev := core.GoalSet{ID: *id, Text: text, Provenance: core.ProvenanceOperator, Mutability: *mutability, Ts: time.Now().UnixMilli()}
 		nextSt, em, _ := sess.Preview([]core.Event{ev})
 		if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
 			return err
@@ -1398,7 +1398,7 @@ func doMemory(args []string) error {
 			return fmt.Errorf("organism is halted; run `buddy resume` before changing memories")
 		}
 		sess := session.New(cfg, st)
-		ev := core.Remembered{ID: *id, Text: text, Provenance: "operator", Ts: time.Now().UnixMilli()}
+		ev := core.Remembered{ID: *id, Text: text, Provenance: core.ProvenanceOperator, Ts: time.Now().UnixMilli()}
 		nextSt, em, _ := sess.Preview([]core.Event{ev})
 		if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
 			return err

@@ -376,6 +376,7 @@ remaining minor test-gap suggestions.
 
 Still open (recorded): log compaction/checkpoint (B-tier, trigger: log near cap),
 `world/journal`/`world/quarantine` archival, remaining minor test-gap suggestions.
+- **Later superseded (Run 51/ADR-031):** ParseMs enforcement (Run 15/ADR-015), kill-file/SIGTERM/console/75% cap (ADR-014), rotation/pruning, no-clobber moves (ADR-028), cold-scan BudgetTrip/slog/CLI IDs (ADR-027/028), async in-Tick cancellation (ADR-029), and ckernel pure gate (ADR-030); max-halt watchdog remains the only tracked deviation.
 
 ## Run 20 - D-swarm hardening (append-then-commit, store poison, quarantine no-clobber)
 
@@ -1387,4 +1388,27 @@ Closed the remaining dual-build enforcement finding from the guideline review.
   `go test ./...` gate exercises both cgo and pure-Go backends.
 - **Verification:** ckernel tests pass (cgo active + pure subprocess); full
   suite/vet and 5/5 gates green; guidelines remain under the 7.5k budget.
+- **Still tracked:** max-halt watchdog only (documented v1 deviation).
+
+## Run 52 - Follow-up guideline review: operator provenance and regression tests
+
+Closed the actionable findings from the four read-only guideline review agents.
+
+- **Operator-only fold enforcement:** `GoalSet` now requires `Provenance ==
+  "operator"`, non-empty ID/text, and valid `fixed|adjustable` mutability;
+  `Remembered` requires operator provenance and non-empty ID/text; invalid or
+  non-operator records fold as state no-ops. CLI writes use
+  `core.ProvenanceOperator`.
+- **Regression tests:** operator/non-operator and invalid goal/memory folding,
+  log-only (`EffectRequested`/`PredictionChecked`) state no-op folding, `tail -n`
+  over-cap usage error, cgo/pure Backend assertions, and confinement refusal of
+  links to sibling state/.git/config/secret paths.
+- **Docs:** clarified G-004 scan-cap vs size/parse-cap behavior and world-channel
+  containment; G-015 provenance enforcement; cross-referenced stale deferred-gap
+  notes in ADR-006/024/025 and LAB Run 19; recorded ADR-031.
+- **Perf-test isolation:** steady-state and cold-ingest perf gates set `ParseMs=0`
+  to keep timing-dependent parse-quarantine from flaking the full-suite run;
+  ParseMs enforcement remains covered by its dedicated test.
+- **Verification:** full suite/vet and 5/5 gates green; guidelines remain under
+  the 7.5k budget.
 - **Still tracked:** max-halt watchdog only (documented v1 deviation).

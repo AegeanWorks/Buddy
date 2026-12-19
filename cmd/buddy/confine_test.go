@@ -68,6 +68,55 @@ func TestRecallConfinesWorldDocsAndSkipsLinks(t *testing.T) {
 	}
 }
 
+func TestConfinementRefusesLinksToReservedSiblingPaths(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	gitDir := filepath.Join(root, ".git")
+	world := filepath.Join(root, "world")
+	notes := filepath.Join(world, "notes")
+	for _, d := range []string{state, gitDir, notes} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	targets := map[string]string{
+		"events.log": filepath.Join(state, "events.log"),
+		"config":     filepath.Join(gitDir, "config"),
+		"secrets":    filepath.Join(root, "secrets.txt"),
+	}
+	for _, p := range targets {
+		if err := os.WriteFile(p, []byte("RESERVED-OUTSIDE-SECRET"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created := 0
+	for name, target := range targets {
+		link := filepath.Join(notes, "link-"+name)
+		if err := os.Symlink(target, link); err == nil {
+			created++
+		} else if err := os.Link(target, link); err == nil {
+			created++
+		} else {
+			continue
+		}
+		if _, _, err := confinedFile(notes, filepath.Base(link)); err == nil {
+			t.Fatalf("confinedFile accepted link to reserved outside path %s", target)
+		}
+	}
+	if created == 0 {
+		t.Skip("symlink and hardlink unsupported on this platform")
+	}
+	docs, err := readWorldDocs(world, "notes", "notes")
+	if err != nil {
+		t.Fatalf("readWorldDocs: %v", err)
+	}
+	for _, d := range docs {
+		if strings.Contains(d.Text, "RESERVED-OUTSIDE-SECRET") {
+			t.Fatalf("readWorldDocs leaked reserved outside secret: %+v", d)
+		}
+	}
+}
+
 func TestSocialQueueRejectsLinkedInbox(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")

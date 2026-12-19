@@ -627,6 +627,7 @@ func TestCLIValidationReturnsUsageError(t *testing.T) {
 		args []string
 	}{
 		{"tail negative", doTail, []string{"-dir", state, "-n", "-5"}},
+		{"tail over cap", doTail, []string{"-dir", state, "-n", "10001"}},
 		{"simulate negative n", doSimulate, []string{"-dir", state, "-world", world, "-n", "-3"}},
 		{"simulate zero dt", doSimulate, []string{"-dir", state, "-world", world, "-dt", "0"}},
 		{"simulate dt overflow", doSimulate, []string{"-dir", state, "-world", world, "-dt", "9000000000000000"}},

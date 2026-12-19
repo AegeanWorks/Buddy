@@ -445,6 +445,10 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case GoalSet:
+			if e.Provenance != ProvenanceOperator || e.ID == "" || e.Text == "" ||
+				(e.Mutability != GoalMutabilityFixed && e.Mutability != GoalMutabilityAdjustable) {
+				break // operator-only goal writes; invalid/corrupt records are state no-ops
+			}
 			ensureClone()
 			g := Goal{ID: e.ID, Text: e.Text, Provenance: e.Provenance, Mutability: e.Mutability, Ts: e.Ts}
 			replaced := false
@@ -476,6 +480,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Remembered:
+			if e.Provenance != ProvenanceOperator || e.ID == "" || e.Text == "" {
+				break // operator-only memory writes; non-operator/corrupt records are no-ops
+			}
 			ensureClone()
 			m := Memory{ID: e.ID, Text: e.Text, Provenance: e.Provenance, Ts: e.Ts}
 			replaced := false

@@ -84,6 +84,7 @@ type Goal struct {
 const (
 	GoalMutabilityFixed      = "fixed"
 	GoalMutabilityAdjustable = "adjustable"
+	ProvenanceOperator       = "operator"
 	GoalCap                  = 16
 )
 

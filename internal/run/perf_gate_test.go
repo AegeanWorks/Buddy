@@ -27,6 +27,7 @@ func TestPerceiveSteadyStateBudgetGate(t *testing.T) {
 		}
 	}
 	h.cfg.FilesPerScan = 200 // one warm scan hashes all 200, so steady-state is stat-only
+	h.cfg.ParseMs = 0        // perf gate isolates tick work from parse-quarantine timing
 	r := h.runner()
 	if err := r.Tick(h.clk.Now()); err != nil {
 		t.Fatal(err)
