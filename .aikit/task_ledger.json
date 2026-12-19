@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797684404.80463,
-    "completed_head": "27dc5e6374a7449f44bfc209d68372148ee8782a",
-    "completed_tree": "8d99b9dcddca229fd140da37b5a7e5e1626bf90f",
+    "completed_at": 1797687125.16228,
+    "completed_head": "98ce3c47920a5f71c1c4c4de675338532f81916d",
+    "completed_tree": "2b5fa83c582ec6847cdee4725520a22c5004cbc3",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797691598.69072,
+    "lease_until": 1797694323.33006,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
     "status": "completed",
-    "task_id": "buddy-guideline-second-pass-2026-12-19",
-    "updated_at": 1797684398.69072,
+    "task_id": "buddy-guideline-third-pass-2026-12-19",
+    "updated_at": 1797687123.33006,
     "workspaces": [
       {
         "name": "Buddy",
@@ -20,82 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:ctier",
-      "description": "[1/1] C-tier social: optional peer channel, bounded peers, templated write-message replies, CLI/self/narrative surfaces",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Peer provenance + bounded social memory replay-stable/snapshot-safe; social notices produce templated local outbox replies with no perceived text echoed; operator CLI/list and self/narrative surfaces; no ConfigHash change.",
-        "mitigation": "Reducer COW/fuzz/snapshot/codec tests; perceive/effect/boot/CLI end-to-end tests with confinement and no-text-echo assertions; PERF gate measured and logged; full gates re-run",
-        "risks": "contract: Perceived.From, EffectRequested.To, EffectPlanned/Done Type+To, State social fields, new write-message effect, CLI social; dependency: stdlib only; concurrency: file atomic queues + state lock on CLI reads/writes; state: PeerCap 16 COW-cloned, preview/text never logged, confinement at nested social dirs; perf: optional social ReadDir logged.",
-        "why": "Plan C lists social; v1 had inbox files and only write-journal, with no peer provenance/memory or safe outbound reply path."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "5728090a2639384b54d06fce22958f3e5773d66a4d4c8b1122e8dd03ef12fcde",
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-social-2026-12-18",
-      "timestamp": 1797664446.10151,
-      "timestamp_str": "2026-12-19 10:14:06",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "description": "[1/1] Implemented social channel/state/effect/CLI/narrative/self, tests, LAB Run 42, PERF note, README, ADR-021",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-social-2026-12-18",
-      "timestamp": 1797664447.88611,
-      "timestamp_str": "2026-12-19 10:14:07",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "checklists": "passed",
-      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet); checklists: passed",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-social-2026-12-18",
-      "timestamp": 1797664540.47106,
-      "timestamp_str": "2026-12-19 10:15:40",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-c-tier-social-2026-12-18' completed successfully.",
-      "head": "98aab4ea1500bc7eb22a2e343a459034bbf0e0ed",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-c-tier-social-2026-12-18",
-      "timestamp": 1797664582.73254,
-      "timestamp_str": "2026-12-19 10:16:22"
-    },
     {
       "agent": "t3:ctier",
       "description": "[1/1] C-tier broader persistent state: persistent operator memories with forget/archive, recall/self/narrative surfaces",
@@ -408,6 +332,85 @@
       "task_id": "buddy-guideline-second-pass-2026-12-19",
       "timestamp": 1797684404.80463,
       "timestamp_str": "2026-12-19 15:46:44"
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Third guideline alignment review and concurrency/perf evidence fixes",
+      "files_affected": [],
+      "head": "98ce3c47920a5f71c1c4c4de675338532f81916d",
+      "impact_assessment": {
+        "benefits": "At most one in-flight async effect; phantom dreams no-op; purity and cold-ingest gates match claims; PERF cgo/pure evidence corrected",
+        "mitigation": "Focused and full tests, vet, strict gates, and ledger completion",
+        "risks": "contract: HaltEffects on second async; Dreamed ignores hashless refs; dependency: stdlib only; concurrency: single-flight explicit; state: replay shapes unchanged",
+        "why": "Continue guideline alignment analysis with free-model review agents; confirmed async single-flight, Dreamed phantom refs, purity import bans, cold p50 gate, and PERF wording mismatches"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "4ce58b1366a16d9b807b87173e378f13ca291dc1768b3fd042f8ec646be9c382",
+      "status": "in_progress",
+      "task_id": "buddy-guideline-third-pass-2026-12-19",
+      "timestamp": 1797687060.19493,
+      "timestamp_str": "2026-12-19 16:31:00",
+      "workspaces": [
+        {
+          "name": "Buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Implemented async single-flight guard, Dreamed phantom no-op, purity bans, cold-ingest p50 gate, PERF/G-006/G-007/README updates; commit 98ce3c4",
+      "files_affected": [],
+      "head": "98ce3c47920a5f71c1c4c4de675338532f81916d",
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-guideline-third-pass-2026-12-19",
+      "timestamp": 1797687121.9704,
+      "timestamp_str": "2026-12-19 16:32:01",
+      "workspaces": [
+        {
+          "name": "Buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: go test ./..., go vet ./..., aikit check buddy 5/5",
+      "files_affected": [],
+      "head": "98ce3c47920a5f71c1c4c4de675338532f81916d",
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-guideline-third-pass-2026-12-19",
+      "timestamp": 1797687123.33006,
+      "timestamp_str": "2026-12-19 16:32:03",
+      "workspaces": [
+        {
+          "name": "Buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-guideline-third-pass-2026-12-19' completed successfully.",
+      "head": "98ce3c47920a5f71c1c4c4de675338532f81916d",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-guideline-third-pass-2026-12-19",
+      "timestamp": 1797687125.16228,
+      "timestamp_str": "2026-12-19 16:32:05"
     }
   ],
   "version": 1
