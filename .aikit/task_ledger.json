@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797639157.82814,
-    "completed_head": "db8ce5004b86ad872ec88a28b25ffccfeaba256f",
-    "completed_tree": "d29d30b89bc8947753360840f862fb69ffc644a8",
+    "completed_at": 1797639664.25469,
+    "completed_head": "cbd9fde2fd4a9418890de0770035071445a66c27",
+    "completed_tree": "1d7c1984197092d8ef2f4bf05199acf83c821a25",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797646350.1446,
-    "owner": "t3:fuzz",
-    "started_by": "t3:fuzz",
+    "lease_until": 1797646849.91742,
+    "owner": "t3:async",
+    "started_by": "t3:async",
     "status": "completed",
-    "task_id": "buddy-fuzz-chaos-2026-12-18",
-    "updated_at": 1797639150.1446,
+    "task_id": "buddy-async-protocol-2026-12-18",
+    "updated_at": 1797639649.91742,
     "workspaces": [
       {
         "name": "buddy",
@@ -20,82 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:commitment",
-      "description": "[1/1] Voluntary commitment slot: Committed/CommitmentKept/CommitmentBroken, state slot + awake-clock deadline, self/narrative audit",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Notices and self-initiations become commitments that survive sleep, are kept on completed journals or broken on failure/deadline, and are visible in self/narrative with citations.",
-        "mitigation": "State-affecting folding is conditional/idempotent, reducer-delta/codec tests added, sleep-preservation/deadline/failure tests cover the slot, full suite re-run",
-        "risks": "contract: State/events gain commitment fields and 3 event kinds; dependency: none; concurrency: none; state: log format adds event kinds, ConfigHash unchanged; existing logs decode forward with zero-value commitment fields.",
-        "why": "Plan B2 reserved a deterministic commitment slot; the organism needs an explicit persisted intention with follow-through accounting, separate from the LLM think organ."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "aee2be30f75a4e4816c20cfc7be05dedeec340776ec5d5f5ee4d5f88f33cdea1",
-      "status": "in_progress",
-      "task_id": "buddy-commitment-slot-2026-12-18",
-      "timestamp": 1797638123.00527,
-      "timestamp_str": "2026-12-19 02:55:23",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:commitment",
-      "description": "[1/1] Implemented commitment slot in core events/state/reducer, narrative, selfmodel, tests, LAB Run 32, README, ADR-012",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-commitment-slot-2026-12-18",
-      "timestamp": 1797638123.15081,
-      "timestamp_str": "2026-12-19 02:55:23",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:commitment",
-      "checklists": "passed",
-      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-commitment-slot-2026-12-18",
-      "timestamp": 1797638141.71201,
-      "timestamp_str": "2026-12-19 02:55:41",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:commitment",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-commitment-slot-2026-12-18' completed successfully.",
-      "head": "1274bf17701e94436a80186a4dd224ec38a6c55c",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-commitment-slot-2026-12-18",
-      "timestamp": 1797638149.68363,
-      "timestamp_str": "2026-12-19 02:55:49"
-    },
     {
       "agent": "t3:retention",
       "description": "[1/1] Bounded archive retention (archive_keep) with snapshot archive-base anchor and pruned-chain read views",
@@ -399,6 +323,82 @@
       "task_id": "buddy-fuzz-chaos-2026-12-18",
       "timestamp": 1797639157.82814,
       "timestamp_str": "2026-12-19 03:12:37"
+    },
+    {
+      "agent": "t3:async",
+      "description": "[1/1] Async effect delivery protocol: delivery classes, EffectStarted/OutcomeUnknown, reserve-lease reconcile, in-flight guard, crash-in-flight golden",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Async requests can plan, reserve a lease, log EffectStarted, run off-tick, and deliver EffectDone later without wedging ticks; crash reconciliation surfaces OutcomeUnknown/HaltUnknown for started/leased unverifiable artifacts with matching artifacts still recovered; leases refuse double execution and clear at boot.",
+        "mitigation": "Old payloads decode as inline default; production write-journal unchanged; egress class vetoed; in-flight guard blocks overlapping deliberation/rotation; tests cover lifecycle/replay, failure halt, lease conflict, boot crash-in-flight unknown vs recovered, lease ops, narrative/self surfaces",
+        "risks": "contract: new events/state fields/HaltUnknown/Delivery class on EffectRequested; dependency: none (stdlib); concurrency: worker goroutine + buffered asyncCh drained on later Tick; state: lease files under state/leases, rotation deferred while active, boot clears stale leases.",
+        "why": "Plan B1 reserved async lifecycle infrastructure (EffectStarted/OutcomeUnknown, reserve-lease-reconcile, crash-in-flight golden, delivery classes); the runner only supported inline write-journal and unknown outcomes were not representable."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "4108e70c1099dc51ad4bf3d5adcee6f5c455853f00783617277f1edbc3074dc9",
+      "status": "in_progress",
+      "task_id": "buddy-async-protocol-2026-12-18",
+      "timestamp": 1797639637.10092,
+      "timestamp_str": "2026-12-19 03:20:37",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:async",
+      "description": "[1/1] Implemented async protocol in core/safety/effect/runner/boot/bootrec/main + tests + LAB Run 37/README/ADR-016",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-async-protocol-2026-12-18",
+      "timestamp": 1797639637.2975,
+      "timestamp_str": "2026-12-19 03:20:37",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:async",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-async-protocol-2026-12-18",
+      "timestamp": 1797639649.91742,
+      "timestamp_str": "2026-12-19 03:20:49",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:async",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-async-protocol-2026-12-18' completed successfully.",
+      "head": "cbd9fde2fd4a9418890de0770035071445a66c27",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-async-protocol-2026-12-18",
+      "timestamp": 1797639664.25469,
+      "timestamp_str": "2026-12-19 03:21:04"
     }
   ],
   "version": 1
