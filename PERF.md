@@ -231,3 +231,7 @@ host/filesystem load rather than the byte preconditions.
   archives (Run 33), but full-history views (`ReadAllSequenced`) still read every
   retained archive and `LoadWrite` reads the whole active file. Record-by-record
   streaming remains open.
+- Stale uncommitted temp files from a hard crash are swept for effect dirs at
+  boot (`effect.SweepStaleTemps`, logged to stderr when non-zero); leftover
+  `.snapshot-*.tmp`/`.lock-*` temp names in the state dir are not swept (harmless,
+  never part of the committed log/snapshot).

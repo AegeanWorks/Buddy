@@ -41,6 +41,76 @@ type Result struct {
 
 var idRe = regexp.MustCompile(`^e-[0-9a-f]{16}$`)
 
+var tempArtifactRe = regexp.MustCompile(`^e-[0-9a-f]{16}\.(md|json)\.tmp-[0-9]+$`)
+
+// SweepStaleTemps removes leftover uncommitted effect temp files from journal
+// and social outbox directories. Files must match the exact effect temp naming
+// pattern and be plain single-link files in a confined directory; best effort.
+func SweepStaleTemps(world string) int {
+	e := New(world)
+	cleaned := 0
+	for _, parts := range [][]string{{"journal"}, {"social", "outbox"}} {
+		dir, ok := e.existingSafeDir(parts...)
+		if !ok {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		removed := false
+		for _, entry := range entries {
+			if entry.IsDir() || !tempArtifactRe.MatchString(entry.Name()) {
+				continue
+			}
+			full := filepath.Join(dir, entry.Name())
+			li, err := os.Lstat(full)
+			if err != nil || li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() || hasMultipleLinks(full) {
+				continue
+			}
+			if os.Remove(full) == nil {
+				cleaned++
+				removed = true
+			}
+		}
+		if removed {
+			if d, err := os.Open(dir); err == nil {
+				_ = d.Sync()
+				_ = d.Close()
+			}
+		}
+	}
+	return cleaned
+}
+
+func (e *Effector) existingSafeDir(parts ...string) (string, bool) {
+	root, err := filepath.EvalSymlinks(filepath.Clean(e.world))
+	if err != nil {
+		return "", false
+	}
+	cur := root
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, `/\`) {
+			return "", false
+		}
+		next := filepath.Join(cur, part)
+		li, err := os.Lstat(next)
+		if err != nil || li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
+			return "", false
+		}
+		resolved, err := filepath.EvalSymlinks(next)
+		if err != nil {
+			return "", false
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return "", false
+		}
+		cur = resolved
+	}
+	return cur, true
+}
+
 // deniedError marks a policy/confinement denial (as opposed to raw OS I/O).
 type deniedError struct{ msg string }
 

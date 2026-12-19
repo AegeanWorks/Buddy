@@ -547,7 +547,8 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// Replay-stable: the tuning itself was applied inline on the Tick that
 			// emitted this; folding the record sets the same value (idempotent).
 			// Clamp to the operator bounds: a corrupt/foreign record must not widen
-			// the organism's own governance (P8).
+			// the organism's own governance (P8). Only the closed v1 parameter
+			// allowlist (notice_thr) is applied; unknown params are safe no-ops.
 			if e.Param == "notice_thr" {
 				v := e.To
 				if v < cfg.NoticeThrMin {

@@ -53,6 +53,37 @@ func TestSinkMirrorsDeliveryRules(t *testing.T) {
 	}
 }
 
+func TestSweepStaleTempsRemovesOnlyConfinedTempArtifacts(t *testing.T) {
+	w := t.TempDir()
+	for _, d := range []string{"journal", filepath.Join("social", "outbox")} {
+		if err := os.MkdirAll(filepath.Join(w, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := filepath.Join(w, "journal", "keep.md")
+	staleJournal := filepath.Join(w, "journal", "e-0123456789abcdef.md.tmp-123")
+	staleOutbox := filepath.Join(w, "social", "outbox", "e-0123456789abcdef.json.tmp-456")
+	unrelated := filepath.Join(w, "journal", "e-0123456789abcdef.md.tmp-x")
+	for _, f := range []string{keep, staleJournal, staleOutbox, unrelated} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := effect.SweepStaleTemps(w); got != 2 {
+		t.Fatalf("swept %d stale temps, want 2", got)
+	}
+	for _, f := range []string{staleJournal, staleOutbox} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("stale temp not removed: %s err=%v", f, err)
+		}
+	}
+	for _, f := range []string{keep, unrelated} {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("non-matching file removed: %s err=%v", f, err)
+		}
+	}
+}
+
 // Run is idempotent: a second run with the same body/hash is a success and does
 // not rewrite the file.
 func TestRunIsIdempotent(t *testing.T) {

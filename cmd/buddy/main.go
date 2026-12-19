@@ -577,6 +577,9 @@ func loadWrite(p *paths) (config.Config, core.State, *store.Store, bootrec.Resul
 	if err != nil {
 		return fail(err)
 	}
+	if cleaned := effect.SweepStaleTemps(p.world); cleaned > 0 {
+		fmt.Fprintf(os.Stderr, "boot: removed %d stale effect temp file(s)\n", cleaned)
+	}
 	return cfg, sess.St, s, bootRes, nil
 }
 

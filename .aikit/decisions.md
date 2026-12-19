@@ -16,14 +16,14 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-33 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+34 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (4): 11, 15, 27, 30
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (12): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22, 29
+- **other** (13): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22, 29, 34
 - **projects** (3): 18, 23, 25
 - **reforge** (3): 31, 32, 33
 - **security** (2): 4, 26
@@ -265,3 +265,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: A third read-only review pass (free-model agents) found: multiple async completions were assumed possible (no shell-level single-flight guard), Dreamed accepted empty/hashless refs and mutated state, the purity gate did not ban additional RNG/concurrency imports, the cold-ingest p50 was logged but not gated, PERF tables mixed pre-cgo/pure numbers with default cgo evidence, and G-006/G-007 wording overstated effect-tick gating and migrations
 - **Decision**: reject a second in-flight async effect in `startAsync` with HaltEffects; make Dreamed fold filter empty-hash refs and no-op when none remain (with no-alias/no-op tests); add crypto/rand, math/rand/v2, sync, sync/atomic to the purity banned-import gate; assert cold-ingest p50 ≤100 ms alongside worst ≤300 ms; reword G-006 (steady-state wall p50; effect-tick wall recorded in PERF) and G-007 (migrations must be explicit); correct PERF summary tables to default cgo numbers, annotate Run 35 historical result, and clarify effect-tick known gap and README max-sleep/max-halt wording
 - **Consequences**: shell enforces at most one in-flight async effect; phantom dreams are state no-ops; purity and cold-ingest gates match their guideline claims; docs/PERF evidence no longer conflate cgo/pure or implication of effect-tick gating; full suite/vet and 5/5 gates remain green
+
+### ADR-034: Stale effect-temp sweep and final wording/evidence cleanup
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: The fourth read-only review pass found no remaining guideline violations, but noted one undocumented hardening gap (uncommitted effect temp files left by hard crashes) and minor wording/allowlist documentation gaps (Record has no on-disk version field; ParamTuned unknown params are inert; state-dir snapshot/lock temp names can remain)
+- **Decision**: add confined best-effort `effect.SweepStaleTemps` for journal/outbox temp files matching the exact effect-temp pattern, invoked at the end of `loadWrite` with a stderr diagnostic when non-zero; add a focused sweep test; document the closed v1 ParamTuned allowlist/no-op comment; clarify G-007 logical-v1 wording (unversioned Record); document unswept state-dir temp names in PERF known gaps; verified race detector clean on core/run/effect/store/perceive
+- **Consequences**: stale effect temp files from crashes are reclaimed visibly without deleting unrelated files; docs accurately describe the unversioned logical v1 record schema and inert unknown ParamTuned params; no remaining rule violations beyond the documented max-halt watchdog deviation and explicit PERF known gaps

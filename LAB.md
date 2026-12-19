@@ -1462,3 +1462,20 @@ Closed actionable findings from the third free-model read-only review pass.
 - **Verification:** focused and full suite/vet pass; 5/5 gates green; guidelines
   7,467 chars under the 7.5k budget.
 - **Still tracked:** max-halt watchdog only (documented v1 deviation).
+
+## Run 55 - Stale effect-temp sweep and final wording cleanup
+
+Closed the last undocumented residual from the fourth read-only review pass.
+
+- **Stale effect temps:** added `effect.SweepStaleTemps` (confined journal/outbox
+  dirs, exact effect temp filename pattern, regular single-link files only) called
+  at the end of `loadWrite` with a stderr diagnostic when non-zero; added a focused
+  sweep test verifying unrelated files remain.
+- **Wording/allowlist:** documented the closed v1 ParamTuned allowlist
+  (`notice_thr` only; unknown params inert), clarified G-007's logical-v1 wording
+  (Record schema is unversioned), and documented unswept state-dir snapshot/lock
+  temp names in PERF known gaps.
+- **Race check:** `go test -race` passed for core, run, effect, store, perceive.
+- **Verification:** full suite/vet and 5/5 gates green; guidelines 7,474 chars
+  under the 7.5k budget.
+- **Still tracked:** max-halt watchdog only (documented v1 deviation).
