@@ -3,6 +3,7 @@
 package perceive
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -38,6 +40,10 @@ type Perceiver struct {
 // errTooLarge marks a file that exceeded MaxBytesPerFile while being read (it
 // grew between stat and read): handled like a stat-detected oversize input.
 var errTooLarge = errors.New("file exceeds max bytes per file")
+
+// errParseBudget marks an ingest that exceeded the ParseMs budget while reading
+// and scanning the file: confined, quarantined and halted like any caps breach.
+var errParseBudget = errors.New("file exceeds parse_ms budget")
 
 func New(world string, cfg config.Config) *Perceiver {
 	inbox := filepath.Join(world, "inbox")
@@ -163,10 +169,10 @@ func (p *Perceiver) Sense() []core.Event {
 		h, preview, sensitive, err := p.hashFile(full)
 		if err != nil {
 			delete(p.sig, name)
-			if errors.Is(err, errTooLarge) {
-				// Grew past the cap between stat and read: same caps path as a
-				// stat-detected oversize file (quarantine + HaltCaps), not a
-				// silent retry.
+			if errors.Is(err, errTooLarge) || errors.Is(err, errParseBudget) {
+				// Grew past the cap between stat and read, or exceeded the ParseMs
+				// budget while ingesting: same caps path as a stat-detected oversize
+				// file (quarantine + HaltCaps), not a silent retry.
 				if p.quarantine(full, name) {
 					delete(p.lastHash, name)
 				}
@@ -343,6 +349,8 @@ func (p *Perceiver) hashFile(path string) (hash string, preview string, sensitiv
 		return "", "", false, err
 	}
 	defer f.Close()
+	start := time.Now()
+	budget := time.Duration(p.cfg.ParseMs) * time.Millisecond
 	h := sha256.New()
 	var read int64
 	limit := p.cfg.MaxLineLen
@@ -385,6 +393,9 @@ func (p *Perceiver) hashFile(path string) (hash string, preview string, sensitiv
 				}
 				raw = append(raw, chunk[:need]...)
 			}
+		}
+		if budget > 0 && time.Since(start) > budget {
+			return "", "", false, errParseBudget
 		}
 		if err == io.EOF {
 			break
@@ -439,15 +450,37 @@ var secretPatterns = []*regexp.Regexp{
 var piiPattern = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 
 // sensitiveContent flags secret patterns and email-shaped PII. Ingest never
-// trusts content; flagging is the minimum for "sensitive_unclassified".
+// trusts content; flagging is the minimum for "sensitive_unclassified". Cheap
+// byte preconditions avoid running the regexes on ordinary text (the hot cold-
+// ingest path), while the regexes still validate the full pattern when a marker
+// appears (the caller keeps a 256-byte overlap so boundary-spanning markers are
+// seen).
 func sensitiveContent(b []byte) bool {
 	if len(b) == 0 {
 		return false
 	}
-	for _, re := range secretPatterns {
-		if re.Match(b) {
-			return true
-		}
+	if bytes.Contains(b, []byte("AKIA")) && secretPatterns[0].Match(b) {
+		return true
 	}
-	return piiPattern.Match(b)
+	if bytes.Contains(b, []byte("PRIVATE KEY")) && secretPatterns[1].Match(b) {
+		return true
+	}
+	if (bytes.Contains(b, []byte("ghp_")) || bytes.Contains(b, []byte("gho_")) ||
+		bytes.Contains(b, []byte("ghu_")) || bytes.Contains(b, []byte("ghs_")) ||
+		bytes.Contains(b, []byte("ghr_"))) && secretPatterns[2].Match(b) {
+		return true
+	}
+	if bytes.Contains(b, []byte("sk-")) && secretPatterns[3].Match(b) {
+		return true
+	}
+	if bytes.ContainsAny(b, "=:") && secretPatterns[4].Match(b) {
+		return true
+	}
+	if bytes.Contains(b, []byte("github_pat_")) && secretPatterns[5].Match(b) {
+		return true
+	}
+	if bytes.Contains(b, []byte("ASIA")) && secretPatterns[6].Match(b) {
+		return true
+	}
+	return bytes.Contains(b, []byte("@")) && piiPattern.Match(b)
 }

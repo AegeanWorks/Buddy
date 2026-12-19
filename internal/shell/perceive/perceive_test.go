@@ -1,11 +1,14 @@
 package perceive_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
@@ -431,6 +434,73 @@ func TestSenseQuarantineSecondCollision(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(w, "quarantine", "big.txt.2")); err != nil {
 		t.Fatalf("expected quarantine to land on big.txt.2: %v", err)
 	}
+}
+
+// An ingest exceeding ParseMs is treated like any other caps breach: confined,
+// quarantined, and halted with HaltCaps (never silently retried forever).
+func TestSenseParseBudgetQuarantines(t *testing.T) {
+	w := world(t)
+	cfg := config.Default()
+	cfg.ParseMs = 1 // 1 ms parse budget; a 1 MiB hashed/scanned file exceeds it
+	payload := []byte(strings.Repeat("ab", (1<<20)/2))
+	if err := os.WriteFile(filepath.Join(w, "inbox", "heavy.txt"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evs := perceive.New(w, cfg).Sense()
+	if len(evs) != 1 {
+		t.Fatalf("expected a single caps halt, got %v", evs)
+	}
+	if h, ok := evs[0].(core.Halted); !ok || h.Reason != core.HaltCaps {
+		t.Fatalf("expected Halted{HaltCaps}, got %+v", evs[0])
+	}
+	if _, err := os.Stat(filepath.Join(w, "inbox", "heavy.txt")); !os.IsNotExist(err) {
+		t.Fatalf("over-budget file should leave the inbox: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(w, "quarantine", "heavy.txt")); err != nil {
+		t.Fatalf("over-budget file should be quarantined: %v", err)
+	}
+}
+
+// Cold-ingest budget gate (plan §3B ledger: cold scan p99 <= 300 ms): changing
+// a batch of 64 KiB files forces the hash/preview/redaction path and must stay
+// well inside the cold budget.
+func TestSenseColdIngestBudgetGate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("perf gate skipped under -short")
+	}
+	w := world(t)
+	cfg := config.Default()
+	cfg.FilesPerScan = 100
+	payload := []byte(strings.Repeat("abcdefgh", 8*1024)) // 64 KiB
+	names := make([]string, 0, 10)
+	for i := 0; i < 10; i++ {
+		name := filepath.Join(w, "inbox", fmt.Sprintf("cold-%02d.txt", i))
+		if err := os.WriteFile(name, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	p := perceive.New(w, cfg)
+	_ = p.Sense() // warm all entries
+	durs := make([]time.Duration, 0, 10)
+	for round := 0; round < 10; round++ {
+		for i, name := range names {
+			stamp := time.Now().Add(time.Duration(round*100+i+1) * time.Second)
+			if err := os.Chtimes(name, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := time.Now()
+		_ = p.Sense()
+		durs = append(durs, time.Since(start))
+	}
+	sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
+	p50 := durs[len(durs)/2]
+	worst := durs[len(durs)-1]
+	if worst > 300*time.Millisecond {
+		t.Fatalf("cold ingest worst %s exceeds 300 ms budget (p50 %s)", worst, p50)
+	}
+	t.Logf("cold ingest (10 x 64 KiB changed): p50 %s worst %s", p50, worst)
 }
 
 // An inbox root that is a link (or disappeared) must fail closed: Sense emits

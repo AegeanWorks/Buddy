@@ -16,11 +16,11 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-14 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+15 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
-- **gates** (1): 11
+- **gates** (2): 11, 15
 - **git** (2): 5, 12
 - **ledger** (1): 8
 - **other** (6): 3, 6, 7, 10, 13, 14
@@ -126,3 +126,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Plan §3 requires a kill switch (signal + file + poll fallback, preferring poll on Windows) with the poller ctx-cancelled and waited before unlock, plus a 75% log-cap warning and a Windows console close handler; the CLI only caught foreground os.Interrupt and had no file kill switch
 - **Decision**: `state/kill` is polled by `safety.PollKillFile` under a context/WaitGroup cleaned up before lock release and triggers the sealed `ResumeNote`+`Dead{HaltKillSwitch}` shutdown; `notifyShutdownSignals` adds SIGTERM on Unix and a `SetConsoleCtrlHandler` callback for Windows Ctrl-Close/Logoff/Shutdown (Ctrl-C/Break stay on the Go signal path); Dead now records `HaltSignal`/`HaltKillSwitch`; Runner warns once on stderr at 75% of `max_log_bytes` before the 100% halt and resets the warning after rotation
 - **Consequences**: kill-file shutdown releases the lock and seals the organism like Ctrl-C; cross-platform polling avoids fsnotify; Windows console close events get graceful shutdown instead of default termination; only the documented max-halt watchdog remains a v1 deviation (halted CLI exits so `buddy resume` can take the lock)
+
+### ADR-015: ParseMs enforcement, cold-ingest prefilter, and perf gates/benchmarks
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: PERF.md recorded ParseMs as declared-but-inert and four unbenchmarked paths (Reduce tick, AppendGroup+fsync, FromLog/corpsecheck, cold ingest); the steady-state gate only checked p95 instead of the plan's hard "no non-effect tick >100 ms" and p99; a 64 KiB cold scan took ~8 ms because all regexes ran on every chunk, making the 50 ms ParseMs budget incompatible with allowed 1 MiB files
+- **Decision**: `hashFile` enforces `ParseMs` (over-budget -> confine/quarantine/HaltCaps via `errParseBudget`); `sensitiveContent` uses cheap byte preconditions before each regex while keeping full pattern validation and chunk overlap; added benchmarks (`BenchmarkReduceIdleTick`, `BenchmarkAppendGroupFsync`, `BenchmarkHashFileCold`, `BenchmarkSenseColdIngest`, `BenchmarkFromLog`, `BenchmarkEvaluate`), gates (`TestReduceTickMedianBudget`, `TestSoak24hVirtualDay`, `TestSenseColdIngestBudgetGate`) and tightened the steady-state gate to p99+worst <=100 ms with stalls/trips logged; PERF.md records before/after and budgets
+- **Consequences**: ParseMs is real and 1 MiB ingest now fits 50 ms (~0.5 ms/64 KiB hash path, ~1.0 ms Sense cold); overflowing ingest halts visibly like caps; perf regressions in idle Reduce, 24h soak, cold ingest, steady tick p99/worst and boot replay fail CI; remaining gaps are recorded (GC/fsync p99 sampling, effect-tick wall, streaming/capped listing)

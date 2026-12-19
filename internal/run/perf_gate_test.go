@@ -46,14 +46,14 @@ func TestPerceiveSteadyStateBudgetGate(t *testing.T) {
 		h.clk.Advance(500 * time.Millisecond)
 	}
 	sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
-	// p95 is robust to a single AV/GC/deschedule spike while still catching a
-	// systemic regression; the single worst sample stays logged for diagnosis.
-	p95 := durs[len(durs)*95/100]
+	p50 := durs[len(durs)/2]
+	p99 := durs[(len(durs)-1)*99/100]
 	worst := durs[len(durs)-1]
-	if p95 > 100*time.Millisecond {
-		t.Fatalf("steady-state non-effect tick p95 %s exceeds 100 ms hard gate (worst %s)", p95, worst)
+	if p99 > 100*time.Millisecond || worst > 100*time.Millisecond {
+		t.Fatalf("steady-state non-effect tick p99 %s worst %s exceeds 100 ms hard gate", p99, worst)
 	}
-	t.Logf("steady-state tick p95 %s worst %s over 50 ticks", p95, worst)
+	t.Logf("steady-state tick p50 %s p99 %s worst %s over 50 ticks; stalls=%d budget_trips=%d",
+		p50, p99, worst, r.Stalls(), h.sess.St.BudgetTrips)
 }
 
 // Perf gate: replaying a 4000-tick log must stay under the 2 s boot budget.

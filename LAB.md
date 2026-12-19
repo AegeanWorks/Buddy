@@ -875,3 +875,43 @@ cap warning.
   (CLI halts exit and release the lock so `buddy resume` can take over).
 - **Still open (next runs):** perf/fuzz/chaos gaps, async delivery protocol
   (untriggered), LLM `think` (deferred by request).
+
+## Run 35 - ParseMs enforcement, cold-ingest prefilter, perf gates & benchmarks
+
+Closes the recorded PERF.md gaps: ParseMs is no longer inert, every previously
+unbenchmarked path has measured evidence, and the CI gates match the plan's
+p99 + hard no-non-effect-tick-over-100ms rule.
+
+- **ParseMs enforced:** `hashFile` measures elapsed time and returns
+  `errParseBudget` when `ParseMs > 0` exceeds the budget; `Sense` handles it
+  exactly like a caps overflow (confine -> quarantine -> `Halted{HaltCaps}`,
+  scan stops), so an over-budget file cannot be retried forever. Test
+  `TestSenseParseBudgetQuarantines` (1 MiB, ParseMs=1) asserts HaltCaps,
+  quarantine, and removal from inbox. Supersedes the Run 19 accepted deviation
+  "ParseMs declared but not enforced".
+- **Cold-ingest performance fix (before/after in PERF.md):** secret/PII scanning
+  ran 7 regexes + email regex over every 32 KiB chunk; added cheap byte
+  preconditions (`AKIA`, `PRIVATE KEY`, `gh*_`, `sk-`, `=`/`:`, `github_pat_`,
+  `ASIA`, `@`) before each regex while keeping full validation and the 256-byte
+  chunk overlap. 64 KiB hash path 7.48–7.65 ms -> 0.46–0.51 ms (~15x), full
+  Sense cold path 8.04–8.35 ms -> 1.02–1.05 ms; a 1 MiB file now fits the
+  default 50 ms budget.
+- **Benchmarks added:** `BenchmarkReduceIdleTick` (~72 ns/op, 0 allocs),
+  `BenchmarkAppendGroupFsync` (~1.26–2.05 ms/op, ~1.1 KB, 10 allocs),
+  `BenchmarkHashFileCold`, `BenchmarkSenseColdIngest`, `BenchmarkFromLog`
+  (~23 us on a 4000-tick log), `BenchmarkEvaluate` (~6.6 us). Evidence tables
+  are recorded in PERF.md.
+- **Gates added/tightened:** `TestPerceiveSteadyStateBudgetGate` now gates p99
+  AND the single worst non-effect tick at <=100 ms (measured p99 ~0.63 ms, worst
+  ~0.63 ms, stalls=0, budget_trips=0, logged); `TestSenseColdIngestBudgetGate`
+  (10x64 KiB changed: p50 ~9.8 ms, worst ~12.2 ms <=300 ms);
+  `TestReduceTickMedianBudget` (<1 ms median, measured sub-us);
+  `TestSoak24hVirtualDay` (172,800 ticks @500 ms folded in ~15.6 ms <2 s,
+  journals=451 sleeps=696, bounded maps/caps).
+- **PERF.md:** new Reduce/soak, AppendGroup+fsync, cold-ingest before/after,
+  and FromLog/Evaluate sections; budgets table updated; remaining gaps recorded
+  (GC pause p99 not separately gated, fsync p99 not sampled from the mean,
+  effect-tick three-sync wall unmeasured, boot gate ~4k events, capped-scan
+  listing cost, Seen LRU O(cap), store slurp/streaming).
+- **Still open:** fuzz/property + chaos tests, async delivery protocol
+  (untriggered — one inline idempotent effect), LLM `think` (deferred by request).

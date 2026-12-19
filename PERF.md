@@ -40,28 +40,95 @@ go test -bench=BenchmarkSenseUnchangedInbox -benchmem -run=^$ -count=3 ./interna
 (**~73×** fewer), 8.8 MB → 42.6 KB per scan. Steady-state perceive is now well inside
 the tick budget (was ~35% of the 500 ms heartbeat at 200 files).
 
+## Reduce: idle tick and 24h virtual soak (Run 35)
+
+`BenchmarkReduceIdleTick` (pure reducer, idle `Tick{Dt:0}`):
+
+```
+go test -bench=BenchmarkReduceIdleTick -benchmem -count=3 ./internal/core/
+```
+
+| ns/op (3 runs) | B/op | allocs/op |
+|---|---|---|
+| 73,010 / 71,940 / 71,690 | 0 | 0 |
+
+`TestReduceTickMedianBudget` measures the median across 1000 timed ticks (gate
+< 1 ms). `TestSoak24hVirtualDay` folds one virtual day (172,800 ticks @ 500 ms,
+emitted events and journal effects included): **~15.6 ms**, ticks=172800,
+journals=451, sleeps=696; all bounded collections remain at their caps (gate
+< 2 s).
+
+## AppendGroup + fsync (Run 35)
+
+`BenchmarkAppendGroupFsync` (one record per fsynced group, temp SSD):
+
+| ns/op (3 runs of 20 appends) | B/op | allocs/op |
+|---|---|---|
+| 1,552,450 / 2,046,555 / 1,255,670 | ~1,100 | 10 |
+
+**Result:** ~1.26–2.05 ms per durable group append (within the ≤5 ms p50 fsync
+ledger after the main-group write; three-sync effect ticks remain unmeasured).
+
+## Cold ingest: regex prefilter before/after (Run 35)
+
+`hashFile` scanned every changed chunk with seven regexes plus an email regex;
+ordinary 64 KiB text paid ~7.5 ms and a full 1 MiB file would exceed the 50 ms
+`ParseMs` budget. Added cheap byte precondition checks (`AKIA`, `PRIVATE KEY`,
+`gh*_`, `sk-`, `=`/`:`, `github_pat_`, `ASIA`, `@`) before running each regex —
+the regexes still validate full spans and the 256-byte chunk overlap is kept.
+
+`BenchmarkHashFileCold` (isolated open+SHA-256+scan+sanitize, 64 KiB) and
+`BenchmarkSenseColdIngest` (forced mtime bump + full Sense, 64 KiB):
+
+| | ns/op (3 runs) | B/op | allocs/op |
+|---|---|---|---|
+| **hashFile before** | 7,475,893 / 7,606,108 / 7,652,603 | ~9,188 | 9 |
+| **hashFile after** | 508,559 / 491,973 / 464,569 | ~9,152 | 9 |
+| **Sense cold before** | 8,353,262 / 8,042,322 / 8,256,908 | ~16–17K | 96 |
+| **Sense cold after** | 1,021,342 / 1,046,204 / 1,028,168 | ~16K | 96 |
+
+**Result:** ~15× faster hash path (~0.47–0.51 ms/64 KiB), Sense cold path
+~1.0 ms/64 KiB; `TestSenseColdIngestBudgetGate` (10×64 KiB changed): p50
+~9.8 ms, worst ~12.2 ms (budget ≤300 ms). `ParseMs` is now enforced in
+`hashFile` (over-budget ingest is confined, quarantined and `Halted{caps}`).
+
+## FromLog / corpsecheck (Run 35)
+
+`BenchmarkFromLog` / `BenchmarkEvaluate` on a generated 4000-tick log
+(action records every 200 ticks, `Slept` every 900):
+
+| Benchmark | ns/op | B/op | allocs/op |
+|---|---|---|---|
+| `BenchmarkFromLog` | 23,004 | 5,088 | 51 |
+| `BenchmarkEvaluate` | 6,572 | 4,707 | 17 |
+
 ## Budgets (plan §3B ledger, v1)
 
 | Component | Budget | Current evidence |
 |---|---|---|
-| tick compute (reduce) | median < 1 ms | pure in-memory, no I/O (not separately benchmarked) |
+| tick compute (reduce) | median < 1 ms | ~72 ns/op idle, 0 allocs; median gate in `TestReduceTickMedianBudget` |
 | perceive steady-state Sense | ≤ 2 ms | ~0.1–0.2 ms @ 200 files × 16 KiB (bench above) |
-| tick wall (incl. fsync only on effect ticks) | p50 < 20 ms | `go test` p95 gate <100 ms steady-state tick (~0.7 ms p95, ~2 ms worst) |
-| boot replay | < 2 s | `go test` gate <2 s read+verify+decode+fold (~12 ms) at ~4k events (not near `MaxLogBytes`) |
+| perceive cold scan | ≤100 ms p50 / ≤300 ms p99 | 10×64 KiB changed p50 ~9.8 ms, worst ~12.2 ms (gate) |
+| tick wall (incl. fsync only on effect ticks) | p50 < 20 ms | `TestPerceiveSteadyStateBudgetGate` p99 gate <100 ms (p99 ~0.63 ms, worst ~0.63 ms, stalls 0, budget trips 0) |
+| fsync (AppendGroup) | p50 ≤5 ms | ~1.3–2.0 ms mean on temp SSD (bench; p99 not separately sampled) |
+| boot replay | < 2 s | gateway <2 s read+verify+decode+fold (~14 ms) at ~4k events; snapshot+tail bounds live boot |
 
-## Perf regression gates (in `go test ./internal/run`)
+## Perf regression gates (in `go test ./...`)
 
 | Gate | Test | Budget | Measured |
 |---|---|---|---|
-| steady-state tick (200 unchanged files × 16 KiB) | `TestPerceiveSteadyStateBudgetGate` | p95 non-effect tick < 100 ms (worst sample logged, not gated) | p95 ~0.7 ms, worst ~2.2 ms over 50 ticks |
-| boot read+replay (~4k generated events) | `TestReplayBootBudgetGate` | < 2 s (read+verify+decode+fold) | ~12 ms |
-| perceive steady-state Sense | `BenchmarkSenseUnchangedInbox` (benchmark only, not a gate) | ≤ 2 ms | ~0.1–0.2 ms |
+| steady-state tick (200 unchanged files × 16 KiB) | `TestPerceiveSteadyStateBudgetGate` | p99 **and worst** non-effect tick <100 ms | p99 ~0.63 ms, worst ~0.63 ms over 50 ticks (stalls 0, trips 0) |
+| cold ingest (10 changed 64 KiB files) | `TestSenseColdIngestBudgetGate` | worst ≤300 ms | p50 ~9.8 ms, worst ~12.2 ms |
+| boot read+replay (~4k generated events) | `TestReplayBootBudgetGate` | < 2 s (read+verify+decode+fold) | ~14 ms |
+| idle Reduce median (1000 ticks) | `TestReduceTickMedianBudget` | < 1 ms | sub-µs (~micro, 0 allocs) |
+| 24h virtual soak (172,800 ticks) | `TestSoak24hVirtualDay` | < 2 s, bounded state | ~15.6 ms |
+| perceive steady-state Sense | `BenchmarkSenseUnchangedInbox` (benchmark only) | ≤ 2 ms | ~0.1–0.2 ms |
+| full hash path / full tick / fsync / FromLog | `BenchmarkHashFileCold`, `BenchmarkReduceIdleTick`, `BenchmarkAppendGroupFsync`, `BenchmarkFromLog`, `BenchmarkEvaluate` | benchmark evidence | table above |
 
 ## Known gaps (recorded, not yet done)
 
-- No benchmark yet for: full `Reduce` tick in isolation, `store.AppendGroup` + fsync,
-  `FromLog`/corpsecheck, and the cold-ingest (changed-file) path. `ParseMs` is declared
-  but not enforced.
+- GC pause p99 is not separately measured/gated (low-alloc tick path: 0 allocs
+  idle; soak bounded); fsync p99 is not sampled separately from the mean benchmark.
 - `TestReplayBootBudgetGate` times read+verify+decode+fold (not `store.Open`/reconcile),
   and runs on ~4k events, not a log near `MaxLogBytes`.
 - Degradation/terminal events add fsyncs outside the effect path; tick-wall wording
@@ -89,6 +156,7 @@ the tick budget (was ~35% of the 500 ms heartbeat at 200 files).
   is kept.
 - `store.Open` / `ReadSequenced` slurp a whole segment into memory (`os.ReadFile`
   plus decoded `[]Sequenced`/`[]core.Event` copies); the snapshot keeps the active
-  segment bounded by `snapshot_records`, but full-history views (`ReadAllSequenced`)
-  still read every archived segment, and `LoadWrite` reads the whole active file.
-  Record-by-record streaming and archive pruning remain open.
+  segment bounded by `snapshot_records`, and `archive_keep` bounds retained
+  archives (Run 33), but full-history views (`ReadAllSequenced`) still read every
+  retained archive and `LoadWrite` reads the whole active file. Record-by-record
+  streaming remains open.
