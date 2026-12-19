@@ -1,12 +1,15 @@
 {
   "active_task": {
-    "active_phase": 4,
+    "active_phase": 5,
+    "completed_at": 1797671666.38841,
+    "completed_head": "55607a7a411ce471aa5b48fa8b599a8fab90a77b",
+    "completed_tree": "cc09c1f60d785d0210fe3a0adef7d8c63acdb199",
     "continuations": [],
     "last_phase": "phase 4",
     "lease_until": 1797676302.95724,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "buddy-swarm-audit-hardening-2026-12-19",
     "updated_at": 1797669102.95724,
     "workspaces": [
@@ -17,23 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:ctier",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-c-tier-dreaming-2026-12-18' completed successfully.",
-      "head": "b1d19d19155482e9242a6cf869e612c9310b34d8",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-c-tier-dreaming-2026-12-18",
-      "timestamp": 1797662161.65784,
-      "timestamp_str": "2026-12-19 09:36:01"
-    },
     {
       "agent": "t3:ctier",
       "description": "[1/1] C-tier hierarchical states: generic validated HSM + folded State.Stage life-stage tree + self/status surfaces",
@@ -399,6 +385,23 @@
           "path": "projects/Buddy"
         }
       ]
+    },
+    {
+      "agent": "t3:ctier",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-swarm-audit-hardening-2026-12-19' completed successfully.",
+      "head": "55607a7a411ce471aa5b48fa8b599a8fab90a77b",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-swarm-audit-hardening-2026-12-19",
+      "timestamp": 1797671666.38841,
+      "timestamp_str": "2026-12-19 12:14:26"
     }
   ],
   "version": 1
