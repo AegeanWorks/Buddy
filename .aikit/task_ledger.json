@@ -1,12 +1,15 @@
 {
   "active_task": {
-    "active_phase": 4,
+    "active_phase": 5,
+    "completed_at": 1797664582.73254,
+    "completed_head": "98aab4ea1500bc7eb22a2e343a459034bbf0e0ed",
+    "completed_tree": "a24220fdd9a90738d21c4638b06246ccedcce4a9",
     "continuations": [],
     "last_phase": "phase 4",
     "lease_until": 1797671740.47106,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "buddy-c-tier-social-2026-12-18",
     "updated_at": 1797664540.47106,
     "workspaces": [
@@ -17,23 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:async",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-async-protocol-2026-12-18' completed successfully.",
-      "head": "cbd9fde2fd4a9418890de0770035071445a66c27",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-async-protocol-2026-12-18",
-      "timestamp": 1797639664.25469,
-      "timestamp_str": "2026-12-19 03:21:04"
-    },
     {
       "agent": "t3:ctier",
       "description": "[1/1] C-tier start: persistent operator goals + deterministic vectors/retrieval + buddy goal/recall",
@@ -396,6 +382,23 @@
           "path": "projects/Buddy"
         }
       ]
+    },
+    {
+      "agent": "t3:ctier",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-c-tier-social-2026-12-18' completed successfully.",
+      "head": "98aab4ea1500bc7eb22a2e343a459034bbf0e0ed",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-c-tier-social-2026-12-18",
+      "timestamp": 1797664582.73254,
+      "timestamp_str": "2026-12-19 10:16:22"
     }
   ],
   "version": 1
