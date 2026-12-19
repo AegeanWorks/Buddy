@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797638378.79221,
-    "completed_head": "a2c094902e794edafe45b92ad9a978c616488af1",
-    "completed_tree": "7dd1a78c6e7ae2f435a26d065de8ccd9b56f2cd8",
+    "completed_at": 1797638585.17753,
+    "completed_head": "e018a4678d7eac25529ea8278dd25960cd3f9b03",
+    "completed_tree": "c4c9234bee62ae6c152c8cbab0e9da1780842522",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797645562.31792,
-    "owner": "t3:retention",
-    "started_by": "t3:retention",
+    "lease_until": 1797645776.77758,
+    "owner": "t3:governance",
+    "started_by": "t3:governance",
     "status": "completed",
-    "task_id": "buddy-archive-retention-2026-12-18",
-    "updated_at": 1797638362.31792,
+    "task_id": "buddy-governance-kill-switch-2026-12-18",
+    "updated_at": 1797638576.77758,
     "workspaces": [
       {
         "name": "buddy",
@@ -20,69 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "description": "[2/3] Implemented: attached Buddy (aikit attach), approved/applied brand media, set AL-1.1 license, recorded ADR-001..006 with generated index, added Cold-Start Quick Reference + What's Inside tree to README, fixed 9 mojibake lines across 4 Go files and 2 flagged secret fixtures (pragma + split literal), regenerated codebase_map",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-aikit-delivery-2026-12-18",
-      "timestamp": 1797628550.81495,
-      "timestamp_str": "2026-12-19 00:15:50",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[3/3] Phase 4 gates passed on fae6cbc: hygiene, guidelines, secrets, test (go test ./...), vet (go vet ./...); aikit check buddy --strict 5/5",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-aikit-delivery-2026-12-18",
-      "timestamp": 1797628717.91258,
-      "timestamp_str": "2026-12-19 00:18:37",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-aikit-delivery-2026-12-18' completed successfully.",
-      "head": "fae6cbc63e5ecb2ad461c79987101473ee1b39d4",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-aikit-delivery-2026-12-18",
-      "timestamp": 1797628734.25057,
-      "timestamp_str": "2026-12-19 00:18:54"
-    },
-    {
-      "agent": "kilo:t3",
-      "chore": true,
-      "description": "record GitHub topics for the public repo",
-      "phase": "chore",
-      "phase_num": 1,
-      "status": "completed",
-      "task_id": "chore-1797628814",
-      "timestamp": 1797628814.96013,
-      "timestamp_str": "2026-12-19 00:20:14"
-    },
     {
       "agent": "t3:snapshot",
       "description": "[1/3] Snapshot + log segment archival milestone: SegmentArchived event, atomic checksummed snapshot, base-aware store/loader, runner rotation, CLI paths",
@@ -386,6 +323,82 @@
       "task_id": "buddy-archive-retention-2026-12-18",
       "timestamp": 1797638378.79221,
       "timestamp_str": "2026-12-19 02:59:38"
+    },
+    {
+      "agent": "t3:governance",
+      "description": "[1/1] Kill-file poll, SIGTERM/Windows console handler, Dead reasons, 75% log-cap warning",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "state/kill cleanly seals the organism and releases the lock; SIGTERM (Unix) and Windows console close/logoff/shutdown get graceful sealed shutdown with Dead reason; cap warns at 75% before halting at 100%.",
+        "mitigation": "PollKillFile checks immediately and on 500ms grid; defer LIFO guarantees cancel/Wait before lock.Release; tests for poller signal/cancel, CLI kill seal/lock release/sealed rerun, stderr warning; Windows handler best-effort",
+        "risks": "contract: state/kill path, Dead.Reason set to HaltSignal/HaltKillSwitch, platform signal files; dependency: stdlib syscall only; concurrency: watcher goroutine ctx-cancelled/WaitGroup-waited before lock release; state: one-shot warning flag resets on rotation, extra stderr only.",
+        "why": "Plan §3 requires signal+file+poll kill switch with ctx-cancelled/wg-waited poller before unlock, Windows Tier-B console handler, and 75% maxLogBytes warning; implementation only caught foreground os.Interrupt."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "7a9246674f069843161fb1292365d12a7742957e89f5ca573e3dc5e253c3ccfa",
+      "status": "in_progress",
+      "task_id": "buddy-governance-kill-switch-2026-12-18",
+      "timestamp": 1797638566.6829,
+      "timestamp_str": "2026-12-19 03:02:46",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:governance",
+      "description": "[1/1] Implemented kill-file poll, signal helpers (Unix SIGTERM/Windows SetConsoleCtrlHandler), shutdown reasons, 75% warning, tests, LAB Run 34, README, ADR-014",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-governance-kill-switch-2026-12-18",
+      "timestamp": 1797638566.88386,
+      "timestamp_str": "2026-12-19 03:02:46",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:governance",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-governance-kill-switch-2026-12-18",
+      "timestamp": 1797638576.77758,
+      "timestamp_str": "2026-12-19 03:02:56",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:governance",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-governance-kill-switch-2026-12-18' completed successfully.",
+      "head": "e018a4678d7eac25529ea8278dd25960cd3f9b03",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-governance-kill-switch-2026-12-18",
+      "timestamp": 1797638585.17753,
+      "timestamp_str": "2026-12-19 03:03:05"
     }
   ],
   "version": 1
