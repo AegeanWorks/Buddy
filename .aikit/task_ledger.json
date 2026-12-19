@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797662161.65784,
-    "completed_head": "b1d19d19155482e9242a6cf869e612c9310b34d8",
-    "completed_tree": "8500447ad49eabbc129f2bf2dc066228233531ee",
+    "completed_at": 1797662714.06721,
+    "completed_head": "9f40a97995182f02d425b836ef5af6ba623cb894",
+    "completed_tree": "0f921e9c3134fb63caad4f9491914310414fb0b9",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797669350.45259,
+    "lease_until": 1797669901.39601,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
     "status": "completed",
-    "task_id": "buddy-c-tier-dreaming-2026-12-18",
-    "updated_at": 1797662150.45259,
+    "task_id": "buddy-c-tier-hierarchy-2026-12-18",
+    "updated_at": 1797662701.39601,
     "workspaces": [
       {
         "name": "buddy",
@@ -20,82 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:perf",
-      "description": "[1/1] ParseMs enforcement, cold-ingest regex prefilter, perf benchmarks/gates and PERF.md evidence",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Over-budget ingest quarantines/halts visibly; cold ingest ~15x faster; idle Reduce/24h soak/fsync/cold/FromLog benchmarks and stricter p99+worst gates cover the plan budgets.",
-        "mitigation": "Prefilter keeps full regex validation + 256B overlap; all secret/PII and boundary tests retained; gates calibrated with margins (p99 ~0.6ms vs 100ms, cold ~12ms vs 300ms, soak ~16ms vs 2s); benchmarks logged in PERF.md",
-        "risks": "contract: errParseBudget caps path, sensitiveContent preconditions must keep exact pattern coverage; dependency: none; concurrency: none; state: no format change; thresholds could be flaky if overly strict.",
-        "why": "PERF.md recorded ParseMs inert and four unbenchmarked paths, the steady gate only checked p95, and cold scanning was ~8ms/64KiB making 50ms ParseMs incompatible with 1MiB files."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "1a9d5ebece1f345468a1d1c7dd8e9086c0724558a84767d41ddde68d1fa1b09e",
-      "status": "in_progress",
-      "task_id": "buddy-perf-parsems-2026-12-18",
-      "timestamp": 1797638945.99206,
-      "timestamp_str": "2026-12-19 03:09:05",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:perf",
-      "description": "[1/1] Implemented ParseMs budget + prefilter + benchmarks/gates + PERF.md/LAB Run 35/README/ADR-015",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-perf-parsems-2026-12-18",
-      "timestamp": 1797638946.24665,
-      "timestamp_str": "2026-12-19 03:09:06",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:perf",
-      "checklists": "passed",
-      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-perf-parsems-2026-12-18",
-      "timestamp": 1797638956.80437,
-      "timestamp_str": "2026-12-19 03:09:16",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:perf",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-perf-parsems-2026-12-18' completed successfully.",
-      "head": "4268904c3be0b104783a502bad09ec32d5eae906",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-perf-parsems-2026-12-18",
-      "timestamp": 1797638978.09145,
-      "timestamp_str": "2026-12-19 03:09:38"
-    },
     {
       "agent": "t3:fuzz",
       "description": "[1/1] Go fuzz/property targets and deterministic rotation/torn-tail chaos test (no production changes)",
@@ -399,6 +323,82 @@
       "task_id": "buddy-c-tier-dreaming-2026-12-18",
       "timestamp": 1797662161.65784,
       "timestamp_str": "2026-12-19 09:36:01"
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] C-tier hierarchical states: generic validated HSM + folded State.Stage life-stage tree + self/status surfaces",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Reusable ordered hierarchical machine with ancestor bubbling/initial entry/exit paths; organism life-stage stage path persisted in state/status/self; stage reconciled with Mode/Dead so it cannot diverge.",
+        "mitigation": "HSM validation rejects invalid specs; stage reconciled to Mode/Dead after every event; core lifecycle/fuzz StageValid tests; full suite re-run",
+        "risks": "contract: new internal/hierarchy package, State.Stage field, reducer stage advances; dependency: stdlib only; concurrency: pure; state: replay-stable, snapshot-safe, ConfigHash unchanged.",
+        "why": "Plan C lists hierarchical states; the flat Mode machine lost composite structure, ancestor-inherited transitions and entry/exit paths."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "aca944610f4f880338a5259b9ff466c9dda00fed6260e8b672966b2d554c979e",
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-hierarchy-2026-12-18",
+      "timestamp": 1797662621.58781,
+      "timestamp_str": "2026-12-19 09:43:41",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Implemented hierarchy package, core stage machine/sync, selfmodel render, tests, LAB Run 40/README/ADR-019",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-hierarchy-2026-12-18",
+      "timestamp": 1797662621.92514,
+      "timestamp_str": "2026-12-19 09:43:41",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-hierarchy-2026-12-18",
+      "timestamp": 1797662701.39601,
+      "timestamp_str": "2026-12-19 09:45:01",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-c-tier-hierarchy-2026-12-18' completed successfully.",
+      "head": "9f40a97995182f02d425b836ef5af6ba623cb894",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-c-tier-hierarchy-2026-12-18",
+      "timestamp": 1797662714.06721,
+      "timestamp_str": "2026-12-19 09:45:14"
     }
   ],
   "version": 1
