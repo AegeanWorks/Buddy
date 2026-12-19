@@ -202,6 +202,11 @@ type State struct {
 	LastPeer       string `json:"last_peer,omitempty"`
 	LastPeerHash   string `json:"last_peer_hash,omitempty"`
 
+	// C-tier broader persistent state: bounded operator-curated memories
+	// (cloned copy-on-write with the other collections; forgetting removes active
+	// entries while the log retains them).
+	Memories []Memory `json:"memories,omitempty"`
+
 	Dead bool `json:"dead"`
 }
 
@@ -258,6 +263,9 @@ func (s State) Clone() State {
 	}
 	if s.Peers != nil {
 		c.Peers = append([]Peer(nil), s.Peers...)
+	}
+	if s.Memories != nil {
+		c.Memories = append([]Memory(nil), s.Memories...)
 	}
 	return c
 }

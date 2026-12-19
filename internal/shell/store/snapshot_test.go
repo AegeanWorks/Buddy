@@ -81,6 +81,7 @@ func TestSnapshotRoundTripAndChecksum(t *testing.T) {
 	st.LastPeerHash = "h-social"
 	st.PendingFrom = "peer-a"
 	st.PendingNotice = "h-social"
+	st.Memories = []core.Memory{{ID: "m-1", Text: "the sky is blue", Provenance: "operator", Ts: 9}}
 	snap := store.Snapshot{
 		Version:    store.SnapshotVersion,
 		Seq:        7,

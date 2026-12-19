@@ -79,7 +79,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	// History — folded facts, citing the records that produced them.
 	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
 	var commitSeqs, keptSeqs, brokenSeqs, unknownOutSeqs, goalSeqs, dreamSeqs []uint64
-	var socialInSeqs, socialOutSeqs []uint64
+	var socialInSeqs, socialOutSeqs, memorySeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
 	const appliedJournalCap = 256
@@ -126,6 +126,8 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			unknownOutSeqs = append(unknownOutSeqs, r.Seq)
 		case core.GoalSet, core.GoalRetired:
 			goalSeqs = append(goalSeqs, r.Seq)
+		case core.Remembered, core.Forgotten:
+			memorySeqs = append(memorySeqs, r.Seq)
 		case core.Dreamed:
 			dreamSeqs = append(dreamSeqs, r.Seq)
 		case core.Perceived:
@@ -247,6 +249,26 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		if latest > 0 {
 			add(fmt.Sprintf("I have received %d social message(s) and sent %d reply(ies); my latest interaction is logged at seq %d.",
 				received, sent, latest), socialAll...)
+		}
+	}
+	if anchor > 0 || len(memorySeqs) > 0 {
+		latest := uint64(0)
+		if len(memorySeqs) > 0 {
+			latest = memorySeqs[len(memorySeqs)-1]
+		} else if len(recs) > 0 {
+			latest = recs[len(recs)-1].Seq
+		}
+		if latest > 0 {
+			if len(st.Memories) > 0 {
+				parts := make([]string, 0, len(st.Memories))
+				for _, m := range st.Memories {
+					parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(m.Text, 40), m.Provenance))
+				}
+				add(fmt.Sprintf("I hold %d persistent memory(ies): %s; the latest memory change is logged at seq %d.",
+					len(st.Memories), strings.Join(parts, "; "), latest), latest)
+			} else if len(memorySeqs) > 0 {
+				add(fmt.Sprintf("I hold no active memories; the last memory change is logged at seq %d.", latest), latest)
+			}
 		}
 	}
 

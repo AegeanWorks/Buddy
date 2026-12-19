@@ -20,7 +20,7 @@ func fuzzEvents(data []byte) []core.Event {
 		b := data[i+2]
 		c := data[i+3]
 		id := fmt.Sprintf("e-%016x", b&0x7f)
-		switch data[i] % 21 {
+		switch data[i] % 23 {
 		case 0:
 			evs = append(evs, core.Genesis{OrganismID: fmt.Sprintf("g%d", a%10), SoftIdentity: "fuzz"})
 		case 1:
@@ -73,6 +73,10 @@ func fuzzEvents(data []byte) []core.Event {
 			evs = append(evs, core.EffectDone{ID: id, OK: b&1 == 0, Hash: "mh", Type: "write-message", To: fmt.Sprintf("peer-%d", a%5)})
 		case 20:
 			evs = append(evs, core.EffectRequested{ID: id, Type: "write-message", KindName: "reply", To: fmt.Sprintf("peer-%d", a%5)})
+		case 21:
+			evs = append(evs, core.Remembered{ID: fmt.Sprintf("m-%d", a%8), Text: "memory", Provenance: "operator"})
+		case 22:
+			evs = append(evs, core.Forgotten{ID: fmt.Sprintf("m-%d", a%8)})
 		}
 	}
 	return evs
@@ -121,6 +125,9 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 	}
 	if len(st.Peers) > core.PeerCap {
 		t.Fatalf("peers unbounded: %d > %d", len(st.Peers), core.PeerCap)
+	}
+	if len(st.Memories) > core.MemoryCap {
+		t.Fatalf("memories unbounded: %d > %d", len(st.Memories), core.MemoryCap)
 	}
 	if st.PendingNotice == "" && st.PendingFrom != "" {
 		t.Fatalf("stale PendingFrom %q without pending notice", st.PendingFrom)

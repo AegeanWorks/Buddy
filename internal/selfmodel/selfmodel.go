@@ -62,6 +62,8 @@ type Facts struct {
 	Peers          []core.Peer
 	SocialReceived uint64
 	SocialSent     uint64
+
+	Memories []core.Memory
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -124,6 +126,8 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		Peers:          append([]core.Peer(nil), st.Peers...),
 		SocialReceived: st.SocialReceived,
 		SocialSent:     st.SocialSent,
+
+		Memories: append([]core.Memory(nil), st.Memories...),
 	}
 	return f
 }
@@ -187,6 +191,9 @@ func Render(f Facts, cfg config.Config) string {
 	if len(f.Peers) > 0 || f.SocialReceived > 0 || f.SocialSent > 0 {
 		fmt.Fprintf(&b, "  social: %d peer(s), received %d, sent %d\n",
 			len(f.Peers), f.SocialReceived, f.SocialSent)
+	}
+	for _, m := range f.Memories {
+		fmt.Fprintf(&b, "  memory: %s (%s)\n", selfOneLine(m.Text, 80), m.Provenance)
 	}
 	return b.String()
 }

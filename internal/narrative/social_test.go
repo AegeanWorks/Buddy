@@ -38,3 +38,30 @@ func TestNarrativeMentionsSocialWithoutCountingReplyAsJournal(t *testing.T) {
 		t.Fatalf("reply was double-counted as journal:\n%s", out)
 	}
 }
+
+func TestNarrativeMentionsMemoriesAndForgetting(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-m"
+	st.Memories = []core.Memory{{ID: "m-1", Text: "the sky is blue", Provenance: "operator"}}
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-m", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "Remembered", Event: core.Remembered{ID: "m-1", Text: "the sky is blue", Provenance: "operator"}},
+		{Seq: 3, Kind: "Forgotten", Event: core.Forgotten{ID: "m-0"}},
+	}
+	n := narrative.Build(cfg, rs, st)
+	if u := n.Uncited(); len(u) != 0 {
+		t.Fatalf("uncited claims: %+v", u)
+	}
+	out := narrative.Render(n)
+	if !strings.Contains(out, "I hold 1 persistent memory(ies): the sky is blue (operator)") {
+		t.Fatalf("memory claim missing:\n%s", out)
+	}
+	// With active memories empty but history present, narrative says none active.
+	st2 := core.NewState()
+	st2.OrganismID = "buddy-m"
+	out2 := narrative.Render(narrative.Build(cfg, rs, st2))
+	if !strings.Contains(out2, "I hold no active memories; the last memory change is logged at seq 3.") {
+		t.Fatalf("forgotten memory claim missing:\n%s", out2)
+	}
+}

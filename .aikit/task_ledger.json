@@ -1,17 +1,14 @@
 {
   "active_task": {
-    "active_phase": 5,
-    "completed_at": 1797664582.73254,
-    "completed_head": "98aab4ea1500bc7eb22a2e343a459034bbf0e0ed",
-    "completed_tree": "a24220fdd9a90738d21c4638b06246ccedcce4a9",
+    "active_phase": 4,
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797671740.47106,
+    "lease_until": 1797672135.18118,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
-    "status": "completed",
-    "task_id": "buddy-c-tier-social-2026-12-18",
-    "updated_at": 1797664540.47106,
+    "status": "in_progress",
+    "task_id": "buddy-c-tier-memory-2026-12-18",
+    "updated_at": 1797664935.18118,
     "workspaces": [
       {
         "name": "buddy",
@@ -20,65 +17,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:ctier",
-      "description": "[1/1] C-tier start: persistent operator goals + deterministic vectors/retrieval + buddy goal/recall",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Goals persist in folded state/log/snapshots and are operator-only; goals and world journal/notes are recallable via deterministic hashed-vector + substring + recency ranking with no LLM/deps; narrative/self surface goals.",
-        "mitigation": "Closed operator CLI boundary with validation; COW clone of Goals; reducer-delta/codec/fuzz/snapshot tests; retrieval tie-breaks deterministic; full gates re-run",
-        "risks": "contract: State.Goals + GoalSet/GoalRetired events, new CLI commands/packages; dependency: stdlib only; concurrency: goal writes take state lock; state: GoalCap 16, goals omitted when empty (snapshot checksum compatible), ConfigHash unchanged.",
-        "why": "Plan C lists vectors/persistent state and §4 B/C defines goals {text,provenance,mutability} and retrieval recency+substring; these were reserved but unimplemented."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "fea43d39fc4a93f71f19b1f4fe62504367447f7e5117f8e53219f2325e91efcf",
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-goals-retrieval-2026-12-18",
-      "timestamp": 1797661502.19967,
-      "timestamp_str": "2026-12-19 09:25:02",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "description": "[1/1] Implemented goals state/events/CLI, vectors + retrieval packages, recall CLI, narrative/self surfaces, tests, LAB Run 38/README/ADR-017",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-goals-retrieval-2026-12-18",
-      "timestamp": 1797661505.31063,
-      "timestamp_str": "2026-12-19 09:25:05",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "checklists": "passed",
-      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-goals-retrieval-2026-12-18",
-      "timestamp": 1797661582.14899,
-      "timestamp_str": "2026-12-19 09:26:22",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
     {
       "agent": "t3:ctier",
       "delivery": {
@@ -399,6 +337,65 @@
       "task_id": "buddy-c-tier-social-2026-12-18",
       "timestamp": 1797664582.73254,
       "timestamp_str": "2026-12-19 10:16:22"
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] C-tier broader persistent state: persistent operator memories with forget/archive, recall/self/narrative surfaces",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Remembered/Forgotten events + bounded MemoryCap=32 COW/snapshot-safe State.Memories; operator-only CLI under lock; recall/self/narrative integrate memories; forgotten history stays in log archive; ConfigHash unchanged.",
+        "mitigation": "Core COW/cap/forget tests, reducer-delta/codec/fuzz/snapshot coverage, CLI lifecycle/recall/self tests, narrative/self tests; full gates re-run",
+        "risks": "contract: new Remembered/Forgotten events, State.Memories, CLI memory + recall doc source; dependency: stdlib only; concurrency: CLI writes lock + append-then-commit; state: bounded 32, COW clone, codec/replay/snapshot invariant; perf: no idle-tick work.",
+        "why": "Plan C lists broader persistent state and §4 B/C names forgetting archives; goals cover intentions but not durable semantic memory notes."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "7c0bb7ddc78aa968a3ce97604e9cd2ea559927997616b5fea89dc1f17b0f2132",
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-memory-2026-12-18",
+      "timestamp": 1797664857.11735,
+      "timestamp_str": "2026-12-19 10:20:57",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Implemented memory events/state/reducer, CLI memory, recall/self/narrative, tests, LAB Run 43, README, PERF note, ADR-022",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-memory-2026-12-18",
+      "timestamp": 1797664859.07461,
+      "timestamp_str": "2026-12-19 10:20:59",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet); checklists: passed",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-memory-2026-12-18",
+      "timestamp": 1797664935.18118,
+      "timestamp_str": "2026-12-19 10:22:15",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
     }
   ],
   "version": 1

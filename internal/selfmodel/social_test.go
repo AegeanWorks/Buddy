@@ -28,3 +28,21 @@ func TestRenderSocialLine(t *testing.T) {
 		t.Fatalf("fresh self should not show social line:\n%s", out2)
 	}
 }
+
+func TestRenderMemories(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Memories = []core.Memory{{ID: "m-1", Text: "the sky is blue\nreally", Provenance: "operator"}}
+	f := selfmodel.Describe(cfg, st, 1)
+	if len(f.Memories) != 1 {
+		t.Fatalf("memories not described: %+v", f)
+	}
+	out := selfmodel.Render(f, cfg)
+	if !strings.Contains(out, "memory: the sky is blue really (operator)") {
+		t.Fatalf("self render missing memory line:\n%s", out)
+	}
+	st.Memories[0].Text = "mutated"
+	if f.Memories[0].Text != "the sky is blue\nreally" {
+		t.Fatal("Describe must copy Memories, not alias state")
+	}
+}

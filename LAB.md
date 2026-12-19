@@ -1171,3 +1171,29 @@ and bounded social memory, folded cleanly through the reducer and log.
   worst 582.8µs (vs prior ~0.63 ms, within noise; budget 100 ms).
 - **C-tier remaining:** broader persistent-state semantics. LLM `think` remains
   deferred by request.
+
+## Run 43 - C-tier broader persistent state (operator memories with forget/archive)
+
+Sixth C-tier slice: persistent long-term memory notes beyond goals, with
+explicit forgetting that archives history in the log.
+
+- **Memory events/state:** `Remembered{ID,Text,Provenance,Ts}` upserts and
+  `Forgotten{ID}` removes active entries; `State.Memories` is bounded by
+  `MemoryCap=32` (oldest evicted on overflow), COW-cloned with the other
+  collections, persisted in snapshots, and sent through codec/replay. User text
+  can only arrive from the trusted operator CLI, never perceived input; the log
+  retains forgotten entries as the archive.
+- **Operator surface:** `buddy memory` lists, remembers (`-add`, optional `-id`),
+  or forgets (`-forget`) under the state lock with append-then-commit; validation
+  enforces non-empty <=500-rune text without control characters and safe ids;
+  generated ids use `m-<8hex>`. `buddy recall` now gathers active memories as
+  source `memory`; `self` renders each memory and `narrative` cites memory
+  changes (including "no active memories" after forgetting).
+- **Tests:** core remember/upsert/forget/cap/COW, reducer-delta/codec/fuzz kinds
+  and memory-cap invariant, snapshot round-trip with memories, CLI lifecycle +
+  recall docs + self, self/narrative surfaces; full suite green; gates recorded.
+- **Perf:** no idle-tick hot-path work added; memories are cloned only on
+  mutating events and capped at 32. ConfigHash unchanged.
+- **C-tier complete:** all C-tier items are now implemented except LLM `think`,
+  which remains deferred by explicit request (and the documented max-halt
+  watchdog deviation stays trigger-gated).

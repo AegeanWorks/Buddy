@@ -51,6 +51,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		s.Goals = c.Goals
 		s.LastDreamRefs = c.LastDreamRefs
 		s.Peers = c.Peers
+		s.Memories = c.Memories
 		cloned = true
 	}
 	var emitted []Event
@@ -457,6 +458,34 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				if s.Goals[i].ID == e.ID {
 					ensureClone()
 					s.Goals = append(s.Goals[:i], s.Goals[i+1:]...)
+					break
+				}
+			}
+
+		case Remembered:
+			ensureClone()
+			m := Memory{ID: e.ID, Text: e.Text, Provenance: e.Provenance, Ts: e.Ts}
+			replaced := false
+			for i := range s.Memories {
+				if s.Memories[i].ID == m.ID {
+					s.Memories[i] = m
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				if len(s.Memories) >= MemoryCap {
+					s.Memories = append(s.Memories[1:], m)
+				} else {
+					s.Memories = append(s.Memories, m)
+				}
+			}
+
+		case Forgotten:
+			for i := range s.Memories {
+				if s.Memories[i].ID == e.ID {
+					ensureClone()
+					s.Memories = append(s.Memories[:i], s.Memories[i+1:]...)
 					break
 				}
 			}

@@ -16,14 +16,14 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-21 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+22 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (2): 11, 15
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (10): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21
+- **other** (11): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22
 - **projects** (1): 18
 - **security** (1): 4
 - **state** (5): 1, 2, 9, 12, 19
@@ -176,3 +176,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Plan C lists social; v1 already ingests untrusted files from `world/inbox` (P9) and has one closed effect `write-journal`, but had no peer provenance, peer memory, or safe outbound reply path
 - **Decision**: add optional `world/social/inbox` channel (`perceive.NewSocial`, filename `<peer>__<id>.txt`, sender normalized with `core.ValidPeerID`, missing quiet / linked fail-closed), extend `Perceived` with `Source:"social"`/`From`; fold bounded `State.Peers` (PeerCap 16) plus SocialReceived/SocialSent/LastPeer/LastPeerHash/PendingFrom; notice of a social item deliberates to closed `write-message` effect (`KindName:"reply"`, `To` peer) writing a templated JSON envelope to `world/social/outbox/<id>.json`; carry Type/To through `EffectPlanned`/`EffectDone` and boot recovery (legacy empty Type stays journal); `buddy social` lists or queues messages; self/narrative surface interactions; message text/preview never logged or echoed
 - **Consequences**: peers/provenance/counters are replay-stable/snapshot-safe/COW-cloned; effect allowlist becomes exactly two confined local types (journal, social outbox) with component-wise safe dirs; ConfigHash unchanged; full suite/fuzz/CLI end-to-end green; broader persistent state and LLM think stay deferred
+
+### ADR-022: Persistent operator memories with forget/archive
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: Plan C lists broader persistent state and §4 B/C names forgetting archives; goals covered operator intentions but not durable semantic notes, and there was no active-vs-archive memory lifecycle
+- **Decision**: add `Remembered{ID,Text,Provenance,Ts}` and `Forgotten{ID}` events; add bounded `State.Memories` (`MemoryCap=32`, oldest evicted, COW-cloned, snapshot-persisted); add `buddy memory [-add|-forget|-id]` under the state lock with append-then-commit and validation (<=500 runes, no control chars, safe ids, generated `m-<8hex>`); forgetting removes active state while the log archives history; gather active memories in `buddy recall` (source `memory`), render in `self`, cite in `narrative`
+- **Consequences**: memories replay/snapshot/codec/COW-safe and operator-only (never from perceived input); ConfigHash unchanged; no idle tick work added (bounded slice cloned only on mutating events); all C-tier items except explicitly deferred LLM `think` are now implemented

@@ -77,8 +77,9 @@ Idle with an empty inbox long enough and it self-initiates:
 | `self` | the deterministic self-record + forward forecast (no LLM) |
 | `narrative` | citation-backed self-story: every claim cites a log `seq` |
 | `goal` | list / add / retire persistent operator goals (`-add`, `-retire`, `-id`, `-mutability`) |
+| `memory` | list / remember / forget persistent operator memories (`-add`, `-forget`, `-id`) |
 | `social` | list bounded peer records / queue an incoming peer message (`-from`, `-text`) |
-| `recall` | rank world journal/notes/goals by recency + substring + vector similarity (`-q`, `-n`) |
+| `recall` | rank world journal/notes/goals/memories by recency + substring + vector similarity (`-q`, `-n`) |
 | `simulate` | run N ticks with the real runner + fake clock (journals actually written) |
 | `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE; also the drive-ablation gate (each drive must change the action mix); add `-log` to measure a real run from `-dir`'s log |
 
@@ -130,7 +131,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–42):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–43):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -176,10 +177,12 @@ Buddy/
   `world/social/inbox` peer channel with filename sender provenance normalized to safe ids,
   bounded `State.Peers` (cap 16) + received/sent counters, closed templated `write-message`
   reply effect to `world/social/outbox/`, `buddy social` queue/list, narrative/self surfaces;
-  message text/preview is never logged; Run 42).
-- **Deferred by trigger (per plan):** LLM `think` (needs a model); remaining C-tier measured-need
-  item (broader persistent state) and the documented max-halt watchdog deviation are not
-  triggered yet.
+  message text/preview is never logged; Run 42), and broader persistent state
+  (`Remembered`/`Forgotten` events + bounded `State.Memories` cap 32, `buddy memory`,
+  recall source `memory`, self/narrative surfaces, forgetting archived in the log;
+  Run 43).
+- **Deferred by trigger (per plan):** LLM `think` (needs a model; excluded by request)
+  and the documented max-halt watchdog deviation are not triggered yet.
 
 ## Invariants (tested)
 

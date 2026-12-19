@@ -64,6 +64,12 @@ func Decode(kind string, payload []byte) (Event, error) {
 	case "GoalRetired":
 		var v GoalRetired
 		return v, json.Unmarshal(payload, &v)
+	case "Remembered":
+		var v Remembered
+		return v, json.Unmarshal(payload, &v)
+	case "Forgotten":
+		var v Forgotten
+		return v, json.Unmarshal(payload, &v)
 	case "Dreamed":
 		var v Dreamed
 		return v, json.Unmarshal(payload, &v)

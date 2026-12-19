@@ -88,6 +88,12 @@ files + empty social channel):
 
 Within run-to-run noise and far inside the tick budget; no regression.
 
+### Persistent memories (Run 43)
+
+No idle-tick hot-path work was added: `State.Memories` is cloned only on
+mutating events (COW) and capped at 32 entries; read/list/recall paths stay
+outside the tick loop. The existing idle/soak/perceive gates remain unchanged.
+
 ## AppendGroup + fsync (Run 35)
 
 `BenchmarkAppendGroupFsync` (one record per fsynced group, temp SSD):

@@ -33,6 +33,8 @@ func TestCodecRoundTripAllKinds(t *testing.T) {
 		core.CommitmentBroken{Action: core.ActionSelf, Target: "self", Reason: "deadline"},
 		core.GoalSet{ID: "g-1", Text: "rest well", Provenance: "operator", Mutability: core.GoalMutabilityFixed, Ts: 12},
 		core.GoalRetired{ID: "g-1"},
+		core.Remembered{ID: "m-1", Text: "the sky is blue", Provenance: "operator", Ts: 13},
+		core.Forgotten{ID: "m-1"},
 		core.Dreamed{Ts: 99, Refs: []core.Ref{{Hash: "h1", Seq: 2}, {Hash: "h2", Seq: 3}}},
 		core.ParamTuned{Param: "notice_thr", From: 0.5, To: 0.6, Reason: "tempo-high", RatePerH: 60, Actions: 10, WindowS: 600, Clamped: true},
 		core.Resume{Cause: core.CauseOperator},

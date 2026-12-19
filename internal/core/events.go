@@ -130,6 +130,21 @@ type GoalRetired struct {
 	ID string `json:"id"`
 }
 
+// Remembered adds or replaces a persistent operator memory note (C-tier broader
+// persistent state). Text comes only from the trusted operator CLI; forgetting
+// removes the active entry while the log keeps it as history.
+type Remembered struct {
+	ID         string `json:"id"`
+	Text       string `json:"text"`
+	Provenance string `json:"provenance"`
+	Ts         int64  `json:"ts,omitempty"`
+}
+
+// Forgotten removes a persistent memory by id from active state (archived in log).
+type Forgotten struct {
+	ID string `json:"id"`
+}
+
 // Dreamed records one deterministic sleep-time memory recombination episode
 // (C-tier dreaming): up to three referenced Seen/Journal memories (hashes only,
 // no free text or perception preview).
@@ -246,6 +261,8 @@ func (CommitmentKept) Kind() string    { return "CommitmentKept" }
 func (CommitmentBroken) Kind() string  { return "CommitmentBroken" }
 func (GoalSet) Kind() string           { return "GoalSet" }
 func (GoalRetired) Kind() string       { return "GoalRetired" }
+func (Remembered) Kind() string        { return "Remembered" }
+func (Forgotten) Kind() string         { return "Forgotten" }
 func (Dreamed) Kind() string           { return "Dreamed" }
 func (ParamTuned) Kind() string        { return "ParamTuned" }
 func (Resume) Kind() string            { return "Resume" }

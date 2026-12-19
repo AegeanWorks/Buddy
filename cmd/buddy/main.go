@@ -150,6 +150,8 @@ func main() {
 		err = doNarrative(args)
 	case "goal":
 		err = doGoal(args)
+	case "memory":
+		err = doMemory(args)
 	case "social":
 		err = doSocial(args)
 	case "recall":
@@ -210,6 +212,7 @@ const usageText = `buddy <command> [flags]
   self       deterministic self-record + forward forecast
   narrative  citation-backed self-story
   goal       list / add / retire persistent operator goals (-add, -retire, -id, -mutability)
+  memory     list / remember / forget persistent operator memories (-add, -forget, -id)
   social     list peers / queue an incoming peer message (-from, -text)
   recall     rank memories by recency + substring + vector similarity (-q, -n)
   simulate   run N synthetic ticks (real runner, fake clock)
@@ -1235,6 +1238,141 @@ func doSocial(args []string) error {
 	return nil
 }
 
+func validateMemoryText(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", fmt.Errorf("memory text must not be empty")
+	}
+	if len([]rune(s)) > 500 {
+		return "", fmt.Errorf("memory text too long (max 500 runes)")
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return "", fmt.Errorf("memory text must not contain control characters")
+		}
+	}
+	return s, nil
+}
+
+func newMemoryID() (string, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "m-" + hex.EncodeToString(b[:]), nil
+}
+
+// doMemory lists, remembers (upserts), or forgets persistent operator memories.
+// Forgetting removes the active entry from folded state; the log retains the
+// full history as the archive. Writes use the same append-then-commit path under
+// the state lock as goals.
+func doMemory(args []string) error {
+	fs := newFlagSet("memory")
+	p := addPathFlags(fs)
+	add := fs.String("add", "", "remember or replace a memory with this text")
+	forget := fs.String("forget", "", "forget a memory by id")
+	id := fs.String("id", "", "memory id for -add (default: generated)")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if *add == "" && *forget == "" {
+		_, st, _, err := readModel(p)
+		if err != nil {
+			return err
+		}
+		if len(st.Memories) == 0 {
+			fmt.Println("no memories")
+			return nil
+		}
+		for _, m := range st.Memories {
+			fmt.Printf("%s\t%s\t%s\n", m.ID, m.Provenance, cliOneLine(m.Text, 500))
+		}
+		return nil
+	}
+	if *add != "" && *forget != "" {
+		return usagef("-add and -forget are mutually exclusive")
+	}
+	if *add != "" {
+		text, err := validateMemoryText(*add)
+		if err != nil {
+			return usagef("%v", err)
+		}
+		if *id == "" {
+			gen, gerr := newMemoryID()
+			if gerr != nil {
+				return gerr
+			}
+			*id = gen
+		}
+		if !validGoalID(*id) {
+			return usagef("invalid memory id %q", *id)
+		}
+		if err := requireInitialized(p); err != nil {
+			return err
+		}
+		lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+		cfg, st, s, _, err := loadWrite(p)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		if st.Dead {
+			return deadSealError(p)
+		}
+		sess := session.New(cfg, st)
+		ev := core.Remembered{ID: *id, Text: text, Provenance: "operator", Ts: time.Now().UnixMilli()}
+		nextSt, em, _ := sess.Preview([]core.Event{ev})
+		if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
+			return err
+		}
+		sess.Commit(nextSt)
+		fmt.Printf("memory remembered %s\n", *id)
+		return nil
+	}
+	if !validGoalID(*forget) {
+		return usagef("invalid memory id %q", *forget)
+	}
+	if err := requireInitialized(p); err != nil {
+		return err
+	}
+	lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	cfg, st, s, _, err := loadWrite(p)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if st.Dead {
+		return deadSealError(p)
+	}
+	found := false
+	for _, m := range st.Memories {
+		if m.ID == *forget {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("no such memory %q; run `buddy memory -dir %s` to list", *forget, p.dir)
+	}
+	sess := session.New(cfg, st)
+	ev := core.Forgotten{ID: *forget}
+	nextSt, em, _ := sess.Preview([]core.Event{ev})
+	if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
+		return err
+	}
+	sess.Commit(nextSt)
+	fmt.Printf("memory forgotten %s\n", *forget)
+	return nil
+}
+
 const maxRecallDocBytes = 64 * 1024
 
 func readWorldDocs(world, subdir, source string) ([]retrieval.Doc, error) {
@@ -1286,6 +1424,9 @@ func collectDocs(p *paths) ([]retrieval.Doc, error) {
 	if _, st, _, rerr := readModel(p); rerr == nil {
 		for _, g := range st.Goals {
 			docs = append(docs, retrieval.Doc{ID: g.ID, Source: "goal", Text: g.Text, TsMs: g.Ts})
+		}
+		for _, m := range st.Memories {
+			docs = append(docs, retrieval.Doc{ID: m.ID, Source: "memory", Text: m.Text, TsMs: m.Ts})
 		}
 	}
 	return docs, nil
