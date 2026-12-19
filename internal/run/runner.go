@@ -4,6 +4,7 @@
 package run
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"time"
@@ -31,6 +32,7 @@ type Runner struct {
 	sess     *session.Session
 	store    *store.Store
 	perc     *perceive.Perceiver
+	soc      *perceive.Perceiver
 	eff      *effect.Effector
 	gov      *safety.Governor
 	clk      clock.Clock
@@ -53,6 +55,7 @@ func New(cfg config.Config, sess *session.Session, st *store.Store, world string
 		sess:     sess,
 		store:    st,
 		perc:     perceive.New(world, cfg),
+		soc:      perceive.NewSocial(world, cfg),
 		eff:      effect.New(world),
 		gov:      safety.New(cfg, now),
 		clk:      clk,
@@ -163,6 +166,12 @@ func (r *Runner) Tick(now time.Time) error {
 		r.sess.St.TickCount%uint64(r.degradeLevel) != 0
 	if !skipSense {
 		sensed = r.perc.Sense()
+		// Social messages are sensed only when the primary inbox did not halt this
+		// tick; a fail-closed inbox halt must not be diluted or followed by more
+		// sensing. The social channel is optional (missing dir is quiet).
+		if !containsHalt(sensed) {
+			sensed = append(sensed, r.soc.Sense()...)
+		}
 	}
 	evs := make([]core.Event, 0, len(sensed)+1)
 	evs = append(evs, sensed...)
@@ -238,7 +247,7 @@ func (r *Runner) processRequest(req core.EffectRequested, now time.Time) error {
 		return r.startAsync(req, plan, body, now)
 	}
 	res := r.eff.Run(req, plan, body)
-	done := core.EffectDone{ID: req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason}
+	done := core.EffectDone{ID: req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason, Type: req.Type, To: req.To}
 	if !res.OK {
 		// P2: a denied/failed live effect halts, never continues silently. The
 		// failure and the Halt are appended as ONE fsynced group so a crash
@@ -303,7 +312,7 @@ drain:
 
 func (r *Runner) finishAsync(c asyncCompletion, now time.Time) error {
 	res := c.res
-	done := core.EffectDone{ID: c.req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason}
+	done := core.EffectDone{ID: c.req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason, Type: c.req.Type, To: c.req.To}
 	stateDir := r.store.Dir()
 	if !res.OK {
 		reason := core.HaltAppend
@@ -547,6 +556,23 @@ func (r *Runner) render(req core.EffectRequested, now time.Time) string {
 	case "self":
 		return fmt.Sprintf("%s | noticed self | felt energy_deficit=%.2f curiosity_deficit=%.2f | chose self | because idle\n",
 			ts, st.Energy.Deficit, st.Curiosity.Deficit)
+	case "reply":
+		// Closed, templated envelope only: peer id, organism id, noticed hash and
+		// timestamp. No perceived text/preview can enter an outbound message (P9).
+		b, _ := json.Marshal(struct {
+			From    string `json:"from"`
+			To      string `json:"to"`
+			Kind    string `json:"kind"`
+			RefHash string `json:"ref_hash"`
+			Ts      string `json:"ts"`
+		}{
+			From:    st.OrganismID,
+			To:      core.NormalizePeer(req.To),
+			Kind:    "reply-notice",
+			RefHash: st.LastNoticed,
+			Ts:      ts,
+		})
+		return string(b) + "\n"
 	default:
 		return fmt.Sprintf("%s | journal %s\n", ts, req.ID)
 	}
@@ -557,4 +583,13 @@ func shortHash(h string) string {
 		return h[:12]
 	}
 	return h
+}
+
+func containsHalt(evs []core.Event) bool {
+	for _, e := range evs {
+		if _, ok := e.(core.Halted); ok {
+			return true
+		}
+	}
+	return false
 }

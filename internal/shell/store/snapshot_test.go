@@ -74,6 +74,13 @@ func TestSnapshotRoundTripAndChecksum(t *testing.T) {
 	st.TickCount = 7
 	st.Energy.Deficit = 0.4
 	st.Goals = []core.Goal{{ID: "g-1", Text: "rest well", Provenance: "operator", Mutability: core.GoalMutabilityFixed, Ts: 5}}
+	st.Peers = []core.Peer{{ID: "peer-a", Received: 2, Sent: 1, LastSeq: 7}}
+	st.SocialReceived = 2
+	st.SocialSent = 1
+	st.LastPeer = "peer-a"
+	st.LastPeerHash = "h-social"
+	st.PendingFrom = "peer-a"
+	st.PendingNotice = "h-social"
 	snap := store.Snapshot{
 		Version:    store.SnapshotVersion,
 		Seq:        7,

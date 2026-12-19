@@ -16,14 +16,14 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-20 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+21 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (2): 11, 15
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (9): 3, 6, 7, 10, 13, 14, 16, 17, 20
+- **other** (10): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21
 - **projects** (1): 18
 - **security** (1): 4
 - **state** (5): 1, 2, 9, 12, 19
@@ -169,3 +169,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Plan C lists a C kernel; the drives/attention formulas are pure scalar math with no I/O, and the environment has MinGW gcc (CGO_ENABLED=1), while portability without a C compiler is required
 - **Decision**: add `internal/ckernel` with allocation-free `kernel.c`/`kernel.h` implementing clamp/step/restore/decay/satisfy/salience/mismatch/seenness/novelty; `ckernel_cgo.go` (`//go:build cgo`) calls C, `ckernel_pure.go` (`//go:build !cgo`) keeps the Go formulas, `Backend()` reports the choice; drives and attention delegate to ckernel; differential parity test covers NaN/Inf/out-of-range grid against Go reference formulas
 - **Consequences**: cgo builds exercise the native kernel and `CGO_ENABLED=0` builds stay pure Go with identical results; ConfigHash/log/state unchanged; cgo call overhead (~283–349 ns idle tick, ~62.8 ms 24h soak) is recorded honestly in PERF.md and still well under budgets; C-tier social and broader persistent state plus LLM think stay deferred
+
+### ADR-021: Social channel with bounded peers and templated outbox replies
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: Plan C lists social; v1 already ingests untrusted files from `world/inbox` (P9) and has one closed effect `write-journal`, but had no peer provenance, peer memory, or safe outbound reply path
+- **Decision**: add optional `world/social/inbox` channel (`perceive.NewSocial`, filename `<peer>__<id>.txt`, sender normalized with `core.ValidPeerID`, missing quiet / linked fail-closed), extend `Perceived` with `Source:"social"`/`From`; fold bounded `State.Peers` (PeerCap 16) plus SocialReceived/SocialSent/LastPeer/LastPeerHash/PendingFrom; notice of a social item deliberates to closed `write-message` effect (`KindName:"reply"`, `To` peer) writing a templated JSON envelope to `world/social/outbox/<id>.json`; carry Type/To through `EffectPlanned`/`EffectDone` and boot recovery (legacy empty Type stays journal); `buddy social` lists or queues messages; self/narrative surface interactions; message text/preview never logged or echoed
+- **Consequences**: peers/provenance/counters are replay-stable/snapshot-safe/COW-cloned; effect allowlist becomes exactly two confined local types (journal, social outbox) with component-wise safe dirs; ConfigHash unchanged; full suite/fuzz/CLI end-to-end green; broader persistent state and LLM think stay deferred

@@ -50,6 +50,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		s.JournalRefs = c.JournalRefs
 		s.Goals = c.Goals
 		s.LastDreamRefs = c.LastDreamRefs
+		s.Peers = c.Peers
 		cloned = true
 	}
 	var emitted []Event
@@ -65,6 +66,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 	type noticeCandidate struct {
 		hash string
 		sal  float64
+		from string
 	}
 	var noticed []noticeCandidate
 	applyTopNotice := func() {
@@ -84,6 +86,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		}
 		if s.PendingNotice == "" {
 			s.PendingNotice = pick.hash
+			s.PendingFrom = pick.from
 			s.LastNoticed = pick.hash
 			for _, c := range noticed[1:] {
 				emit(NovelIgnored{Hash: c.hash, Salience: c.sal})
@@ -120,6 +123,17 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 			if e.Classification == "sensitive_unclassified" {
 				s.SensitiveIngest++
+			}
+			from := ""
+			if e.Source == "social" {
+				// Social interaction record: only sanitized peer metadata and counts
+				// persist; message text/preview never enters the log or state (P9).
+				from = NormalizePeer(e.From)
+				ensureClone()
+				s.SocialReceived++
+				s.LastPeer = from
+				s.LastPeerHash = e.Hash
+				s.recordPeerReceived(from, s.TickCount)
 			}
 			if e.IsNovel {
 				ensureClone() // Seen/SeenOrder are mutated below based on seenBefore
@@ -164,7 +178,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// candidates for topItem; the argmax novelty (tie -> oldest) is chosen
 				// at the Tick, not the last one seen.
 				if !seenBefore && sal >= s.noticeThreshold(cfg) {
-					noticed = append(noticed, noticeCandidate{hash: e.Hash, sal: sal})
+					noticed = append(noticed, noticeCandidate{hash: e.Hash, sal: sal, from: from})
 				} else {
 					emit(NovelIgnored{Hash: e.Hash, Salience: sal})
 				}
@@ -221,10 +235,19 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.enterHalt()
 			}
 			if e.OK {
-				s.JournalCount++
-				s.JournalRefs = append(s.JournalRefs, Ref{Hash: e.Hash, Seq: s.TickCount})
-				if len(s.JournalRefs) > journalRefCap {
-					s.JournalRefs = s.JournalRefs[len(s.JournalRefs)-journalRefCap:]
+				if e.Type == "write-message" {
+					// Social reply succeeded: count sent interaction and peer reply; it
+					// is not a journal effect (JournalRefs/JournalCount unaffected).
+					s.SocialSent++
+					if e.To != "" {
+						s.recordPeerSent(NormalizePeer(e.To))
+					}
+				} else {
+					s.JournalCount++
+					s.JournalRefs = append(s.JournalRefs, Ref{Hash: e.Hash, Seq: s.TickCount})
+					if len(s.JournalRefs) > journalRefCap {
+						s.JournalRefs = s.JournalRefs[len(s.JournalRefs)-journalRefCap:]
+					}
 				}
 				s.IdleTicks = 0
 				s.IdleSeconds = 0
@@ -269,6 +292,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			if s.CommitmentActive && s.Mode == ModeAwake && s.AwakeSeconds >= s.CommitmentDeadlineS {
 				if s.CommitmentAction == ActionNoticed && s.PendingNotice == s.CommitmentTarget {
 					s.PendingNotice = ""
+					s.PendingFrom = ""
 				}
 				emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: "deadline"})
 			}
@@ -593,8 +617,13 @@ func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg conf
 func (s *State) deliberate(cfg config.Config, nowMs int64) (Action, *EffectRequested) {
 	if s.PendingNotice != "" {
 		hash := s.PendingNotice
+		from := s.PendingFrom
 		s.PendingNotice = ""
+		s.PendingFrom = ""
 		s.LastNovelTsMs = nowMs
+		if from != "" {
+			return ActionNoticed, &EffectRequested{ID: s.effectID(nowMs, "reply:"+hash), Type: "write-message", KindName: "reply", To: from}
+		}
 		return ActionNoticed, &EffectRequested{ID: s.effectID(nowMs, hash), Type: "write-journal", KindName: "noticed"}
 	}
 	if s.idlePastWindow(cfg) {

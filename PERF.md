@@ -75,6 +75,19 @@ parity tests). The C kernel is a Tier-C portability/parity core, not a speed
 win at per-tick call counts; batching would require a tick-level C entrypoint
 (recorded as a future optimization).
 
+### Social channel steady-state tick (Run 42)
+
+The optional social channel adds one `os.ReadDir(world/social/inbox)` per
+non-degraded tick only when that directory exists; when absent `Sense` returns
+quietly without a read. `TestPerceiveSteadyStateBudgetGate` (200 unchanged inbox
+files + empty social channel):
+
+- **Before (Run 35 gate):** p99 ~0.63 ms, worst ~0.63 ms, stalls 0, trips 0.
+- **After (Run 42):** p50 0 s, p99 546.5 µs, worst 582.8 µs over 50 ticks,
+  stalls 0, budget trips 0 (gate budget 100 ms).
+
+Within run-to-run noise and far inside the tick budget; no regression.
+
 ## AppendGroup + fsync (Run 35)
 
 `BenchmarkAppendGroupFsync` (one record per fsynced group, temp SSD):

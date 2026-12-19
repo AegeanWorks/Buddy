@@ -20,13 +20,19 @@ func fuzzEvents(data []byte) []core.Event {
 		b := data[i+2]
 		c := data[i+3]
 		id := fmt.Sprintf("e-%016x", b&0x7f)
-		switch data[i] % 19 {
+		switch data[i] % 21 {
 		case 0:
 			evs = append(evs, core.Genesis{OrganismID: fmt.Sprintf("g%d", a%10), SoftIdentity: "fuzz"})
 		case 1:
 			evs = append(evs, core.Tick{Ts: a * 1000, Dt: (int64(b%4) - 1) * 1000 * int64(1e6)})
 		case 2:
-			evs = append(evs, core.Perceived{Hash: fmt.Sprintf("h%d", a%16), IsNovel: b&1 == 1, Classification: map[bool]string{true: "sensitive_unclassified", false: ""}[c&1 == 1]})
+			src, from := "inbox", ""
+			if c&1 == 1 {
+				src, from = "social", fmt.Sprintf("peer-%d", a%5)
+			} else if c&2 == 1 {
+				src, from = "social", "../bad id"
+			}
+			evs = append(evs, core.Perceived{Source: src, From: from, Hash: fmt.Sprintf("h%d", a%16), IsNovel: b&1 == 1, Classification: map[bool]string{true: "sensitive_unclassified", false: ""}[c&4 == 4]})
 		case 3:
 			evs = append(evs, core.NovelIgnored{Hash: fmt.Sprintf("h%d", a%16), Salience: float64(b%10) / 10})
 		case 4:
@@ -63,6 +69,10 @@ func fuzzEvents(data []byte) []core.Event {
 			evs = append(evs, core.GoalRetired{ID: fmt.Sprintf("g-%d", a%8)})
 		case 18:
 			evs = append(evs, core.Dreamed{Ts: a, Refs: []core.Ref{{Hash: fmt.Sprintf("h%d", a%8), Seq: uint64(b)}}})
+		case 19:
+			evs = append(evs, core.EffectDone{ID: id, OK: b&1 == 0, Hash: "mh", Type: "write-message", To: fmt.Sprintf("peer-%d", a%5)})
+		case 20:
+			evs = append(evs, core.EffectRequested{ID: id, Type: "write-message", KindName: "reply", To: fmt.Sprintf("peer-%d", a%5)})
 		}
 	}
 	return evs
@@ -108,6 +118,15 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 	}
 	if !core.StageValid(st.Stage) {
 		t.Fatalf("invalid hierarchical stage %q", st.Stage)
+	}
+	if len(st.Peers) > core.PeerCap {
+		t.Fatalf("peers unbounded: %d > %d", len(st.Peers), core.PeerCap)
+	}
+	if st.PendingNotice == "" && st.PendingFrom != "" {
+		t.Fatalf("stale PendingFrom %q without pending notice", st.PendingFrom)
+	}
+	if st.PendingFrom != "" && !core.ValidPeerID(st.PendingFrom) {
+		t.Fatalf("invalid PendingFrom %q", st.PendingFrom)
 	}
 }
 

@@ -58,6 +58,10 @@ type Facts struct {
 	LastDreamRefs []core.Ref
 
 	Stage string
+
+	Peers          []core.Peer
+	SocialReceived uint64
+	SocialSent     uint64
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -116,6 +120,10 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		LastDreamRefs: append([]core.Ref(nil), st.LastDreamRefs...),
 
 		Stage: st.Stage,
+
+		Peers:          append([]core.Peer(nil), st.Peers...),
+		SocialReceived: st.SocialReceived,
+		SocialSent:     st.SocialSent,
 	}
 	return f
 }
@@ -175,6 +183,10 @@ func Render(f Facts, cfg config.Config) string {
 	if f.Dreams > 0 {
 		fmt.Fprintf(&b, "  dream: %d dream episode(s) while asleep; last recombined %d memory ref(s)\n",
 			f.Dreams, len(f.LastDreamRefs))
+	}
+	if len(f.Peers) > 0 || f.SocialReceived > 0 || f.SocialSent > 0 {
+		fmt.Fprintf(&b, "  social: %d peer(s), received %d, sent %d\n",
+			len(f.Peers), f.SocialReceived, f.SocialSent)
 	}
 	return b.String()
 }

@@ -77,6 +77,7 @@ Idle with an empty inbox long enough and it self-initiates:
 | `self` | the deterministic self-record + forward forecast (no LLM) |
 | `narrative` | citation-backed self-story: every claim cites a log `seq` |
 | `goal` | list / add / retire persistent operator goals (`-add`, `-retire`, `-id`, `-mutability`) |
+| `social` | list bounded peer records / queue an incoming peer message (`-from`, `-text`) |
 | `recall` | rank world journal/notes/goals by recency + substring + vector similarity (`-q`, `-n`) |
 | `simulate` | run N ticks with the real runner + fake clock (journals actually written) |
 | `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE; also the drive-ablation gate (each drive must change the action mix); add `-log` to measure a real run from `-dir`'s log |
@@ -129,7 +130,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–41):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–42):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -171,10 +172,14 @@ Buddy/
   `internal/hierarchy` + folded `State.Stage` life-stage tree: awake exploring/attending,
   asleep resting/dreaming, halted waiting, dead; Run 40), and the C kernel (native `kernel.c`
   scalar math under `internal/ckernel`, cgo backend with pure-Go parity fallback when
-  `CGO_ENABLED=0`, wired through drives/attention; Run 41).
+  `CGO_ENABLED=0`, wired through drives/attention; Run 41), and C-tier social (optional
+  `world/social/inbox` peer channel with filename sender provenance normalized to safe ids,
+  bounded `State.Peers` (cap 16) + received/sent counters, closed templated `write-message`
+  reply effect to `world/social/outbox/`, `buddy social` queue/list, narrative/self surfaces;
+  message text/preview is never logged; Run 42).
 - **Deferred by trigger (per plan):** LLM `think` (needs a model); remaining C-tier measured-need
-  items (social, broader persistent state) and the documented max-halt watchdog deviation are
-  not triggered yet.
+  item (broader persistent state) and the documented max-halt watchdog deviation are not
+  triggered yet.
 
 ## Invariants (tested)
 
@@ -183,8 +188,10 @@ Buddy/
   `PredictionChecked` is a log-only audit record, exempt by design).
 - **Purity gate** — `core/` may not import `os/net/time/math/rand/...`; helpers may not import core.
 - **Corruption** — a `seq` gap or hash mismatch is detected on open.
-- **Sandbox** — inbox reads refuse escapes/symlinks; journal writes confined to `world/journal/`.
-- **Idempotent effect** — a journal whose hash already matches is not rewritten.
+- **Sandbox** — inbox/social reads refuse escapes/symlinks; journal and message-outbox writes
+  confined to `world/journal/` and `world/social/outbox/`, with missing/unsafe optional social
+  channel handling and path-component confinement.
+- **Idempotent effect** — a journal/message whose hash already matches is not rewritten.
 - **Aliveness** — `corpse-check` fails a dead and a metronome build, passes the live one,
   and rejects periodic/coma traces (autocorrelation, spectral peakiness, identical-template
   runs, 5-min awake gaps, repeated journal content hashes) plus minutes-late or never

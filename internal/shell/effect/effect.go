@@ -1,6 +1,10 @@
-// Package effect interprets closed EffectRequested values. v1 has exactly one:
-// write-journal. It is idempotent (filename derived from the effect ID, atomic
-// same-bytes write) and confined to world/journal/.
+// Package effect interprets closed EffectRequested values. The allowlist is
+// exactly two local, sandboxed effects:
+//   - write-journal: idempotent world/journal/<id>.md (noticed/self journals)
+//   - write-message: idempotent world/social/outbox/<id>.json (templated peer reply)
+//
+// Both are idempotent (filename derived from the effect ID, atomic same-bytes
+// write) and confined under the world; egress delivery is rejected.
 package effect
 
 import (
@@ -48,10 +52,17 @@ func IsDenied(err error) bool {
 }
 
 // checkRequest validates the closed request at the sink as well (defence in depth):
-// only the allowlisted type and a server-generated hex ID are accepted, so a
-// crafted ID cannot influence the filename or path.
+// only the allowlisted types and a server-generated hex ID are accepted, so a
+// crafted ID cannot influence the filename or path. write-message additionally
+// requires a valid peer target (it flows into the rendered envelope only).
 func checkRequest(req core.EffectRequested) error {
-	if req.Type != "write-journal" {
+	switch req.Type {
+	case "write-journal":
+	case "write-message":
+		if !core.ValidPeerID(req.To) {
+			return deny(fmt.Sprintf("invalid message target %q", req.To))
+		}
+	default:
 		return deny(fmt.Sprintf("effect type %q not allowlisted", req.Type))
 	}
 	if !idRe.MatchString(req.ID) {
@@ -60,99 +71,133 @@ func checkRequest(req core.EffectRequested) error {
 	return nil
 }
 
-// journalDir resolves world/journal and refuses it if it is not a real directory
-// confined under the world (a junction/symlink could redirect writes outside).
-func (e *Effector) journalDir() (string, error) {
-	dir := filepath.Join(e.world, "journal")
-	// Lstat first: never create anything if the path already exists (it may be a
-	// symlink/junction that must be rejected, not followed).
-	if _, err := os.Lstat(dir); err != nil {
+// safeDir resolves a confined directory under the world, creating missing path
+// components one at a time and refusing any link/junction escape at every step.
+// Returns the RESOLVED directory so later joins/writes use the path actually
+// validated, not a lexical path that could be swapped to a link.
+func (e *Effector) safeDir(parts ...string) (string, error) {
+	cleanWorld := filepath.Clean(e.world)
+	if _, err := os.Lstat(cleanWorld); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if mkErr := os.MkdirAll(cleanWorld, 0o700); mkErr != nil {
+			return "", mkErr
+		}
+	}
+	root, err := filepath.EvalSymlinks(cleanWorld)
+	if err != nil {
+		return "", err
+	}
+	cur := root
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, `/\`) {
+			return "", deny(fmt.Sprintf("invalid directory component %q", part))
+		}
+		next := filepath.Join(cur, part)
+		if _, err := os.Lstat(next); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+			if mkErr := os.Mkdir(next, 0o700); mkErr != nil {
+				return "", mkErr
+			}
+			if pd, perr := os.Open(cur); perr == nil {
+				_ = pd.Sync()
+				_ = pd.Close()
+			}
+		}
+		li, err := os.Lstat(next)
+		if err != nil {
 			return "", err
 		}
-		// Make the new directory entry durable (best effort).
-		if pd, perr := os.Open(filepath.Dir(dir)); perr == nil {
-			_ = pd.Sync()
-			_ = pd.Close()
+		if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
+			return "", deny(fmt.Sprintf("directory %s is not a plain directory", next))
 		}
+		resolved, err := filepath.EvalSymlinks(next)
+		if err != nil {
+			return "", err
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return "", deny(fmt.Sprintf("directory escapes world: %s", resolved))
+		}
+		cur = resolved
 	}
-	li, err := os.Lstat(dir)
+	return cur, nil
+}
+
+// target resolves the confined directory and filename for an effect request.
+func (e *Effector) target(req core.EffectRequested) (dir, name string, err error) {
+	if err := checkRequest(req); err != nil {
+		return "", "", err
+	}
+	switch req.Type {
+	case "write-message":
+		dir, err = e.safeDir("social", "outbox")
+		name = req.ID + ".json"
+	default:
+		dir, err = e.safeDir("journal")
+		name = req.ID + ".md"
+	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
-		return "", deny(fmt.Sprintf("journal dir %s is not a plain directory", dir))
-	}
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", err
-	}
-	root, err := filepath.EvalSymlinks(filepath.Clean(e.world))
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(root, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", deny(fmt.Sprintf("journal dir escapes world: %s", resolved))
-	}
-	// Return the RESOLVED directory so later joins/writes use the path that was
-	// actually validated, not a lexical path that could be swapped to a link.
-	return resolved, nil
+	return dir, name, nil
 }
 
 // Plan resolves and logs the target for an EffectRequested (shell-owned path),
-// confining it to world/journal/. Returns the planned path and content hash.
+// confining it under the effect's world directory. Returns the planned path,
+// content hash, and target metadata carried for crash recovery.
 func (e *Effector) Plan(req core.EffectRequested, body string) (core.EffectPlanned, error) {
-	if err := checkRequest(req); err != nil {
-		return core.EffectPlanned{}, err
-	}
-	dir, err := e.journalDir()
+	dir, name, err := e.target(req)
 	if err != nil {
 		return core.EffectPlanned{}, err
 	}
-	name := req.ID + ".md"
 	path := filepath.Join(dir, name)
 	if rel, err := filepath.Rel(dir, filepath.Clean(path)); err != nil || rel == ".." || strings.ContainsAny(rel, `/\`) {
-		return core.EffectPlanned{}, deny(fmt.Sprintf("journal path escapes sandbox: %s", path))
+		return core.EffectPlanned{}, deny(fmt.Sprintf("effect path escapes sandbox: %s", path))
 	}
 	sum := sha256.Sum256([]byte(body))
-	return core.EffectPlanned{ID: req.ID, Type: req.Type, Path: path, ContentHash: hex.EncodeToString(sum[:])}, nil
+	return core.EffectPlanned{
+		ID:          req.ID,
+		Type:        req.Type,
+		Path:        path,
+		ContentHash: hex.EncodeToString(sum[:]),
+		To:          req.To,
+	}, nil
 }
 
-// Run writes the planned journal atomically. Idempotent: if the file already
+// Run writes the planned artifact atomically. Idempotent: if the file already
 // exists with the expected content hash, it is treated as success. The temp file
-// is fsynced before the rename so a crash cannot leave an empty/partial journal.
+// is fsynced before the rename so a crash cannot leave an empty/partial artifact.
 func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body string) Result {
 	if err := checkRequest(req); err != nil {
 		return Result{OK: false, Denied: true, Path: plan.Path, Reason: err.Error()}
 	}
-	dir, err := e.journalDir()
+	dir, name, err := e.target(req)
 	if err != nil {
 		return Result{OK: false, Denied: IsDenied(err), Path: plan.Path, Reason: err.Error()}
 	}
 	if rel, err := filepath.Rel(dir, filepath.Clean(plan.Path)); err != nil || rel == ".." || strings.ContainsAny(rel, `/\`) {
-		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan path outside journal dir"}
+		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan path outside effect dir"}
 	}
 	// Cross-validate the plan against the request and body: a tampered plan (e.g.
 	// decoded from the log at boot) must not point at another effect's file or
 	// fake idempotency with a foreign hash.
-	wantName := req.ID + ".md"
 	bodySum := sha256.Sum256([]byte(body))
 	wantHash := hex.EncodeToString(bodySum[:])
-	if plan.ID != req.ID || plan.Type != req.Type || filepath.Clean(plan.Path) != filepath.Join(dir, wantName) {
+	if plan.ID != req.ID || plan.Type != req.Type || plan.To != req.To || filepath.Clean(plan.Path) != filepath.Join(dir, name) {
 		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan does not match request"}
 	}
 	if plan.ContentHash != wantHash {
 		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan content hash does not match body"}
 	}
 	// Inspect the leaf before reading: os.ReadFile follows symlinks, so a planted
-	// link at world/journal/<id>.md must not be trusted as the existing journal.
+	// link at the artifact path must not be trusted as the existing artifact.
 	if fl, lerr := os.Lstat(plan.Path); lerr == nil {
 		if fl.Mode()&os.ModeSymlink != 0 || !fl.Mode().IsRegular() || hasMultipleLinks(plan.Path) {
-			return Result{OK: false, Path: plan.Path, Denied: true, Reason: "journal path is a link, not a plain file"}
+			return Result{OK: false, Path: plan.Path, Denied: true, Reason: "effect path is a link, not a plain file"}
 		}
 		existing, rerr := os.ReadFile(plan.Path)
 		if rerr != nil {
@@ -162,8 +207,8 @@ func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body s
 		if hex.EncodeToString(sum[:]) == plan.ContentHash {
 			return Result{OK: true, Path: plan.Path, Hash: plan.ContentHash}
 		}
-		// Existing content differs: never silently overwrite another journal.
-		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "journal conflict: existing content differs"}
+		// Existing content differs: never silently overwrite another artifact.
+		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "effect conflict: existing content differs"}
 	} else if !errors.Is(lerr, os.ErrNotExist) {
 		return Result{OK: false, Path: plan.Path, Reason: "stat existing: " + lerr.Error()}
 	}

@@ -28,8 +28,11 @@ type fileSig struct {
 
 type Perceiver struct {
 	world    string
+	subdir   string // relative channel dir (e.g. "inbox", "social/inbox")
+	source   string // Perceived.Source label ("inbox" or "social")
+	optional bool   // missing channel dir is quiet (social); unsafe is still fail-closed
 	cfg      config.Config
-	root     string             // resolved inbox root (EvalSymlinks once)
+	root     string             // resolved channel root (EvalSymlinks once)
 	sig      map[string]fileSig // name -> metadata signature when last hashed
 	lastHash map[string]string  // name -> last emitted hash
 	buf      []byte
@@ -46,29 +49,48 @@ var errTooLarge = errors.New("file exceeds max bytes per file")
 var errParseBudget = errors.New("file exceeds parse_ms budget")
 
 func New(world string, cfg config.Config) *Perceiver {
-	inbox := filepath.Join(world, "inbox")
-	root := ""
-	// Refuse a linked inbox root: it must be a real directory inside the world
-	// (otherwise replacing world/inbox redirects perception elsewhere). POSIX
-	// symlinks are caught by ModeSymlink; on Windows a junction reports
-	// non-directory in Lstat, so the !IsDir clause rejects it too.
-	if li, err := os.Lstat(inbox); err == nil && li.Mode()&os.ModeSymlink == 0 && li.IsDir() {
-		if r, err := filepath.EvalSymlinks(inbox); err == nil {
-			if w, werr := filepath.EvalSymlinks(world); werr == nil {
-				if rel, rerr := filepath.Rel(w, r); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-					root = r
-				}
-			}
-		}
-	}
+	return newChannel(world, cfg, "inbox", "inbox", false)
+}
+
+// NewSocial senses world/social/inbox for peer messages. The channel is
+// optional (a missing directory is quiet), while a linked/non-directory channel
+// still fails closed with HaltPerceive. Sender provenance comes from the
+// filename prefix before "__" and is sanitized by core.NormalizePeer.
+func NewSocial(world string, cfg config.Config) *Perceiver {
+	return newChannel(world, cfg, filepath.Join("social", "inbox"), "social", true)
+}
+
+func newChannel(world string, cfg config.Config, subdir, source string, optional bool) *Perceiver {
 	return &Perceiver{
 		world:    world,
+		subdir:   subdir,
+		source:   source,
+		optional: optional,
 		cfg:      cfg,
-		root:     root,
+		root:     resolveChannelRoot(world, filepath.Join(world, subdir)),
 		sig:      map[string]fileSig{},
 		lastHash: map[string]string{},
 		buf:      make([]byte, 32*1024),
 	}
+}
+
+// resolveChannelRoot resolves a channel directory confined under the resolved
+// world; returns "" when the channel is missing or a link/junction/non-directory.
+func resolveChannelRoot(world, dir string) string {
+	// Refuse a linked inbox root: it must be a real directory inside the world
+	// (otherwise replacing world/inbox redirects perception elsewhere). POSIX
+	// symlinks are caught by ModeSymlink; on Windows a junction reports
+	// non-directory in Lstat, so the !IsDir clause rejects it too.
+	if li, err := os.Lstat(dir); err == nil && li.Mode()&os.ModeSymlink == 0 && li.IsDir() {
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			if w, werr := filepath.EvalSymlinks(world); werr == nil {
+				if rel, rerr := filepath.Rel(w, r); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+					return r
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // Sense returns Perceived events for new/changed inbox files. It is stat-first:
@@ -78,18 +100,40 @@ func New(world string, cfg config.Config) *Perceiver {
 // of entries EXAMINED (not just emitted), so a large inbox cannot make a tick
 // hash unboundedly; listing cost (os.ReadDir + the reap set) is still O(inbox).
 func (p *Perceiver) Sense() []core.Event {
-	inbox := filepath.Join(p.world, "inbox")
+	inbox := filepath.Join(p.world, p.subdir)
 	if p.cfg.FilesPerScan < 1 {
 		return nil
 	}
 	if p.root == "" {
-		// Inbox missing or a link/junction (refused by New): fail closed with a
-		// visible halt instead of silently ticking blind.
-		return []core.Event{core.Halted{Reason: core.HaltPerceive}}
+		if !p.optional {
+			// Inbox missing or a link/junction (refused by New): fail closed with a
+			// visible halt instead of silently ticking blind.
+			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
+		}
+		// Optional channel: missing directory is quiet; a link/non-directory that
+		// exists is refused (fail closed) rather than silently read.
+		if li, err := os.Lstat(inbox); err == nil {
+			if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
+				return []core.Event{core.Halted{Reason: core.HaltPerceive}}
+			}
+			r := resolveChannelRoot(p.world, inbox)
+			if r == "" {
+				return []core.Event{core.Halted{Reason: core.HaltPerceive}}
+			}
+			p.root = r
+		} else if os.IsNotExist(err) {
+			return nil
+		} else {
+			return nil // transient I/O error: retry next tick
+		}
 	}
 	entries, err := os.ReadDir(inbox)
 	if err != nil {
 		if os.IsNotExist(err) {
+			if p.optional {
+				p.root = ""
+				return nil
+			}
 			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
 		}
 		return nil // transient I/O error: retry next tick
@@ -187,7 +231,10 @@ func (p *Perceiver) Sense() []core.Event {
 			continue // metadata changed, content identical: nothing new to report
 		}
 		p.lastHash[name] = h
-		ev := core.Perceived{Source: "inbox", Hash: h, Size: info.Size(), IsNovel: true, Preview: preview}
+		ev := core.Perceived{Source: p.source, Hash: h, Size: info.Size(), IsNovel: true, Preview: preview}
+		if p.source == "social" {
+			ev.From = socialSender(name)
+		}
 		if sensitive {
 			ev.Classification = "sensitive_unclassified"
 		}
@@ -209,6 +256,15 @@ func (p *Perceiver) Sense() []core.Event {
 		}
 	}
 	return out
+}
+
+// socialSender extracts the peer provenance from a social inbox filename
+// "<peer>__<rest>"; malformed or invalid prefixes normalize to "unknown".
+func socialSender(name string) string {
+	if i := strings.Index(name, "__"); i > 0 {
+		return core.NormalizePeer(name[:i])
+	}
+	return core.NormalizePeer("")
 }
 
 // confine resolves name within root and refuses escapes, symlinks, junctions, and

@@ -16,7 +16,10 @@ type Tick struct {
 }
 
 type Perceived struct {
-	Source  string `json:"source"`
+	Source string `json:"source"`
+	// From is the sanitized peer id for Source=="social" messages; empty for
+	// inbox files. It is untrusted metadata (filename prefix), never control.
+	From    string `json:"from,omitempty"`
 	Hash    string `json:"hash"`
 	Size    int64  `json:"size"`
 	IsNovel bool   `json:"is_novel"`
@@ -37,6 +40,8 @@ type EffectRequested struct {
 	Type     string        `json:"type"`
 	KindName string        `json:"kind"`
 	Delivery DeliveryClass `json:"delivery,omitempty"`
+	// To is the sanitized peer id for write-message effects (empty otherwise).
+	To string `json:"to,omitempty"`
 }
 
 type EffectPlanned struct {
@@ -44,6 +49,9 @@ type EffectPlanned struct {
 	Type        string `json:"type"`
 	Path        string `json:"path"`
 	ContentHash string `json:"content_hash"`
+	// To carries the peer id through boot orphan reconciliation for recovered
+	// write-message effects.
+	To string `json:"to,omitempty"`
 }
 
 type EffectDone struct {
@@ -52,6 +60,10 @@ type EffectDone struct {
 	Path   string `json:"path"`
 	Hash   string `json:"hash"`
 	Reason string `json:"reason"`
+	// Type distinguishes write-journal (default when empty, legacy records) from
+	// write-message; To carries the peer id so sent counts replay deterministically.
+	Type string `json:"type,omitempty"`
+	To   string `json:"to,omitempty"`
 }
 
 // EffectStarted marks the launch of an async effect (delivery class Async)

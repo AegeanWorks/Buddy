@@ -25,7 +25,13 @@ func New(cfg config.Config, now time.Time) *Governor {
 // Allow sanctions an effect, enforcing effects-per-minute. A non-nil error vetoes
 // the effect (the runner turns that into a logged Halt).
 func (g *Governor) Allow(req core.EffectRequested, now time.Time) error {
-	if req.Type != "write-journal" {
+	switch req.Type {
+	case "write-journal":
+	case "write-message":
+		if !core.ValidPeerID(req.To) {
+			return fmt.Errorf("invalid message target %q", req.To)
+		}
+	default:
 		return fmt.Errorf("effect type %q not allowlisted", req.Type)
 	}
 	switch req.Delivery {

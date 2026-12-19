@@ -100,6 +100,9 @@ type State struct {
 	LastNoticed   string `json:"last_noticed"`
 	LastNovelTsMs int64  `json:"last_novel_ts_ms"`
 	PendingNotice string `json:"pending_notice"`
+	// PendingFrom is the social peer id for a pending notice from Source=="social"
+	// (empty for inbox items); it selects write-message when deliberated.
+	PendingFrom string `json:"pending_from,omitempty"`
 
 	Seen      map[string]uint64 `json:"seen"`
 	SeenOrder []string          `json:"seen_order"`
@@ -190,7 +193,24 @@ type State struct {
 	// "awake.exploring", "asleep.dreaming", "halted.waiting", "dead".
 	Stage string `json:"stage,omitempty"`
 
+	// C-tier social: bounded peer table (metadata only, no message text) and
+	// inbound/outbound interaction counters. LastPeer/LastPeerHash record the most
+	// recent inbound message for provenance.
+	Peers          []Peer `json:"peers,omitempty"`
+	SocialReceived uint64 `json:"social_received,omitempty"`
+	SocialSent     uint64 `json:"social_sent,omitempty"`
+	LastPeer       string `json:"last_peer,omitempty"`
+	LastPeerHash   string `json:"last_peer_hash,omitempty"`
+
 	Dead bool `json:"dead"`
+}
+
+// Peer is one remembered social interlocutor (bounded by PeerCap).
+type Peer struct {
+	ID       string `json:"id"`
+	Received uint64 `json:"received"`
+	Sent     uint64 `json:"sent"`
+	LastSeq  uint64 `json:"last_seq,omitempty"`
 }
 
 func NewState() State {
@@ -235,6 +255,9 @@ func (s State) Clone() State {
 	}
 	if s.LastDreamRefs != nil {
 		c.LastDreamRefs = append([]Ref(nil), s.LastDreamRefs...)
+	}
+	if s.Peers != nil {
+		c.Peers = append([]Peer(nil), s.Peers...)
 	}
 	return c
 }

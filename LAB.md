@@ -1128,3 +1128,46 @@ implementation, selectable at build time, with exact parity guarantees.
   future optimization.
 - **C-tier remaining:** social and broader persistent-state semantics. LLM
   `think` remains deferred by request.
+
+## Run 42 - C-tier social (peer messages, bounded peers, templated outbox replies)
+
+Fifth C-tier slice: a local, untrusted peer-message channel with provenance
+and bounded social memory, folded cleanly through the reducer and log.
+
+- **Social channel (`world/social/inbox`):** `perceive.NewSocial` scans
+  optional peer messages using the same stat-first/caps/redaction machinery.
+  A missing directory is quiet; a linked/non-directory channel still fails
+  closed with `Halted{perceive}`. Filenames use `<peer>__<id>.txt`; sender
+  provenance is the prefix normalized through `core.ValidPeerID` /
+  `NormalizePeer` (valid lowercase/digits/_- <=32 chars, otherwise `"unknown"`).
+  `Perceived` gains `Source:"social"` + `From`; preview remains memory-only.
+- **Folded social state:** `State.Peers` (bounded `PeerCap=16`, oldest evicted,
+  COW-cloned), `SocialReceived`, `SocialSent`, `LastPeer`, `LastPeerHash`, and
+  `PendingFrom` for a pending social notice. `Perceived{Source:"social"}` counts
+  the interaction and peer metadata only; message text/preview never enters
+  state, events, or envelopes (P9).
+- **Reply flow (`write-message`):** noticing a social item selects the closed
+  effect `write-message` (`KindName:"reply"`, target `To` = peer id) instead of
+  `write-journal`; the runner renders a templated JSON envelope (`from`, `to`,
+  `kind:"reply-notice"`, `ref_hash`, `ts`) with no perceived content. The
+  effect package now allows exactly `write-journal` (world/journal) and
+  `write-message` (world/social/outbox), with component-wise safe directory
+  confinement and idempotent atomic writes. `EffectDone` carries `Type`/`To`
+  (legacy empty Type stays journal); boot recovery propagates `Type`/`To` from
+  `EffectPlanned` so recovered replies fold as social sends, not journals.
+- **Operator surface:** `buddy social` lists folded peers/counters or queues a
+  message with `-from`/`-text` into `world/social/inbox` (validated sender,
+  control-char/size checks, hash-named idempotent file); `init` creates
+  `world/social/inbox` and `world/social/outbox`; `self` renders a social
+  summary and `narrative` cites received messages and reply completions without
+  counting replies as journals.
+- **Tests:** social reducer/reply/peer-cap/invalid-sender/deadline/codec tests,
+  social perceive provenance/lazy-dir/symlink fail-closed, write-message
+  confinement/idempotency/tamper/linked-dir tests, boot metadata propagation,
+  narrative/self surfaces, CLI queue+simulate end-to-end (reply envelope checked,
+  no perceived text echoed), fuzz peer-cap/pending invariants, snapshot peers,
+  codec round-trips; full suite green; gates recorded.
+- **Perf logged (PERF.md):** optional social steady-state gate p99 546.5µs /
+  worst 582.8µs (vs prior ~0.63 ms, within noise; budget 100 ms).
+- **C-tier remaining:** broader persistent-state semantics. LLM `think` remains
+  deferred by request.

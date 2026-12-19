@@ -1,17 +1,14 @@
 {
   "active_task": {
-    "active_phase": 5,
-    "completed_at": 1797663430.01871,
-    "completed_head": "f2083c4cdb172315bb78eaf32474ea269b746d6f",
-    "completed_tree": "c9464d8b5c248450380f668c3d91dbefe25e4cf3",
+    "active_phase": 4,
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797670514.92371,
+    "lease_until": 1797671740.47106,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
-    "status": "completed",
-    "task_id": "buddy-c-tier-ckernel-2026-12-18",
-    "updated_at": 1797663314.92371,
+    "status": "in_progress",
+    "task_id": "buddy-c-tier-social-2026-12-18",
+    "updated_at": 1797664540.47106,
     "workspaces": [
       {
         "name": "buddy",
@@ -20,65 +17,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:async",
-      "description": "[1/1] Async effect delivery protocol: delivery classes, EffectStarted/OutcomeUnknown, reserve-lease reconcile, in-flight guard, crash-in-flight golden",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Async requests can plan, reserve a lease, log EffectStarted, run off-tick, and deliver EffectDone later without wedging ticks; crash reconciliation surfaces OutcomeUnknown/HaltUnknown for started/leased unverifiable artifacts with matching artifacts still recovered; leases refuse double execution and clear at boot.",
-        "mitigation": "Old payloads decode as inline default; production write-journal unchanged; egress class vetoed; in-flight guard blocks overlapping deliberation/rotation; tests cover lifecycle/replay, failure halt, lease conflict, boot crash-in-flight unknown vs recovered, lease ops, narrative/self surfaces",
-        "risks": "contract: new events/state fields/HaltUnknown/Delivery class on EffectRequested; dependency: none (stdlib); concurrency: worker goroutine + buffered asyncCh drained on later Tick; state: lease files under state/leases, rotation deferred while active, boot clears stale leases.",
-        "why": "Plan B1 reserved async lifecycle infrastructure (EffectStarted/OutcomeUnknown, reserve-lease-reconcile, crash-in-flight golden, delivery classes); the runner only supported inline write-journal and unknown outcomes were not representable."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "4108e70c1099dc51ad4bf3d5adcee6f5c455853f00783617277f1edbc3074dc9",
-      "status": "in_progress",
-      "task_id": "buddy-async-protocol-2026-12-18",
-      "timestamp": 1797639637.10092,
-      "timestamp_str": "2026-12-19 03:20:37",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:async",
-      "description": "[1/1] Implemented async protocol in core/safety/effect/runner/boot/bootrec/main + tests + LAB Run 37/README/ADR-016",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-async-protocol-2026-12-18",
-      "timestamp": 1797639637.2975,
-      "timestamp_str": "2026-12-19 03:20:37",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:async",
-      "checklists": "passed",
-      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-async-protocol-2026-12-18",
-      "timestamp": 1797639649.91742,
-      "timestamp_str": "2026-12-19 03:20:49",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
     {
       "agent": "t3:async",
       "delivery": {
@@ -399,6 +337,65 @@
       "task_id": "buddy-c-tier-ckernel-2026-12-18",
       "timestamp": 1797663430.01871,
       "timestamp_str": "2026-12-19 09:57:10"
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] C-tier social: optional peer channel, bounded peers, templated write-message replies, CLI/self/narrative surfaces",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Peer provenance + bounded social memory replay-stable/snapshot-safe; social notices produce templated local outbox replies with no perceived text echoed; operator CLI/list and self/narrative surfaces; no ConfigHash change.",
+        "mitigation": "Reducer COW/fuzz/snapshot/codec tests; perceive/effect/boot/CLI end-to-end tests with confinement and no-text-echo assertions; PERF gate measured and logged; full gates re-run",
+        "risks": "contract: Perceived.From, EffectRequested.To, EffectPlanned/Done Type+To, State social fields, new write-message effect, CLI social; dependency: stdlib only; concurrency: file atomic queues + state lock on CLI reads/writes; state: PeerCap 16 COW-cloned, preview/text never logged, confinement at nested social dirs; perf: optional social ReadDir logged.",
+        "why": "Plan C lists social; v1 had inbox files and only write-journal, with no peer provenance/memory or safe outbound reply path."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "5728090a2639384b54d06fce22958f3e5773d66a4d4c8b1122e8dd03ef12fcde",
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-social-2026-12-18",
+      "timestamp": 1797664446.10151,
+      "timestamp_str": "2026-12-19 10:14:06",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Implemented social channel/state/effect/CLI/narrative/self, tests, LAB Run 42, PERF note, README, ADR-021",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-social-2026-12-18",
+      "timestamp": 1797664447.88611,
+      "timestamp_str": "2026-12-19 10:14:07",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet); checklists: passed",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-social-2026-12-18",
+      "timestamp": 1797664540.47106,
+      "timestamp_str": "2026-12-19 10:15:40",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
     }
   ],
   "version": 1

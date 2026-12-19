@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -149,6 +150,8 @@ func main() {
 		err = doNarrative(args)
 	case "goal":
 		err = doGoal(args)
+	case "social":
+		err = doSocial(args)
 	case "recall":
 		err = doRecall(args)
 	case "-h", "--help", "help":
@@ -207,6 +210,7 @@ const usageText = `buddy <command> [flags]
   self       deterministic self-record + forward forecast
   narrative  citation-backed self-story
   goal       list / add / retire persistent operator goals (-add, -retire, -id, -mutability)
+  social     list peers / queue an incoming peer message (-from, -text)
   recall     rank memories by recency + substring + vector similarity (-q, -n)
   simulate   run N synthetic ticks (real runner, fake clock)
   corpse-check  liveness gate (live/dead/metronome + drive ablation); -log for a real run
@@ -295,7 +299,7 @@ func doInit(args []string) error {
 		return lerr
 	}
 	defer lock.Release()
-	for _, d := range []string{"inbox", "notes", "journal", "quarantine"} {
+	for _, d := range []string{"inbox", "notes", "journal", "quarantine", filepath.Join("social", "inbox"), filepath.Join("social", "outbox")} {
 		if err := os.MkdirAll(filepath.Join(p.world, d), 0o755); err != nil {
 			return err
 		}
@@ -1127,6 +1131,107 @@ func doGoal(args []string) error {
 	}
 	sess.Commit(nextSt)
 	fmt.Printf("goal retired %s\n", *retire)
+	return nil
+}
+
+func validateSocialText(s string) ([]byte, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, fmt.Errorf("message text must not be empty")
+	}
+	if len([]rune(s)) > 2000 {
+		return nil, fmt.Errorf("message text too long (max 2000 runes)")
+	}
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return nil, fmt.Errorf("message text must not contain control characters")
+		}
+	}
+	return []byte(s), nil
+}
+
+// doSocial lists folded peers or queues an incoming peer message into
+// world/social/inbox via the same untrusted file channel (filename
+// "<peer>__<hash>.txt"). Message content is never logged verbatim: perception
+// hashes it and carries only a memory-only preview, so P9 holds for social too.
+func doSocial(args []string) error {
+	fs := newFlagSet("social")
+	p := addPathFlags(fs)
+	from := fs.String("from", "operator", "sender peer id for -text")
+	text := fs.String("text", "", "queue an incoming peer message into world/social/inbox")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if *text == "" {
+		_, st, _, err := readModel(p)
+		if err != nil {
+			return err
+		}
+		if len(st.Peers) == 0 && st.SocialReceived == 0 && st.SocialSent == 0 {
+			fmt.Println("no peers")
+			return nil
+		}
+		fmt.Printf("social received=%d sent=%d last_peer=%s last_hash=%s\n",
+			st.SocialReceived, st.SocialSent, st.LastPeer, cliOneLine(st.LastPeerHash, 64))
+		for _, peer := range st.Peers {
+			fmt.Printf("%s\treceived=%d\tsent=%d\tlast_seq=%d\n", peer.ID, peer.Received, peer.Sent, peer.LastSeq)
+		}
+		return nil
+	}
+	if !core.ValidPeerID(*from) {
+		return usagef("invalid peer id %q (lowercase letters/digits/_-; 1..32 chars, starting alphanumeric)", *from)
+	}
+	body, err := validateSocialText(*text)
+	if err != nil {
+		return usagef("%v", err)
+	}
+	if err := requireInitialized(p); err != nil {
+		return err
+	}
+	dir := filepath.Join(p.world, "social", "inbox")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(body)
+	hash := hex.EncodeToString(sum[:])
+	name := fmt.Sprintf("%s__%s.txt", *from, hash[:12])
+	full := filepath.Join(dir, name)
+	if existing, rerr := os.ReadFile(full); rerr == nil {
+		if string(existing) == string(body) {
+			fmt.Printf("message already queued %s\n", full)
+			return nil
+		}
+		return fmt.Errorf("message file %s already exists with different content", full)
+	} else if !os.IsNotExist(rerr) {
+		return rerr
+	}
+	tmp, err := os.CreateTemp(dir, ".msg-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(body); err == nil {
+		err = tmp.Sync()
+	}
+	cerr := tmp.Close()
+	if err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, full); err != nil {
+		_ = os.Remove(tmpName)
+		if existing, rerr := os.ReadFile(full); rerr == nil && string(existing) == string(body) {
+			fmt.Printf("message already queued %s\n", full)
+			return nil
+		}
+		return err
+	}
+	fmt.Printf("message queued %s (from %s, hash %s)\n", full, *from, hash)
 	return nil
 }
 

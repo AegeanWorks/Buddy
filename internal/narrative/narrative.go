@@ -79,6 +79,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	// History — folded facts, citing the records that produced them.
 	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
 	var commitSeqs, keptSeqs, brokenSeqs, unknownOutSeqs, goalSeqs, dreamSeqs []uint64
+	var socialInSeqs, socialOutSeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
 	const appliedJournalCap = 256
@@ -98,7 +99,11 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 					appliedOrder = appliedOrder[1:]
 				}
 				if d.OK {
-					journalSeqs = append(journalSeqs, r.Seq)
+					if d.Type == "write-message" {
+						socialOutSeqs = append(socialOutSeqs, r.Seq)
+					} else {
+						journalSeqs = append(journalSeqs, r.Seq)
+					}
 				}
 			}
 		case core.Slept:
@@ -123,6 +128,10 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			goalSeqs = append(goalSeqs, r.Seq)
 		case core.Dreamed:
 			dreamSeqs = append(dreamSeqs, r.Seq)
+		case core.Perceived:
+			if r.Event.(core.Perceived).Source == "social" {
+				socialInSeqs = append(socialInSeqs, r.Seq)
+			}
 		}
 	}
 
@@ -217,6 +226,27 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			} else if len(goalSeqs) > 0 {
 				add(fmt.Sprintf("I hold no active goals; the last goal change is logged at seq %d.", latest), latest)
 			}
+		}
+	}
+	if len(socialInSeqs) > 0 || len(socialOutSeqs) > 0 || st.SocialReceived > 0 || st.SocialSent > 0 {
+		socialAll := append(append([]uint64{}, socialInSeqs...), socialOutSeqs...)
+		sort.Slice(socialAll, func(i, j int) bool { return socialAll[i] < socialAll[j] })
+		latest := uint64(0)
+		if len(socialAll) > 0 {
+			latest = socialAll[len(socialAll)-1]
+		} else if len(recs) > 0 {
+			latest = recs[len(recs)-1].Seq
+		}
+		received, sent := st.SocialReceived, st.SocialSent
+		if received == 0 {
+			received = uint64(len(socialInSeqs))
+		}
+		if sent == 0 {
+			sent = uint64(len(socialOutSeqs))
+		}
+		if latest > 0 {
+			add(fmt.Sprintf("I have received %d social message(s) and sent %d reply(ies); my latest interaction is logged at seq %d.",
+				received, sent, latest), socialAll...)
 		}
 	}
 
