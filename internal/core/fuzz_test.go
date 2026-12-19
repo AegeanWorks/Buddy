@@ -1,0 +1,123 @@
+package core_test
+
+import (
+	"fmt"
+	"math"
+	"reflect"
+	"testing"
+
+	"buddy/internal/config"
+	"buddy/internal/core"
+)
+
+func fuzzEvents(data []byte) []core.Event {
+	if len(data) > 2048 {
+		data = data[:2048]
+	}
+	evs := make([]core.Event, 0, 64)
+	for i := 0; i+3 < len(data) && len(evs) < 64; i += 4 {
+		a := int64(data[i+1])
+		b := data[i+2]
+		c := data[i+3]
+		id := fmt.Sprintf("e-%016x", b&0x7f)
+		switch data[i] % 16 {
+		case 0:
+			evs = append(evs, core.Genesis{OrganismID: fmt.Sprintf("g%d", a%10), SoftIdentity: "fuzz"})
+		case 1:
+			evs = append(evs, core.Tick{Ts: a * 1000, Dt: (int64(b%4) - 1) * 1000 * int64(1e6)})
+		case 2:
+			evs = append(evs, core.Perceived{Hash: fmt.Sprintf("h%d", a%16), IsNovel: b&1 == 1, Classification: map[bool]string{true: "sensitive_unclassified", false: ""}[c&1 == 1]})
+		case 3:
+			evs = append(evs, core.NovelIgnored{Hash: fmt.Sprintf("h%d", a%16), Salience: float64(b%10) / 10})
+		case 4:
+			kind := "noticed"
+			if b&1 == 1 {
+				kind = "self"
+			}
+			evs = append(evs, core.EffectRequested{ID: id, Type: "write-journal", KindName: kind})
+		case 5:
+			evs = append(evs, core.EffectDone{ID: id, OK: b&1 == 0, Hash: "jh"})
+		case 6:
+			evs = append(evs, core.Wake{Cause: core.Cause(b % 2)})
+		case 7:
+			evs = append(evs, core.Slept{Energy: float64(b%10) / 10})
+		case 8:
+			evs = append(evs, core.Committed{Action: core.Action(a % 4), Target: fmt.Sprintf("t%d", a%8), DeadlineS: float64(c)})
+		case 9:
+			evs = append(evs, core.CommitmentKept{Action: core.Action(a % 4), Target: fmt.Sprintf("t%d", a%8)})
+		case 10:
+			evs = append(evs, core.CommitmentBroken{Action: core.Action(a % 4), Target: fmt.Sprintf("t%d", a%8), Reason: "fuzz"})
+		case 11:
+			evs = append(evs, core.ParamTuned{Param: "notice_thr", From: 0.5, To: float64(b%10) / 10, Reason: "fuzz"})
+		case 12:
+			evs = append(evs, core.Halted{Reason: core.HaltReason(b % 10)})
+		case 13:
+			evs = append(evs, core.Resume{Cause: core.Cause(b % 2)})
+		case 14:
+			evs = append(evs, core.Degraded{Level: b % 5, Reason: "fuzz"})
+		case 15:
+			evs = append(evs, core.SegmentArchived{Segment: "seg-1-1.log", FirstSeq: 1, LastSeq: 1, Records: 1})
+		}
+	}
+	return evs
+}
+
+func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
+	t.Helper()
+	if st.Mode > core.ModeHalt {
+		t.Fatalf("invalid mode %d", st.Mode)
+	}
+	for name, v := range map[string]float64{
+		"energy": st.Energy.Deficit, "curiosity": st.Curiosity.Deficit,
+		"commit deadline": st.CommitmentDeadlineS,
+	} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+			// deadline is awake-seconds, not [0,1]; only finiteness matters
+			if name == "commit deadline" && !math.IsNaN(v) && !math.IsInf(v, 0) {
+				continue
+			}
+			t.Fatalf("%s out of bounds/NaN: %v", name, v)
+		}
+	}
+	if len(st.Seen) > cfg.SeenLRUCap || len(st.SeenOrder) > cfg.SeenLRUCap {
+		t.Fatalf("seen LRU exceeds cap: %d/%d > %d", len(st.Seen), len(st.SeenOrder), cfg.SeenLRUCap)
+	}
+	if len(st.JournalRefs) > 3 {
+		t.Fatalf("journal refs unbounded: %d", len(st.JournalRefs))
+	}
+	if len(st.AppliedIDs) > 256 || len(st.AppliedOrder) > 256 {
+		t.Fatalf("applied IDs unbounded: %d/%d", len(st.AppliedIDs), len(st.AppliedOrder))
+	}
+	if !st.CommitmentActive && (st.CommitmentTarget != "" || st.CommitmentDeadlineS != 0) {
+		t.Fatalf("inactive commitment has stale fields: %+v", st)
+	}
+}
+
+// Property: arbitrary event streams never panic, stay bounded/clamped, and
+// reduce deterministically (same batch twice -> identical state).
+func FuzzReduceArbitraryStream(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7})
+	f.Add([]byte{1, 2, 2, 0, 1, 3, 3, 0})
+	f.Add([]byte{2, 3, 4, 1, 1, 2, 2, 1})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		cfg := config.Default()
+		evs := fuzzEvents(data)
+		st1, _, _ := core.Reduce(cfg, core.NewState(), evs)
+		st2, _, _ := core.Reduce(cfg, core.NewState(), evs)
+		if !reflect.DeepEqual(st1, st2) {
+			t.Fatalf("reducer non-deterministic for %d events", len(evs))
+		}
+		checkStateInvariants(t, st1, cfg)
+	})
+}
+
+// Decode must reject/handle arbitrary kind+payload without panicking.
+func FuzzDecodeArbitraryPayload(f *testing.F) {
+	f.Add("Tick", []byte(`{"ts":1,"dt":2}`))
+	f.Add("Genesis", []byte(`{"organism_id":"x"}`))
+	f.Add("unknown", []byte(`{}`))
+	f.Add("Committed", []byte(`{"action":1,"target":"h","deadline_s":1}`))
+	f.Fuzz(func(t *testing.T, kind string, payload []byte) {
+		_, _ = core.Decode(kind, payload)
+	})
+}

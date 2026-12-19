@@ -915,3 +915,32 @@ p99 + hard no-non-effect-tick-over-100ms rule.
   listing cost, Seen LRU O(cap), store slurp/streaming).
 - **Still open:** fuzz/property + chaos tests, async delivery protocol
   (untriggered — one inline idempotent effect), LLM `think` (deferred by request).
+
+## Run 36 - property/fuzz targets and deterministic rotation/torn-tail chaos
+
+Closes the plan's B-tier "Property/fuzz, chaos" testing gap.
+
+- **Go fuzz targets (seed corpora run under normal `go test`; `-fuzz` can explore):**
+  - `core.FuzzReduceArbitraryStream`: maps arbitrary bytes into a closed event
+    stream (genesis/ticks/perceptions/effects/wake/sleep/commitments/tuning/
+    halt/resume/degradation/archive); asserts deterministic duplicate reduce,
+    valid mode, bounded Seen LRU / JournalRefs / AppliedIDs / commitment slot,
+    and finite clamped drives.
+  - `core.FuzzDecodeArbitraryPayload`: arbitrary kind+payload never panics the
+    codec.
+  - `store.FuzzReadFileArbitraryBytes`: arbitrary events.log bytes never panic
+    the lenient reader; any accepted prefix chains contiguously from seq 1.
+  - `perceive.FuzzSenseArbitraryBytes`: arbitrary inbox bytes never panic Sense
+    and a Perceived event's memory-only preview never appears in its encoded
+    payload.
+  - `corpsecheck.FuzzEvaluateArbitrarySamples`: arbitrary Sample streams never
+    panic Evaluate and all verdict statistics stay finite.
+- **Chaos test (`store.TestChaosRotationTornTailRecovery`):** deterministic PRNG
+  walk (5 rounds × 20 ops) mixing appends, rotations with `archive_keep` 0..2,
+  simulated mid-write torn active tails (LoadWrite truncates + TruncatedBytes>0),
+  clean reopens, and read-only LoadRead; every recovery must fold to the exact
+  tracked state, and the final retained chain must be contiguous and end at the
+  tracked record count (0.39 s).
+- **No production changes** this run; all existing gates stay green.
+- **Still open:** async delivery protocol (B1, untriggered), LLM `think`
+  (deferred by request).

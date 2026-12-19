@@ -123,7 +123,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–35):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–36):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -153,7 +153,9 @@ Buddy/
   Run 33), and governance hardening (SIGTERM/Windows console close handling, polled
   `state/kill` graceful sealed shutdown with Dead reason, 75% log-cap warning; Run 34),
   plus ParseMs enforcement (quarantine/HaltCaps), cold-ingest regex prefilter (~15x faster),
-  and perf gates/benchmarks for Reduce/soak/fsync/cold-ingest/FromLog (Run 35; PERF.md).
+  and perf gates/benchmarks for Reduce/soak/fsync/cold-ingest/FromLog (Run 35; PERF.md),
+  plus fuzz/property targets (reducer events, codec, store bytes, inbox bytes, corpsecheck
+  samples) and deterministic rotation/torn-tail chaos coverage (Run 36).
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
   idempotent effect exists), LLM `think` (needs a model).
 
