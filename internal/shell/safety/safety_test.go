@@ -1,6 +1,9 @@
 package safety_test
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -48,5 +51,55 @@ func TestGovernorBackwardClockResetsWindow(t *testing.T) {
 	earlier := t0.Add(-time.Hour)
 	if err := g.Allow(req, earlier); err != nil {
 		t.Fatalf("backward jump must reset the window, got %v", err)
+	}
+}
+
+// The kill-file poll signals once when the file appears and stops promptly on
+// context cancellation (the doRun cleanup waits on it before releasing the lock).
+func TestPollKillFileSignalsAndCancels(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kill")
+	out := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		safety.PollKillFile(context.Background(), path, 5*time.Millisecond, out)
+	}()
+	select {
+	case <-out:
+		t.Fatal("kill file signalled before it existed")
+	case <-time.After(15 * time.Millisecond):
+	}
+	if err := os.WriteFile(path, []byte("stop"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-out:
+	case <-time.After(time.Second):
+		t.Fatal("kill file creation was not signalled")
+	}
+	<-done
+
+	// With no file, cancellation stops the poller without signalling.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	out2 := make(chan struct{}, 1)
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		safety.PollKillFile(ctx, path, 5*time.Millisecond, out2)
+	}()
+	cancel()
+	select {
+	case <-done2:
+	case <-time.After(time.Second):
+		t.Fatal("PollKillFile did not exit on context cancellation")
+	}
+	select {
+	case <-out2:
+		t.Fatal("cancelled poller must not signal")
+	default:
 	}
 }

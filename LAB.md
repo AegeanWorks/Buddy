@@ -841,3 +841,37 @@ while boot/read views stay verifiable.
   pass.
 - **Still open (next runs):** kill-file/console governance, perf/fuzz/chaos gaps,
   async delivery protocol (untriggered), LLM `think` (deferred by request).
+
+## Run 34 - kill-switch file poll, Unix SIGTERM/Windows console handler, 75% log-cap warning
+
+Closes the remaining §3 prerequisites (kill switch signal+file+poll fallback,
+ctx-cancelled poller waited before unlock) and the v1 audit checklist's 75% log
+cap warning.
+
+- **Kill file (`state/kill`):** `safety.PollKillFile` polls (not fsnotify, for
+  Windows parity), checks once before waiting, signals once when the file
+  appears, and exits promptly on context cancellation. `run` starts the poller
+  under a context + WaitGroup; the deferred cancel/Wait runs before the state
+  lock is released (defer LIFO). Receiving it performs the same graceful sealed
+  shutdown as a signal: one fsynced group `ResumeNote` + `Dead{reason:
+  HaltKillSwitch}`, lock released, later `run` refuses the sealed dir.
+- **Signals:** platform helpers `notifyShutdownSignals` — Unix catches
+  `os.Interrupt` + `SIGTERM`; Windows keeps the Go `os.Interrupt` path and adds
+  a `SetConsoleCtrlHandler` callback for CTRL_CLOSE/LOGOFF/SHUTDOWN events that
+  sends `os.Interrupt` into the shutdown channel (returns TRUE for those, leaves
+  Ctrl-C/Break to the runtime). `Dead.Reason` is now persisted (`HaltSignal` for
+  signals, `HaltKillSwitch` for the file).
+- **75% cap warning:** Runner prints a one-shot stderr warning when the active
+  log crosses 75% of `max_log_bytes` (before the 100% `HaltBudget`); the warned
+  flag resets after a rotation. With rotation enabled the 100% halt is replaced
+  by rotation as in Run 30.
+- **Tests:** `PollKillFile` signals on creation and stops on cancel without
+  signalling; CLI `TestKillFileSealsRun` covers Dead(HaltKillSwitch), sealed
+  state, released lock, and refusal to rerun; `TestLogCapWarnsAt75Percent`
+  captures stderr and asserts the warning before halt; full suite + `go vet`
+  remain green (Windows compile of the console handler exercised by tests).
+- **Not done:** `SIGTERM` on Windows / console attach semantics beyond
+  close/logoff/shutdown; max-halt watchdog remains the documented v1 deviation
+  (CLI halts exit and release the lock so `buddy resume` can take over).
+- **Still open (next runs):** perf/fuzz/chaos gaps, async delivery protocol
+  (untriggered), LLM `think` (deferred by request).

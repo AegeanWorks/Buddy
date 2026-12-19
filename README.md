@@ -70,7 +70,7 @@ Idle with an empty inbox long enough and it self-initiates:
 | command | what |
 |---------|------|
 | `init` | create state dir, genesis event, world dirs, first-run notes (`--force` archives an existing log) |
-| `run` | the living tick (`-ticks N` stops resumable; Ctrl-C seals Dead) |
+| `run` | the living tick (`state/kill` or Ctrl-C seals Dead; `-ticks N` stops resumable) |
 | `resume` | operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead) |
 | `status` | liveness verdict + folded state (one human signal first) |
 | `tail` | last N log records (`-n`, seq + kind + payload) |
@@ -123,7 +123,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–33):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–34):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -150,7 +150,8 @@ Buddy/
   (`Committed`/`CommitmentKept`/`CommitmentBroken`, awake-clock deadline, kept/broken
   audit in self/narrative; Run 32), and bounded archive retention (`archive_keep`,
   snapshot archive-base anchor, pruned-chain read views/corpse-check config check;
-  Run 33).
+  Run 33), and governance hardening (SIGTERM/Windows console close handling, polled
+  `state/kill` graceful sealed shutdown with Dead reason, 75% log-cap warning; Run 34).
 - **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
   idempotent effect exists), LLM `think` (needs a model).
 

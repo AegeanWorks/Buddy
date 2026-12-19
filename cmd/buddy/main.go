@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -9,9 +10,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"buddy/internal/bootrec"
@@ -25,6 +26,7 @@ import (
 	"buddy/internal/session"
 	"buddy/internal/shell/clock"
 	"buddy/internal/shell/effect"
+	"buddy/internal/shell/safety"
 	"buddy/internal/shell/store"
 )
 
@@ -181,7 +183,7 @@ func usageErr() { fmt.Fprint(os.Stderr, usageText) }
 const usageText = `buddy <command> [flags]
 
   init       create state dir, genesis, world dirs, seed notes (--force archives an existing log)
-  run        the living tick (-ticks N stops resumable; Ctrl-C seals Dead permanently)
+  run        the living tick (-ticks N stops resumable; Ctrl-C or state/kill seals Dead)
   resume     operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead)
   status     liveness verdict + folded state (one human signal first)
   tail       last N log records (seq + kind + payload)
@@ -746,8 +748,24 @@ func doRun(args []string) error {
 	fmt.Fprintln(os.Stderr, selfmodel.Render(selfmodel.Describe(cfg, sess.St, s.LastSeq()), cfg))
 
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt)
-	defer signal.Stop(stop)
+	stopNotify := notifyShutdownSignals(stop)
+	defer stopNotify()
+	// Kill-switch poll: state/kill triggers the same graceful sealed shutdown as
+	// a signal. The poller is context-cancelled and waited for before the state
+	// lock is released (defer LIFO: this cleanup runs before lock.Release).
+	watchCtx, cancelWatch := context.WithCancel(context.Background())
+	var watchWG sync.WaitGroup
+	killCh := make(chan struct{}, 1)
+	killPath := filepath.Join(p.dir, "kill")
+	watchWG.Add(1)
+	go func() {
+		defer watchWG.Done()
+		safety.PollKillFile(watchCtx, killPath, tickEvery, killCh)
+	}()
+	defer func() {
+		cancelWatch()
+		watchWG.Wait()
+	}()
 	// Timer-based grid (not time.Ticker): a Ticker silently drops ticks when the
 	// loop falls behind; here a missed grid slot is logged as a visible BudgetTrip
 	// and the grid resyncs, so no backlog and no drift.
@@ -755,16 +773,16 @@ func doRun(args []string) error {
 	defer timer.Stop()
 	next := time.Now().Add(tickEvery)
 	n := 0
-	shutdown := func(seal bool) error {
+	shutdown := func(seal bool, reason core.HaltReason) error {
 		// One fsynced terminal group: a crash between two writes must not leave a
 		// ResumeNote without its Dead marker (or vice versa).
 		note := core.ResumeNote{Ts: time.Now().UnixMilli(), LastMode: sess.St.Mode, TickCount: sess.St.TickCount}
 		evs := []core.Event{note}
 		if seal {
 			// Dead is the sealed end-of-life marker, written on intentional shutdown
-			// (signal). A debug -ticks stop only writes the resume note, so repeated
-			// runs against the same state dir still work.
-			evs = append(evs, core.Dead{Ts: time.Now().UnixMilli()})
+			// (signal / kill file). A debug -ticks stop only writes the resume note,
+			// so repeated runs against the same state dir still work.
+			evs = append(evs, core.Dead{Ts: time.Now().UnixMilli(), Reason: reason})
 		}
 		nextSt, em, _ := sess.Preview(evs)
 		if err := s.AppendGroup(evs, em, true); err != nil {
@@ -777,7 +795,9 @@ func doRun(args []string) error {
 	for {
 		select {
 		case <-stop:
-			return shutdown(true)
+			return shutdown(true, core.HaltSignal)
+		case <-killCh:
+			return shutdown(true, core.HaltKillSwitch)
 		case <-timer.C:
 			now := time.Now()
 			late := now.Sub(next)
@@ -788,7 +808,7 @@ func doRun(args []string) error {
 				if err := r.NoteScheduleLag(late, cadence, now); err != nil {
 					if strings.HasPrefix(err.Error(), "halted:") {
 						// Rung-4 halt via scheduler lag is a clean terminal exit too.
-						if serr := shutdown(false); serr != nil {
+						if serr := shutdown(false, 0); serr != nil {
 							return serr
 						}
 						return hinted(err, "clear the cause, then run `buddy resume` and retry.")
@@ -800,7 +820,7 @@ func doRun(args []string) error {
 				if strings.HasPrefix(err.Error(), "halted:") {
 					// A halt is a clean terminal exit: log the ResumeNote and tell the
 					// operator the real recovery (clear the cause, then resume).
-					if serr := shutdown(false); serr != nil {
+					if serr := shutdown(false, 0); serr != nil {
 						return serr
 					}
 					return hinted(err, "clear the cause (e.g. remove the oversized inbox file or fix I/O), then run `buddy resume` and retry.")
@@ -809,7 +829,7 @@ func doRun(args []string) error {
 			}
 			n++
 			if *maxTicks > 0 && n >= *maxTicks {
-				return shutdown(false)
+				return shutdown(false, 0)
 			}
 			// Pace the next slot against the POST-tick cadence: a coalescing trip
 			// slows it and a recovery step shrinks it again. This also resyncs after

@@ -34,6 +34,7 @@ type Runner struct {
 	workBudget   time.Duration // 0 => use interval
 	degradeLevel int
 	healthyTicks int
+	warnedLogCap bool
 }
 
 func New(cfg config.Config, sess *session.Session, st *store.Store, world string, clk clock.Clock) *Runner {
@@ -112,10 +113,18 @@ func (r *Runner) Tick(now time.Time) error {
 	if err := r.maybeRotate(); err != nil {
 		return err
 	}
-	// Log-size cap: stop before the log fills the disk (reached only when
-	// rotation is disabled; an enabled rotation resets the active segment).
-	if r.cfg.MaxLogBytes > 0 && r.store.Bytes() >= r.cfg.MaxLogBytes {
-		return r.halt(core.HaltBudget, "log size cap reached", now)
+	// Log-size cap: warn at 75%, halt at 100% (reached only when rotation is
+	// disabled; an enabled rotation resets the active segment before the cap).
+	if r.cfg.MaxLogBytes > 0 {
+		if r.store.Bytes() >= r.cfg.MaxLogBytes {
+			return r.halt(core.HaltBudget, "log size cap reached", now)
+		}
+		if !r.warnedLogCap && r.store.Bytes()*4 >= r.cfg.MaxLogBytes*3 {
+			pct := 100 * r.store.Bytes() / r.cfg.MaxLogBytes
+			fmt.Fprintf(os.Stderr, "warning: log at %d%% of max_log_bytes (%d/%d bytes) at tick %d\n",
+				pct, r.store.Bytes(), r.cfg.MaxLogBytes, r.sess.St.TickCount)
+			r.warnedLogCap = true
+		}
 	}
 	start := r.clk.Now()
 	if r.sess.St.Mode == core.ModeAwake && r.sess.St.TickCount > 0 && !r.last.IsZero() {
@@ -269,6 +278,7 @@ func (r *Runner) maybeRotate() error {
 	if err := r.store.Rotate(snap, r.cfg.ArchiveKeep); err != nil {
 		return fmt.Errorf("rotate: %w", err)
 	}
+	r.warnedLogCap = false
 	return nil
 }
 

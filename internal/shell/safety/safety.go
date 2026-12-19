@@ -3,7 +3,9 @@
 package safety
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"buddy/internal/config"
@@ -36,4 +38,41 @@ func (g *Governor) Allow(req core.EffectRequested, now time.Time) error {
 	}
 	g.windowCount++
 	return nil
+}
+
+// PollKillFile watches for the operator kill-switch file and signals once on
+// out. It polls (not fsnotify) for cross-platform/Windows parity, checks once
+// before waiting, and exits promptly when ctx is cancelled; the caller waits for
+// it before releasing the state-dir lock.
+func PollKillFile(ctx context.Context, path string, interval time.Duration, out chan<- struct{}) {
+	if interval <= 0 {
+		interval = 100 * time.Millisecond
+	}
+	exists := func() bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
+	signal := func() {
+		select {
+		case out <- struct{}{}:
+		default:
+		}
+	}
+	if exists() {
+		signal()
+		return
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if exists() {
+				signal()
+				return
+			}
+		}
+	}
 }

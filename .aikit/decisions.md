@@ -16,14 +16,14 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-13 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+14 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (1): 11
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (5): 3, 6, 7, 10, 13
+- **other** (6): 3, 6, 7, 10, 13, 14
 - **security** (1): 4
 - **state** (4): 1, 2, 9, 12
 
@@ -119,3 +119,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Run 30 kept every archived segment so disk usage grew without bound, while the plan lists forgetting archives under B/C; pruning genesis-rooted segments would break full-replay fallback and genesis-based config checks
 - **Decision**: config `archive_keep` (0 default keeps all; >0 retains the newest N segments); `Snapshot` gains optional `archive_base_seq`/`archive_base_hash` (omitempty, checksum-compatible) anchoring the oldest retained archive via its first record's Prev; `Rotate(snap, archiveKeep)` pre-validates, writes the anchored snapshot durably, then deletes older archives; `readArchivedRecords`/`ReadAllSequenced` start at the anchor and skip pruned files; `checkConfigForState` uses snapshot ConfigHash in corpse-check when Genesis was pruned; boot stays snapshot+tail and fails closed if the snapshot is corrupt after pruning
 - **Consequences**: unbounded disk growth is now operator-bounded without altering default P8 retention; ConfigHash changes (new `archive_keep`), so pre-Run-33 logs need a fresh init (no released organisms); the full-replay fallback is only available while genesis-rooted archives remain
+
+### ADR-014: Kill-file poll, SIGTERM/Windows console close handling, and 75% cap warning
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: Plan §3 requires a kill switch (signal + file + poll fallback, preferring poll on Windows) with the poller ctx-cancelled and waited before unlock, plus a 75% log-cap warning and a Windows console close handler; the CLI only caught foreground os.Interrupt and had no file kill switch
+- **Decision**: `state/kill` is polled by `safety.PollKillFile` under a context/WaitGroup cleaned up before lock release and triggers the sealed `ResumeNote`+`Dead{HaltKillSwitch}` shutdown; `notifyShutdownSignals` adds SIGTERM on Unix and a `SetConsoleCtrlHandler` callback for Windows Ctrl-Close/Logoff/Shutdown (Ctrl-C/Break stay on the Go signal path); Dead now records `HaltSignal`/`HaltKillSwitch`; Runner warns once on stderr at 75% of `max_log_bytes` before the 100% halt and resets the warning after rotation
+- **Consequences**: kill-file shutdown releases the lock and seals the organism like Ctrl-C; cross-platform polling avoids fsnotify; Windows console close events get graceful shutdown instead of default termination; only the documented max-halt watchdog remains a v1 deviation (halted CLI exits so `buddy resume` can take the lock)

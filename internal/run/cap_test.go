@@ -1,7 +1,11 @@
 package run_test
 
 import (
+	"io"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"buddy/internal/core"
 )
@@ -27,6 +31,44 @@ func TestLogSizeCapHalts(t *testing.T) {
 	}
 	if h.store.LastSeq() != seqBefore {
 		t.Fatalf("halt not idempotent: log grew from %d to %d", seqBefore, h.store.LastSeq())
+	}
+}
+
+// The log-size cap warns once on stderr at 75% before it halts at 100%.
+func TestLogCapWarnsAt75Percent(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.SnapshotRecords = 0
+	current := h.store.Bytes()
+	if current <= 0 {
+		t.Fatalf("expected non-empty genesis log, got %d bytes", current)
+	}
+	h.cfg.MaxLogBytes = current * 10
+	r := h.runner()
+
+	old := os.Stderr
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = pw
+	defer func() { os.Stderr = old }()
+	var haltErr error
+	for i := 0; i < 100; i++ {
+		if ep := r.Tick(h.clk.Now()); ep != nil {
+			haltErr = ep
+			break
+		}
+		h.clk.Advance(500 * time.Millisecond)
+	}
+	_ = pw.Close()
+	os.Stderr = old
+	out, _ := io.ReadAll(pr)
+	_ = pr.Close()
+	if haltErr == nil {
+		t.Fatal("expected the cap to halt within 100 ticks")
+	}
+	if !strings.Contains(string(out), "max_log_bytes") || !strings.Contains(string(out), "warning:") {
+		t.Fatalf("expected a 75%% log-cap warning on stderr, got %q", out)
 	}
 }
 
