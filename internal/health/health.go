@@ -52,12 +52,14 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	r := Report{}
 	var lastMeaningfulMs int64
 	var latestTickMs int64
+	hasTick := false
 	lastMeaningfulDated := false
 	for _, rec := range recs {
 		// Track the latest tick timestamp so a journal without its own ts still gets
 		// a real age (the tick it was produced on).
-		if t, ok := rec.Event.(core.Tick); ok && t.Ts > latestTickMs {
+		if t, ok := rec.Event.(core.Tick); ok && (!hasTick || t.Ts > latestTickMs) {
 			latestTickMs = t.Ts
+			hasTick = true
 		}
 		meaningful := isMeaningful(rec.Kind)
 		if d, ok := rec.Event.(core.EffectDone); ok && !d.OK {
@@ -67,7 +69,7 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 			r.Meaningful++
 			// Only date the action to a tick we actually saw: a meaningful event
 			// before any Tick must not read as age 0 (fresh) forever.
-			if latestTickMs > 0 {
+			if hasTick {
 				lastMeaningfulMs = latestTickMs
 				lastMeaningfulDated = true
 			} else {
@@ -76,7 +78,7 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 		}
 	}
 	undatedMeaningful := r.Meaningful > 0 && !lastMeaningfulDated
-	if lastMeaningfulDated && lastMeaningfulMs > 0 {
+	if lastMeaningfulDated {
 		r.LastActionAgeS = float64(nowMs-lastMeaningfulMs) / 1000.0
 		if r.LastActionAgeS < 0 {
 			r.LastActionAgeS = 0
@@ -85,6 +87,9 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 
 	p := core.PredictNext(cfg, st)
 	r.NextExpectedS = p.ETASeconds
+	if math.IsNaN(r.NextExpectedS) || math.IsInf(r.NextExpectedS, 0) || r.NextExpectedS < 0 {
+		r.NextExpectedS = 1e9
+	}
 
 	// A sealed organism (Dead) is terminal — not a resume-able halt.
 	if st.Dead {
@@ -99,27 +104,30 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 		return r
 	}
 	if st.Mode == core.ModeAsleep {
+		if !hasTick {
+			r.Verdict = STALE
+			r.Reason = "asleep with no tick timestamp to judge liveness"
+			return r
+		}
 		// A future tick timestamp (clock jumped backward / clock skew) must not be
 		// mistaken for fresh sleep: silence would be negative and ASLEEP forever.
-		if latestTickMs > 0 && nowMs+1000 < latestTickMs {
+		if nowMs+1000 < latestTickMs {
 			r.Verdict = STALE
 			r.Reason = "clock jumped; tick timestamps are in the future"
 			return r
 		}
 		// A stopped sleeping process freezes the folded mode; compare wall silence
 		// against the predicted wake ETA so a corpse does not read ASLEEP forever.
-		if latestTickMs > 0 {
-			silenceS := float64(nowMs-latestTickMs) / 1000.0
-			eta := r.NextExpectedS
-			if math.IsNaN(eta) || math.IsInf(eta, 0) || eta < 0 || eta >= 1e9 {
-				eta = 0
-			}
-			limit := 2*eta + 300
-			if silenceS > limit {
-				r.Verdict = ZOMBIE
-				r.Reason = "stopped while asleep (silent past wake ETA)"
-				return r
-			}
+		silenceS := float64(nowMs-latestTickMs) / 1000.0
+		eta := r.NextExpectedS
+		if math.IsNaN(eta) || math.IsInf(eta, 0) || eta < 0 || eta >= 1e9 {
+			eta = 0
+		}
+		limit := 2*eta + 300
+		if silenceS > limit {
+			r.Verdict = ZOMBIE
+			r.Reason = "stopped while asleep (silent past wake ETA)"
+			return r
 		}
 		r.Verdict = ASLEEP
 		r.Reason = "resting; will wake when energy recovers"
@@ -127,7 +135,7 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	}
 	// A timestamp in the future (forward wall-clock jump) must not read as fresh.
 	// A 1s tolerance absorbs NTP/scheduling jitter without hiding a real jump.
-	if latestTickMs > 0 && nowMs+1000 < latestTickMs {
+	if hasTick && nowMs+1000 < latestTickMs {
 		r.Verdict = STALE
 		r.Reason = "clock jumped; tick timestamps are in the future"
 		return r
@@ -148,7 +156,7 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	elapsedS := st.IdleSeconds
 	// A stopped process freezes the folded idle counter, so prefer wall-clock
 	// silence since the last recorded tick when the log has one.
-	if latestTickMs > 0 && nowMs > latestTickMs {
+	if hasTick && nowMs > latestTickMs {
 		if wall := float64(nowMs-latestTickMs) / 1000.0; wall > elapsedS {
 			elapsedS = wall
 		}

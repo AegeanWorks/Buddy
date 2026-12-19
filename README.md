@@ -69,20 +69,31 @@ Idle with an empty inbox long enough and it self-initiates:
 
 | command | what |
 |---------|------|
-| `init` | create state dir, genesis event, world dirs, first-run notes (`--force` archives an existing log) |
-| `run` | the living tick (`state/kill` or Ctrl-C seals Dead; `-ticks N` stops resumable) |
+| `init` | create state dir, genesis event, world dirs, first-run notes (`--force` archives an existing log; `--llm` enables the optional advisory think organ with `--llm-every-s`, `--llm-timeout-ms`, `--llm-allow-remote`) |
+| `run` | the living tick (`state/kill` or Ctrl-C seals Dead; `-ticks N` stops resumable; LLM-enabled organisms require `BUDDY_LLM_URL` + `BUDDY_LLM_MODEL` and optional `BUDDY_LLM_API_KEY`) |
 | `resume` | operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead) |
 | `status` | liveness verdict + folded state (one human signal first) |
 | `tail` | last N log records (`-n`, seq + kind + payload) |
-| `self` | the deterministic self-record + forward forecast (no LLM) |
+| `self` | the deterministic self-record + forward forecast, plus recorded advisory think status (no live model call) |
 | `narrative` | citation-backed self-story: every claim cites a log `seq` |
 | `goal` | list / add / retire persistent operator goals (`-add`, `-retire`, `-id`, `-mutability`) |
 | `memory` | list / remember / forget persistent operator memories (`-add`, `-forget`, `-id`) |
 | `social` | list bounded peer records / queue an incoming peer message (`-from`, `-text`) |
 | `recall` | rank world journal/notes/goals/memories by recency + substring + vector similarity (`-q`, `-n`) |
-| `simulate` | run N ticks with the real runner + fake clock (journals actually written) |
+| `simulate` | run N ticks with the real runner + fake clock (journals actually written; refuses LLM-enabled configs so it stays offline) |
 | `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE; also the drive-ablation gate (each drive must change the action mix); add `-log` to measure a real run from `-dir`'s log |
 
+## Optional advisory LLM think organ
+
+Off by default; existing organisms and their config hashes stay unchanged. `buddy init -llm` enables
+an optional asynchronous adviser that runs only on quiet awake ticks and contributes structured advice
+to `self` and `narrative`; it never changes actions or emits effects. Prompts contain bounded structured
+state plus sanitized operator goals/memories, never raw inbox/social/notes/journal content, previews,
+paths, or secrets. Model output must be strict JSON with closed enums and no free text; raw prompts,
+responses and API keys are never logged. Runtime provider settings are env-only (`BUDDY_LLM_URL`,
+`BUDDY_LLM_MODEL`, optional `BUDDY_LLM_API_KEY`): loopback is the default, while a non-loopback endpoint
+requires `--llm-allow-remote` at init and HTTPS. LLM config is immutable after init: existing organisms refuse `init -llm` without `--force` (or a new `-dir`). Runtime failures/timeouts are soft `ThinkFailed`
+records and never Halt; shutdown cancels and settles in-flight work before the terminal group. Enabling a remote endpoint transmits this bounded state and sanitized operator text to that endpoint. A crash after request submission may lose token accounting until timeout recovery; deadlines use Tick.Ts wall-clock timestamps and inherit existing clock-jump behavior.
 ## 📦 What's Inside
 
 ```text
@@ -131,7 +142,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–55):** max-sleep watchdog (max-halt watchdog remains a documented deviation) + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12-58):** max-sleep watchdog (max-halt watchdog remains a documented deviation) + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -196,9 +207,14 @@ Buddy/
   enforcement and review regression tests (ADR-031, Run 52), plus second-pass
   fail-closed and trust-boundary hardening (ADR-032, Run 53), plus async
   single-flight guard, dream no-op guard, and PERF evidence fixes (ADR-033, Run 54),
-  plus stale effect-temp sweep and final wording cleanup (ADR-034, Run 55).
-- **Deferred by trigger (per plan):** LLM `think` (needs a model; excluded by request)
-  and the documented max-halt watchdog deviation are not triggered yet.
+  plus stale effect-temp sweep and final wording cleanup (ADR-034, Run 55), plus the
+  sixth free-model function audit hardening across core/store/effect/perceive/health/
+  narrative/corpsecheck/CLI (ADR-035, Run 56), plus lock-release/trash cleanup and
+  narrative folded-state citation fixes (ADR-036, Run 57), plus the optional advisory LLM think
+  organ and persisted immutable organism config (ADR-037, Run 58).
+- **LLM boundary:** the optional advisory LLM think organ is off by default (`init -llm`); any
+  action/effect influence, operator chat, untrusted-text reasoning or tool use remains deferred and
+  needs a separate ADR. The max-halt watchdog deviation remains documented.
 
 ## Invariants (tested)
 
@@ -218,15 +234,23 @@ Buddy/
 - **State machine** — every `Mode` change goes through `internal/machine`'s ordered table
   (`Awake`/`Asleep`/`Halt`; `Dead` is a sealed flag, never a Mode) and all 18 mode×trigger
   pairs are exercised.
+- **LLM advisory** - LLM-disabled default keeps ConfigHash/log compatibility; LLM-enabled organisms
+  persist `config.json`, use strict schema/redacted prompts, and cannot influence actions or effects.
 
 ## Design notes
 
 - New lines are LF; `.gitattributes` pins `* text=auto eol=lf`, so checkout stays LF on every OS.
-- **No LLM in v1 (and LLM `think` stays out of scope by request).** The Tier-A baseline
-  started with no C/async effects, but the current tree includes the Tier-B/C hardening:
-  a cgo C scalar kernel with `CGO_ENABLED=0` parity fallback, async effect delivery with
-  leases/reconciliation, social channel, persistent memories, hierarchical stages,
-  dreaming, commitment slot, prediction accountability, narrative and self-model.
+- **LLM is optional and advisory only.** The Tier-A baseline and default config contain no LLM:
+  every deterministic organ works offline and existing config hashes/logs stay compatible.
+  `init -llm` opts an organism into persisted immutable LLM config (`state/config.json`) and an async
+  advisory think organ (`ThinkRequested` / `ThinkCompleted` / `ThinkFailed` / `ThinkTimedOut`, new
+  forward-incompatible event kinds). Model output is strict closed-schema data and never controls
+  actions or effects; only bounded structural state plus sanitized operator goals/memories are sent
+  (no raw world content/previews). Runtime failures/timeouts are soft, and shutdown cancels and
+  settles in-flight work before the terminal group and lock release.
+- **Deterministic core additions remain tested:** cgo C scalar kernel with `CGO_ENABLED=0` parity
+  fallback, async effect delivery with leases/reconciliation, social channel, persistent memories,
+  hierarchical stages, dreaming, commitment slot, prediction accountability, narrative and self-model.
 
 <!-- aegean:brand-assets:start -->
 ## 🎨 Brand Assets

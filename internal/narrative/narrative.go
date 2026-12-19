@@ -1,13 +1,14 @@
 // Package narrative builds a citation-backed story of Buddy from its own log.
 // Every claim carries the event seq positions it is derived from — prose is a
 // VIEW over the log, never an authority that can drift from it. No language
-// model: the wording is templated, the facts and their citations are exact.
+// model call: the wording is templated, the facts and their citations are exact.
 package narrative
 
 import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
@@ -80,6 +81,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
 	var commitSeqs, keptSeqs, brokenSeqs, unknownOutSeqs, goalSeqs, dreamSeqs []uint64
 	var socialInSeqs, socialOutSeqs, memorySeqs []uint64
+	var thinkReqSeqs, thinkDoneSeqs, thinkFailedSeqs, thinkTimeoutSeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
 	const appliedJournalCap = 256
@@ -88,15 +90,18 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	for _, r := range recs {
 		switch r.Event.(type) {
 		case core.EffectDone:
-			// Mirror the reducer exactly: every EffectDone ID is marked applied
-			// (even a failed one), and only an applied OK record counts a journal.
+			// Mirror the reducer exactly: every non-empty EffectDone ID is marked
+			// applied (even a failed one), empty IDs are never dedupe keys, and only
+			// an applied OK record counts a journal.
 			d := r.Event.(core.EffectDone)
-			if !appliedJournal[d.ID] {
-				appliedJournal[d.ID] = true
-				appliedOrder = append(appliedOrder, d.ID)
-				if len(appliedOrder) > appliedJournalCap {
-					delete(appliedJournal, appliedOrder[0])
-					appliedOrder = appliedOrder[1:]
+			if d.ID == "" || !appliedJournal[d.ID] {
+				if d.ID != "" {
+					appliedJournal[d.ID] = true
+					appliedOrder = append(appliedOrder, d.ID)
+					if len(appliedOrder) > appliedJournalCap {
+						delete(appliedJournal, appliedOrder[0])
+						appliedOrder = appliedOrder[1:]
+					}
 				}
 				if d.OK {
 					if d.Type == "write-message" {
@@ -134,6 +139,14 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			if r.Event.(core.Perceived).Source == "social" {
 				socialInSeqs = append(socialInSeqs, r.Seq)
 			}
+		case core.ThinkRequested:
+			thinkReqSeqs = append(thinkReqSeqs, r.Seq)
+		case core.ThinkCompleted:
+			thinkDoneSeqs = append(thinkDoneSeqs, r.Seq)
+		case core.ThinkFailed:
+			thinkFailedSeqs = append(thinkFailedSeqs, r.Seq)
+		case core.ThinkTimedOut:
+			thinkTimeoutSeqs = append(thinkTimeoutSeqs, r.Seq)
 		}
 	}
 
@@ -146,7 +159,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			count = uint64(len(journalSeqs))
 		}
 		add(fmt.Sprintf("I have journalled %d time(s); my most recent entry is logged at seq %d.", count, latest), latest)
-	} else if anchor > 0 {
+	} else if anchor > 0 && st.JournalCount == 0 {
 		add("I have not journalled anything yet.", anchor)
 	}
 	// Sleeps are now a first-class record (Slept), not inferred from Wake counts.
@@ -195,20 +208,13 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		add(fmt.Sprintf("I surfaced %d unknown effect outcome(s) rather than guessing; the latest is logged at seq %d.",
 			len(unknownOutSeqs), unknownOutSeqs[len(unknownOutSeqs)-1]), unknownOutSeqs...)
 	}
-	if len(dreamSeqs) > 0 || st.Dreams > 0 {
-		latest := uint64(0)
-		if len(dreamSeqs) > 0 {
-			latest = dreamSeqs[len(dreamSeqs)-1]
-		} else if len(recs) > 0 {
-			latest = recs[len(recs)-1].Seq
-		}
+	if len(dreamSeqs) > 0 {
+		latest := dreamSeqs[len(dreamSeqs)-1]
 		count := st.Dreams
 		if count == 0 {
 			count = uint64(len(dreamSeqs))
 		}
-		if latest > 0 && count > 0 {
-			add(fmt.Sprintf("I dreamed %d time(s) while asleep; the latest dream is logged at seq %d.", count, latest), latest)
-		}
+		add(fmt.Sprintf("I dreamed %d time(s) while asleep; the latest dream is logged at seq %d.", count, latest), latest)
 	}
 	if anchor > 0 || len(goalSeqs) > 0 {
 		latest := uint64(0)
@@ -265,6 +271,23 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		}
 	}
 
+	thinkAll := append(append(append(append([]uint64{}, thinkReqSeqs...), thinkDoneSeqs...), thinkFailedSeqs...), thinkTimeoutSeqs...)
+	if len(thinkAll) > 0 {
+		sort.Slice(thinkAll, func(i, j int) bool { return thinkAll[i] < thinkAll[j] })
+		latest := thinkAll[len(thinkAll)-1]
+		var requests, completed, failed, timeouts, ignored uint64
+		if st.LLM != nil {
+			requests, completed, failed = st.LLM.Requests, st.LLM.Completed, st.LLM.Failed
+			timeouts, ignored = st.LLM.Timeouts, st.LLM.Ignored
+		} else {
+			requests = uint64(len(thinkReqSeqs))
+			completed = uint64(len(thinkDoneSeqs))
+			failed = uint64(len(thinkFailedSeqs))
+			timeouts = uint64(len(thinkTimeoutSeqs))
+		}
+		add(fmt.Sprintf("I used the advisory model %d time(s): %d completed, %d failed, %d timed out, %d ignored; the latest think record is logged at seq %d.",
+			requests, completed, failed, timeouts, ignored, latest), latest)
+	}
 	// Present + forecast — from state, cited to the latest record.
 	if len(recs) > 0 {
 		latestSeq := recs[len(recs)-1].Seq
@@ -274,7 +297,9 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			mode = "sealed"
 		}
 		next := actionName(p.Action)
-		if st.Mode == core.ModeAsleep && p.Action == core.ActionSleep {
+		if st.Dead || st.Mode == core.ModeHalt {
+			next = "none"
+		} else if st.Mode == core.ModeAsleep && p.Action == core.ActionSleep {
 			next = "wake" // asleep: the next meaningful event is the wake
 		}
 		add(fmt.Sprintf("Right now I am %s with energy_deficit %.2f and curiosity_deficit %.2f; next I expect to %s.",
@@ -308,13 +333,14 @@ func citeList(seqs []uint64) string {
 }
 
 func oneLine(s string, max int) string {
+	s = strings.ToValidUTF8(s, "")
 	var b strings.Builder
 	n := 0
 	for _, r := range s {
-		if r == '\n' || r == '\r' || r == '\t' {
+		if r == '\n' || r == '\r' || r == '\t' || r == 0x2028 || r == 0x2029 {
 			r = ' '
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if n >= max {

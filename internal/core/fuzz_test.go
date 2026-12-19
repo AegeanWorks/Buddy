@@ -20,7 +20,7 @@ func fuzzEvents(data []byte) []core.Event {
 		b := data[i+2]
 		c := data[i+3]
 		id := fmt.Sprintf("e-%016x", b&0x7f)
-		switch data[i] % 35 {
+		switch data[i] % 39 {
 		case 0:
 			evs = append(evs, core.Genesis{OrganismID: fmt.Sprintf("g%d", a%10), SoftIdentity: "fuzz"})
 		case 1:
@@ -101,6 +101,14 @@ func fuzzEvents(data []byte) []core.Event {
 			evs = append(evs, core.PredictionChecked{Matched: b&1 == 0, Predicted: core.Action(a % 4), Actual: core.Action(c % 4), Reason: "fuzz"})
 		case 34:
 			evs = append(evs, core.Wake{Cause: core.Cause(c % 2)})
+		case 35:
+			evs = append(evs, core.ThinkRequested{ID: fmt.Sprintf("t-%016x", b&0x7f), RequestTick: uint64(c), DeadlineMs: 1000 + a%1000, NextDueAwakeS: float64(c % 100)})
+		case 36:
+			evs = append(evs, core.ThinkCompleted{ID: fmt.Sprintf("t-%016x", b&0x7f), Recommendation: core.LLMRecommendationWait, Confidence: float64(c%11) / 10, Reason: core.LLMReasonOther, Model: "fuzz", PromptSHA256: fmt.Sprintf("%064x", uint64(a)), InputTokens: int64(b), OutputTokens: int64(c), DurationMs: a})
+		case 37:
+			evs = append(evs, core.ThinkFailed{ID: fmt.Sprintf("t-%016x", b&0x7f), Failure: core.LLMFailureHTTP, Model: "fuzz", PromptSHA256: ""})
+		case 38:
+			evs = append(evs, core.ThinkTimedOut{ID: fmt.Sprintf("t-%016x", b&0x7f)})
 		}
 	}
 	return evs
@@ -159,6 +167,37 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 	if st.PendingFrom != "" && !core.ValidPeerID(st.PendingFrom) {
 		t.Fatalf("invalid PendingFrom %q", st.PendingFrom)
 	}
+	if st.LLM != nil {
+		l := st.LLM
+		if math.IsNaN(l.NextDueAwakeS) || math.IsInf(l.NextDueAwakeS, 0) || l.NextDueAwakeS < 0 {
+			t.Fatalf("invalid LLM NextDueAwakeS=%v", l.NextDueAwakeS)
+		}
+		if l.Pending {
+			if !core.ValidThinkID(l.PendingID) || l.DeadlineMs <= 0 {
+				t.Fatalf("invalid pending LLM state: %+v", l)
+			}
+		} else if l.PendingID != "" || l.PendingTick != 0 || l.DeadlineMs != 0 {
+			t.Fatalf("inactive LLM state has stale pending fields: %+v", l)
+		}
+		if l.LastRecommendation != "" && !core.ValidLLMRecommendation(l.LastRecommendation) {
+			t.Fatalf("invalid LastRecommendation %q", l.LastRecommendation)
+		}
+		if math.IsNaN(l.LastConfidence) || math.IsInf(l.LastConfidence, 0) || l.LastConfidence < 0 || l.LastConfidence > 1 {
+			t.Fatalf("invalid LastConfidence %v", l.LastConfidence)
+		}
+		if l.LastReason != "" && !core.ValidLLMReason(l.LastReason) {
+			t.Fatalf("invalid LastReason %q", l.LastReason)
+		}
+		if !core.ValidLLMModel(l.LastModel) {
+			t.Fatalf("invalid LastModel %q", l.LastModel)
+		}
+		if !core.ValidLLMPromptSHA256(l.LastPromptSHA256) {
+			t.Fatalf("invalid LastPromptSHA256 %q", l.LastPromptSHA256)
+		}
+		if l.LastInputTokens < 0 || l.LastOutputTokens < 0 || l.LastDurationMs < 0 {
+			t.Fatalf("negative LLM stats: %+v", l)
+		}
+	}
 }
 
 // Property: arbitrary event streams never panic, stay bounded/clamped, and
@@ -167,6 +206,7 @@ func FuzzReduceArbitraryStream(f *testing.F) {
 	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7})
 	f.Add([]byte{1, 2, 2, 0, 1, 3, 3, 0})
 	f.Add([]byte{2, 3, 4, 1, 1, 2, 2, 1})
+	f.Add([]byte{35, 1, 2, 3, 36, 1, 2, 3, 37, 1, 2, 3, 38, 1, 2, 3})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		cfg := config.Default()
 		evs := fuzzEvents(data)

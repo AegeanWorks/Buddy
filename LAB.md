@@ -1479,3 +1479,92 @@ Closed the last undocumented residual from the fourth read-only review pass.
 - **Verification:** full suite/vet and 5/5 gates green; guidelines 7,474 chars
   under the 7.5k budget.
 - **Still tracked:** max-halt watchdog only (documented v1 deviation).
+
+## Run 56 - Sixth free-model function audit (every package/function; verified fixes)
+
+A free-model swarm audited every Buddy production file/function and cross-cutting
+docs/tests; the root verified each candidate against source and tests and fixed
+only confirmed defects.
+
+- **Core:** same-tick commitment deadline + fresh notice now emits one
+  `CommitmentBroken`; non-finite `ParamTuned` values are inert; `State.Clone`
+  preserves non-nil empty slices.
+- **Store/effect/perceive confinement:** empty-group fsync failure poisons the
+  store; snapshot anchor must precede the head; `ArtifactCheck` rejects symlinked
+  parent aliases via lexical/resolved parent checks; lease existence/listing/reserve
+  refuse hard-linked leaves; perception revalidates the channel root each scan,
+  rechecks resolved paths in hash/quarantine, widens chunk overlap to 4096 bytes,
+  and case-folds the Bearer prefilter.
+- **CLI/social:** `doSocial` propagates state-load errors and enqueues through a
+  descriptor-checked confined read and `nooverwrite.Move`.
+- **Health/narrative/corpse-check:** non-finite ETAs are sanitized, epoch-zero and
+  missing ticks are tracked without the zero sentinel, asleep-with-no-tick is STALE,
+  narrative stops deduping empty EffectDone IDs, renders terminal next as none, and
+  sanitizes U+2028/U+2029; FromLog tracks Halted/Dead/Resume boundaries, ignores
+  empty novel hashes, and SimulateSeeded guards negative ticks. Seenness/kernel
+  comments corrected to match pinned behavior.
+- **Verification:** full `go test ./... --count=1` and `go vet ./...` pass; cold
+  ingest after 4096-byte overlap p50 21.8 ms / worst 33.3 ms (gate ≤100/≤300 ms);
+  5/5 gates green.
+- **Still tracked:** max-halt watchdog deviation, full-history streaming known gap,
+  and previously documented PERF gaps.
+
+## Run 57 - Seventh audit wave: lock cleanup and narrative folded-state citations
+
+A second free-model audit wave covered every Buddy package and docs/tests; no new
+subagent-confirmed production defects were found, while root verification of
+remaining low-severity paths closed four concrete issues.
+
+- **Lock release/trash:** `Lock.Release` now returns nil after successfully restoring
+  a displaced lock when the trash read errors (no false failure); `sweepStaleTrash`
+  also reclaims aged `.release-*` crash leftovers alongside `.stale-*`/`.lock-*`.
+- **Narrative state integrity:** when folded `JournalCount>0` but retained history
+  no longer contains the journal records, narrative no longer claims "I have not
+  journalled anything yet"; dream claims require a real `Dreamed` record instead of
+  citing an unrelated seq.
+- **Verification:** failing-first tests added for all four fixes; focused narrative
+  and store packages pass; cold-ingest gate ran p50 ~25 ms / worst 28–38 ms on idle
+  host; full suite/vet and 5/5 gates re-run after docs sync.
+- **Still tracked:** max-halt watchdog deviation, full-history streaming gap, and
+  previously documented PERF gaps.
+## Run 58 - Optional advisory LLM think organ and persisted organism config
+
+Implemented the approved future-LLM plan (ADR-037), keeping LLM off by default.
+
+- **Config persistence:** `Config` gains omitempty `llm_enabled`, `llm_think_every_s`,
+  `llm_timeout_ms` and `llm_allow_remote`; default config hash and legacy snapshot/state JSON stay
+  byte-compatible. New `state/config.json` is a confined, versioned envelope written atomically before
+  Genesis, verified against Genesis/snapshot ConfigHash, archived by `init --force`, and read by all
+  commands; `simulate` refuses LLM-enabled configs before touching the log.
+- **Core protocol:** optional `State.LLM` pointer cached COW/cloned; new state events
+  `ThinkRequested`, `ThinkCompleted`, `ThinkFailed`, `ThinkTimedOut` with closed validation, quiet-tick
+  cadence scheduling, timeout recovery, Halt clearing and full codec/COW/snapshot/replay/fuzz/delta
+  coverage. No action, drive, effect or health behavior changes.
+- **Provider seam:** `internal/shell/think` builds a bounded deterministic prompt (state plus
+  redacted operator goals/memories; no untrusted world text/previews), parses strict JSON with closed
+  enums and numeric bounds, and calls an OpenAI-compatible HTTP endpoint with env-only secrets,
+  local-first endpoint policy, no redirects/proxy, request/response caps and timeout/cancel classes.
+- **Runtime/CLI:** `Runner` appends/fsyncs `ThinkRequested` before launching one async single-flight
+  call, drains completion next tick (soft failure, no Halt), expires pending requests, cancels on
+  Halt/Dead, and settles before shutdown/lock release; rotation preserves pending think across
+  snapshot+tail. `init -llm` flags, `run` preflight, `self`/`narrative` cited surfaces, and usage/docs
+  updated; raw prompt/response/keys never logged.
+- **Verification:** config/init/hardlink/force/simulate tests, core event/snapshot/fuzz/delta/parity
+  tests, strict parser/endpoint/HTTP tests including injected-transport TLS and remote HTTPS opt-in,
+  golden prompt digest, synthetic secret/PII redaction and control-char caps, health parity, runner
+  async/slow/timeout/late/settle/halt/rotation tests with settled goroutine/channel assertions and
+  slow-thinker tick p99 <100ms, self/narrative surfaces, CLI preflight, surface/log/stderr leak checks
+  and local fake-server end-to-end tests; full `go test ./... -count=1`, `go vet ./...`, targeted
+  `-race`, 5s `FuzzReduceArbitraryStream` plus 3s `FuzzDecodeArbitraryPayload` campaigns, and 5/5
+  AIKit gates (re-run after docs sync). Idle cold-ingest gate p50 31.8 ms / worst 34.8 ms; prompt
+  build benchmark ~41-43 us/op, 6.2 KB/op. README documents remote transmission, crash token-loss and
+  wall-clock deadline caveats; G-004/G-012 wording updated.
+- **Focused independent review:** fixed six confirmed findings -- fsync `ThinkRequested` before
+  launching the HTTP call, try all resolved loopback addresses for `localhost`, full-span redaction
+  for PEM blocks/quoted assignments/credentialed URLs, generic malformed-URL errors, Unicode Cf and
+  invalid UTF-8 stripping/rejection, and refusal of `init -llm` on an already-initialized organism
+  without `--force`; added regression tests, and the slow-thinker p99 test retries transient host
+  load.
+- **Still deferred:** any LLM action/effect influence, operator chat, untrusted-text reasoning or
+  tool use requires a separate plan/ADR and safety gates; max-halt watchdog deviation and documented
+  PERF gaps remain tracked.

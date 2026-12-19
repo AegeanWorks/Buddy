@@ -33,6 +33,24 @@ func TestLockRecordFormat(t *testing.T) {
 	}
 }
 
+func TestReleaseReturnsNilAfterSuccessfulRestoreOnReadError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lockdir")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l := &Lock{path: path, pid: 42}
+	if err := l.Release(); err != nil {
+		t.Fatalf("Release returned error after successful restore: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("displaced lock path was not restored: %v", err)
+	}
+	if leftovers, _ := filepath.Glob(path + ".release-*"); len(leftovers) != 0 {
+		t.Fatalf("release left trash files: %v", leftovers)
+	}
+}
+
 func TestRestoreDisplacedLock(t *testing.T) {
 	t.Run("restores when path is absent", func(t *testing.T) {
 		dir := t.TempDir()

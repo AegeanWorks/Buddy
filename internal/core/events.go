@@ -252,6 +252,42 @@ type PredictionChecked struct {
 	Reason    string `json:"reason"` // "action" or "timeout"
 }
 
+// Think organ events (advisory-only). ThinkRequested/ThinkTimedOut are
+// reducer-emitted state events; ThinkCompleted/ThinkFailed are shell-appended
+// after an async provider call. No free-form model text is stored.
+type ThinkRequested struct {
+	ID            string  `json:"id"`
+	RequestTick   uint64  `json:"request_tick"`
+	DeadlineMs    int64   `json:"deadline_ms"`
+	NextDueAwakeS float64 `json:"next_due_awake_s"`
+}
+
+type ThinkCompleted struct {
+	ID             string  `json:"id"`
+	Recommendation string  `json:"recommendation"`
+	Confidence     float64 `json:"confidence"`
+	Reason         string  `json:"reason"`
+	Model          string  `json:"model,omitempty"`
+	PromptSHA256   string  `json:"prompt_sha256,omitempty"`
+	InputTokens    int64   `json:"input_tokens,omitempty"`
+	OutputTokens   int64   `json:"output_tokens,omitempty"`
+	DurationMs     int64   `json:"duration_ms,omitempty"`
+}
+
+type ThinkFailed struct {
+	ID           string `json:"id"`
+	Failure      string `json:"failure"`
+	Model        string `json:"model,omitempty"`
+	PromptSHA256 string `json:"prompt_sha256,omitempty"`
+	InputTokens  int64  `json:"input_tokens,omitempty"`
+	OutputTokens int64  `json:"output_tokens,omitempty"`
+	DurationMs   int64  `json:"duration_ms,omitempty"`
+}
+
+type ThinkTimedOut struct {
+	ID string `json:"id"`
+}
+
 func (Genesis) Kind() string           { return "Genesis" }
 func (Tick) Kind() string              { return "Tick" }
 func (Perceived) Kind() string         { return "Perceived" }
@@ -284,3 +320,7 @@ func (BudgetTrip) Kind() string        { return "BudgetTrip" }
 func (Degraded) Kind() string          { return "Degraded" }
 func (Recovered) Kind() string         { return "Recovered" }
 func (PredictionChecked) Kind() string { return "PredictionChecked" }
+func (ThinkRequested) Kind() string    { return "ThinkRequested" }
+func (ThinkCompleted) Kind() string    { return "ThinkCompleted" }
+func (ThinkFailed) Kind() string       { return "ThinkFailed" }
+func (ThinkTimedOut) Kind() string     { return "ThinkTimedOut" }

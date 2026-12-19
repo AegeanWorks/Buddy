@@ -213,6 +213,41 @@ func TestHumanDurationGuardsNaNInf(t *testing.T) {
 	}
 }
 
+func TestAssessSanitizesNonFiniteNextExpected(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Mode = core.ModeAsleep
+	st.Energy.Deficit = math.NaN()
+	recs := []store.Sequenced{rec(1, core.Tick{Ts: 1000})}
+	r := health.Assess(cfg, recs, st, 1000)
+	if math.IsNaN(r.NextExpectedS) || math.IsInf(r.NextExpectedS, 0) || r.NextExpectedS < 0 {
+		t.Fatalf("NextExpectedS must be finite non-negative, got %v", r.NextExpectedS)
+	}
+}
+
+func TestAssessTreatsEpochZeroTickAsPresent(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	recs := []store.Sequenced{
+		rec(1, core.Tick{Ts: 0}),
+		rec(2, core.EffectDone{ID: "e", OK: true}),
+	}
+	r := health.Assess(cfg, recs, st, 1000)
+	if r.Verdict != health.ALIVE || r.LastActionAgeS != 1 {
+		t.Fatalf("epoch-zero tick must date the action, got verdict=%s reason=%q age=%.1f", r.Verdict, r.Reason, r.LastActionAgeS)
+	}
+}
+
+func TestAsleepWithoutTickIsStale(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Mode = core.ModeAsleep
+	r := health.Assess(cfg, nil, st, 1000)
+	if r.Verdict == health.ASLEEP {
+		t.Fatalf("asleep with no tick timestamp must not read ASLEEP: %s", r.Reason)
+	}
+}
+
 func TestFutureTickSkewBoundary(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

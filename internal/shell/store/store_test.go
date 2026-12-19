@@ -403,6 +403,46 @@ func TestStorePoisonedAfterFailedWrite(t *testing.T) {
 	}
 }
 
+func TestEmptyFsyncFailurePoisonsStore(t *testing.T) {
+	dir := t.TempDir()
+	s, _, err := store.Open(filepath.Join(dir, "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup(nil, nil, true); err == nil {
+		t.Fatal("fsync on a closed store must fail")
+	}
+	err = s.AppendGroup([]core.Event{core.Tick{Ts: 1, Dt: 1}}, nil, true)
+	if err == nil || !strings.Contains(err.Error(), "poisoned") {
+		t.Fatalf("failed empty-group fsync must poison the store, got %v", err)
+	}
+}
+
+// A crash-leftover .release-* trash file older than a minute is swept on acquire.
+func TestAcquireSweepsOldReleaseTrash(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	trash := path + ".release-1-1"
+	if err := os.WriteFile(trash, []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(trash, old, old); err != nil {
+		t.Fatal(err)
+	}
+	l, err := store.AcquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	if _, err := os.Stat(trash); !os.IsNotExist(err) {
+		t.Fatalf("old release trash should be swept, err=%v", err)
+	}
+}
+
 func fileSize(t *testing.T, path string) int64 {
 	t.Helper()
 	fi, err := os.Stat(path)

@@ -67,6 +67,23 @@ func buildRotated(t *testing.T) (string, config.Config, core.State) {
 	return stateDir, cfg, want
 }
 
+func TestSnapshotRejectsArchiveBaseAtOrPastHead(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := config.Default()
+	snap := store.Snapshot{
+		Version:         store.SnapshotVersion,
+		Seq:             4,
+		Hash:            strings.Repeat("a", 64),
+		ConfigHash:      cfgHash(t, cfg),
+		State:           core.NewState(),
+		ArchiveBaseSeq:  4,
+		ArchiveBaseHash: strings.Repeat("b", 64),
+	}
+	if err := store.WriteSnapshot(stateDir, snap); !errors.Is(err, store.ErrSnapshotCorrupt) {
+		t.Fatalf("archive base at snapshot head must be corrupt, got %v", err)
+	}
+}
+
 func TestSnapshotRoundTripAndChecksum(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
@@ -166,7 +183,7 @@ func TestSnapshotArchiveAnchorMismatchIsCorrupt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap.ArchiveBaseSeq = 99
+	snap.ArchiveBaseSeq = 2
 	snap.ArchiveBaseHash = strings.Repeat("a", 64)
 	if err := store.WriteSnapshot(stateDir, *snap); err != nil {
 		t.Fatal(err)

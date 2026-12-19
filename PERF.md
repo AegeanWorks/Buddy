@@ -111,10 +111,10 @@ ledger after the main-group write; three-sync effect ticks remain unmeasured).
 ordinary 64 KiB text paid ~7.5 ms and a full 1 MiB file would exceed the 50 ms
 `ParseMs` budget. Added cheap byte precondition checks (`AKIA`, `PRIVATE KEY`,
 `gh*_`, `sk-`, `=`/`:`, `github_pat_`, `ASIA`, `@`) before running each regex —
-the regexes still validate full spans and the 256-byte chunk overlap is kept.
+the regexes still validate full spans and the 4096-byte chunk overlap is kept.
 Run 47 later added six extra secret rules (Slack, JWT, Google API, Stripe,
 credentialed DB/broker URL, Bearer token) with their own byte preconditions
-(`xox`, `eyJ`, `AIza`, `sk_`, `://`, `earer`/`EARER`).
+(`xox`, `eyJ`, `AIza`, `sk_`, `://`, case-folded `bearer`).
 
 `BenchmarkHashFileCold` (isolated open+SHA-256+scan+sanitize, 64 KiB) and
 `BenchmarkSenseColdIngest` (forced mtime bump + full Sense, 64 KiB):
@@ -148,6 +148,11 @@ benchmark commands, same host):
 remain well within the cold budget; the run-to-run variance is dominated by
 host/filesystem load rather than the byte preconditions.
 
+Run 56 widened the cross-chunk overlap from 256 to 4096 bytes for long
+boundary-spanning tokens and made the Bearer prefilter case-folded:
+`TestSenseColdIngestBudgetGate` measured p50 21.8 ms, worst 33.3 ms, still well
+inside the ≤100 ms p50 / ≤300 ms worst budget.
+
 ### Cold-scan BudgetTrip tier and perf-test isolation (Runs 48/52)
 
 - `Runner.coldScanBudget` (`100 ms`) logs a distinct `BudgetTrip` when a cold
@@ -173,13 +178,24 @@ host/filesystem load rather than the byte preconditions.
 | `BenchmarkFromLog` | 23,004 | 5,088 | 51 |
 | `BenchmarkEvaluate` | 6,572 | 4,707 | 17 |
 
+### Optional advisory LLM think organ (Run 58)
+
+LLM is off by default and adds no hot-path work when disabled: default `ConfigHash` and legacy
+snapshot JSON stay unchanged, and `BenchmarkReduceIdleTick` measured 550-722 ns/op, 32 B/op,
+2 allocs/op (cgo default) on this host. Prompt construction happens only on a due quiet tick after the
+append/commit, before a goroutine makes the HTTP call off-tick: `BenchmarkBuildPrompt` measured
+40.7-43.2 us/op, ~6.2 KB/op, 313 allocs/op (state brief with typical goals/memories). Idle
+`TestSenseColdIngestBudgetGate` measured p50 31.8 ms / worst 34.8 ms (gate <=100/<=300 ms).
+Runner tests include a fake slow thinker proving Tick does not block and a shutdown test proving
+`SettleAsync` cancels a long timeout promptly, and a 50-tick slow-thinker test asserts tick p99 <100ms; no network or timer waits are added to idle ticks.
+
 ## Budgets (plan §3B ledger, v1)
 
 | Component | Budget | Current evidence |
 |---|---|---|
 | tick compute (reduce) | median < 1 ms | ~0.28–0.35 µs/op idle, 2 allocs (cgo default); ~0.07 µs/op, 0 allocs pure Go; median gate in `TestReduceTickMedianBudget` |
 | perceive steady-state Sense | ≤ 2 ms | ~0.1–0.2 ms @ 200 files × 16 KiB (bench above) |
-| perceive cold scan | ≤100 ms p50 / ≤300 ms p99 | 10×64 KiB changed p50 ~19–21 ms, worst ~24–29 ms after Run 47 detectors (gate ≤300 ms); cold Sense >100 ms logs BudgetTrip tier |
+| perceive cold scan | ≤100 ms p50 / ≤300 ms p99 | 10×64 KiB changed p50 ~19–22 ms, worst ~24–33 ms after Run 47/56 detectors (gate ≤300 ms); cold Sense >100 ms logs BudgetTrip tier |
 | tick wall (steady-state non-effect; effect-tick fsync wall in Known gaps) | p50 < 20 ms | `TestPerceiveSteadyStateBudgetGate` asserts p50 <20 ms plus p99/worst <100 ms (p50 0 s, p99 ~0.6–1.5 ms, worst ~0.6–1.5 ms, stalls 0, steady trips 0) |
 | fsync (AppendGroup) | p50 ≤5 ms | ~1.3–2.0 ms mean on temp SSD (bench; p99 not separately sampled) |
 | boot replay | < 2 s | gateway <2 s read+verify+decode+fold (~14 ms) at ~4k events; snapshot+tail bounds live boot |
@@ -189,7 +205,7 @@ host/filesystem load rather than the byte preconditions.
 | Gate | Test | Budget | Measured |
 |---|---|---|---|
 | steady-state tick (200 unchanged files × 16 KiB) | `TestPerceiveSteadyStateBudgetGate` | p50 <20 ms; p99 **and worst** non-effect tick <100 ms; zero stalls/steady trips | p50 0 s, p99 ~0.6–1.5 ms, worst ~0.6–1.5 ms over 50 ticks |
-| cold ingest (10 changed 64 KiB files) | `TestSenseColdIngestBudgetGate` | p50 ≤100 ms; worst ≤300 ms | p50 ~19–21 ms, worst ~24–29 ms |
+| cold ingest (10 changed 64 KiB files) | `TestSenseColdIngestBudgetGate` | p50 ≤100 ms; worst ≤300 ms | p50 ~19–22 ms, worst ~24–33 ms |
 | boot read+replay (~4k generated events) | `TestReplayBootBudgetGate` | < 2 s (read+verify+decode+fold) | ~14 ms |
 | idle Reduce median (1000 ticks) | `TestReduceTickMedianBudget` | < 1 ms | ~0.3 µs/op cgo (2 allocs) / ~0.07 µs pure (0 allocs) |
 | 24h virtual soak (172,800 ticks) | `TestSoak24hVirtualDay` | < 2 s, bounded state | ~63 ms cgo / ~15.6 ms pure |

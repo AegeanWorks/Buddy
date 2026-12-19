@@ -1,5 +1,5 @@
 // Package selfmodel renders Buddy's self-knowledge from its own state and config.
-// No language model: every line is a deterministic fact drawn from the organism's
+// It never calls a language model: every line is a deterministic fact drawn from the organism's
 // log-folded state, its parameters (which *are* its dispositions), and a forward
 // evaluation of its own decision cascade. It knows what it is, what it has done,
 // what it is like, and what it will do next — because it can read itself.
@@ -10,6 +10,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
@@ -65,6 +66,18 @@ type Facts struct {
 	SocialSent     uint64
 
 	Memories []core.Memory
+
+	LLMEnabled            bool
+	LLMRequests           uint64
+	LLMCompleted          uint64
+	LLMFailed             uint64
+	LLMTimeouts           uint64
+	LLMIgnored            uint64
+	LLMPending            bool
+	LLMLastRecommendation string
+	LLMLastConfidence     float64
+	LLMLastReason         string
+	LLMLastModel          string
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -133,6 +146,20 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		SocialSent:     st.SocialSent,
 
 		Memories: append([]core.Memory(nil), st.Memories...),
+
+		LLMEnabled: cfg.LLMEnabled,
+	}
+	if st.LLM != nil {
+		f.LLMRequests = st.LLM.Requests
+		f.LLMCompleted = st.LLM.Completed
+		f.LLMFailed = st.LLM.Failed
+		f.LLMTimeouts = st.LLM.Timeouts
+		f.LLMIgnored = st.LLM.Ignored
+		f.LLMPending = st.LLM.Pending
+		f.LLMLastRecommendation = st.LLM.LastRecommendation
+		f.LLMLastConfidence = st.LLM.LastConfidence
+		f.LLMLastReason = st.LLM.LastReason
+		f.LLMLastModel = st.LLM.LastModel
 	}
 	return f
 }
@@ -172,6 +199,23 @@ func Render(f Facts, cfg config.Config) string {
 		acc := 100.0 * float64(f.PredHits) / float64(total)
 		fmt.Fprintf(&b, "  know:  predicted my own next action %d/%d correctly (%.0f%%)\n", f.PredHits, total, acc)
 	}
+	if f.LLMEnabled || f.LLMRequests+f.LLMCompleted+f.LLMFailed+f.LLMTimeouts+f.LLMIgnored > 0 {
+		fmt.Fprintf(&b, "  think: %d request(s), %d completed, %d failed, %d timeout(s), %d ignored",
+			f.LLMRequests, f.LLMCompleted, f.LLMFailed, f.LLMTimeouts, f.LLMIgnored)
+		if f.LLMPending {
+			fmt.Fprint(&b, "; advice pending")
+		} else if f.LLMLastRecommendation != "" {
+			conf := "unknown"
+			if !math.IsNaN(f.LLMLastConfidence) && !math.IsInf(f.LLMLastConfidence, 0) &&
+				f.LLMLastConfidence >= 0 && f.LLMLastConfidence <= 1 {
+				conf = fmt.Sprintf("%.2f", f.LLMLastConfidence)
+			}
+			fmt.Fprintf(&b, "; last advice: %s (%s, %s; model %s)",
+				selfOneLine(f.LLMLastRecommendation, 24), conf,
+				selfOneLine(f.LLMLastReason, 32), selfOneLine(f.LLMLastModel, 64))
+		}
+		fmt.Fprintln(&b)
+	}
 	if f.TunedCount > 0 {
 		fmt.Fprintf(&b, "  tuned: notice_thr %.2f (default %.2f) after %d adjustment(s)\n",
 			f.NoticeThrNow, cfg.NoticeThr, f.TunedCount)
@@ -209,13 +253,14 @@ func Render(f Facts, cfg config.Config) string {
 }
 
 func selfOneLine(s string, max int) string {
+	s = strings.ToValidUTF8(s, "")
 	var b strings.Builder
 	n := 0
 	for _, r := range s {
 		if r == '\n' || r == '\r' || r == '\t' || r == 0x2028 || r == 0x2029 {
 			r = ' '
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if n >= max {

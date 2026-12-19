@@ -112,6 +112,18 @@ func Decode(kind string, payload []byte) (Event, error) {
 	case "PredictionChecked":
 		var v PredictionChecked
 		return v, json.Unmarshal(payload, &v)
+	case "ThinkRequested":
+		var v ThinkRequested
+		return v, json.Unmarshal(payload, &v)
+	case "ThinkCompleted":
+		var v ThinkCompleted
+		return v, json.Unmarshal(payload, &v)
+	case "ThinkFailed":
+		var v ThinkFailed
+		return v, json.Unmarshal(payload, &v)
+	case "ThinkTimedOut":
+		var v ThinkTimedOut
+		return v, json.Unmarshal(payload, &v)
 	default:
 		return nil, &UnknownKindError{Kind: kind}
 	}

@@ -20,8 +20,9 @@ func Mismatch(energy, energySetpoint, curiosity, curiositySetpoint float64) floa
 }
 
 // Seenness = exp(-ageSeconds / halfLife). An unseen hash is handled by the
-// caller (seenness 0); here ageSeconds is always a real age. A non-positive or
-// NaN halfLife is invalid and yields 0 (fully unseen) rather than +Inf/NaN.
+// caller (seenness 0); here ageSeconds is always a real age. ageSeconds <= 0
+// yields 1 (fully seen) regardless of halfLife; a non-positive or NaN halfLife
+// at positive age yields 0 (fully unseen) rather than +Inf/NaN.
 func Seenness(ageSeconds, halfLife float64) float64 {
 	return ckernel.Seenness(ageSeconds, halfLife)
 }

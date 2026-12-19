@@ -167,6 +167,35 @@ func TestFromLogFailedDoneSettlesPending(t *testing.T) {
 	}
 }
 
+func TestFromLogIgnoresEmptyNovelHash(t *testing.T) {
+	recs := []store.Sequenced{
+		rec(1, core.Tick{Ts: 1000}),
+		rec(2, core.Perceived{Hash: "", IsNovel: true}),
+		rec(3, core.Tick{Ts: 200_000}),
+	}
+	_, _, stats := corpsecheck.FromLogWithStats(recs)
+	if stats.NoticeCount != 0 || stats.NoticeLatencyMaxS != 0 {
+		t.Fatalf("empty novel hash must not count as a stimulus: %+v", stats)
+	}
+}
+
+func TestFromLogHaltResumeResetsAwakeGap(t *testing.T) {
+	recs := []store.Sequenced{
+		rec(1, core.Tick{Ts: 1000}),
+		rec(2, core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "self"}),
+		rec(3, core.EffectDone{ID: "e1", OK: true, Hash: "j1"}),
+		rec(4, core.Halted{Reason: core.HaltVeto}),
+		rec(5, core.Resume{Cause: core.CauseOperator}),
+		rec(6, core.Tick{Ts: 200_000}),
+		rec(7, core.EffectRequested{ID: "e2", Type: "write-journal", KindName: "self"}),
+		rec(8, core.EffectDone{ID: "e2", OK: true, Hash: "j2"}),
+	}
+	v, _ := corpsecheck.EvaluateLog(recs)
+	if v.MaxAwakeGapS != 0 {
+		t.Fatalf("halt span must not count as awake gap, got %.0fs", v.MaxAwakeGapS)
+	}
+}
+
 // Actions logged before the first Tick cannot be timestamped: they are skipped
 // rather than stamped with TsMs=0 (which would skew interval CV).
 func TestFromLogSkipsLeadingActions(t *testing.T) {

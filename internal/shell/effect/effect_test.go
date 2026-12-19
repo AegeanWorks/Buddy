@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -310,6 +311,32 @@ func TestArtifactMatchesConfinedRefusesHardLink(t *testing.T) {
 	}
 	if effect.ArtifactMatchesConfined(world, link, hash) {
 		t.Fatal("hard-linked artifact must be refused")
+	}
+}
+
+func TestArtifactCheckRefusesSymlinkedParentAlias(t *testing.T) {
+	root := t.TempDir()
+	world := filepath.Join(root, "world")
+	jdir := filepath.Join(world, "journal")
+	if err := os.MkdirAll(jdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "alias journal body"
+	sum := sha256.Sum256([]byte(body))
+	hash := hex.EncodeToString(sum[:])
+	name := "e-0123456789abcdef.md"
+	if err := os.WriteFile(filepath.Join(jdir, name), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aliasDir := filepath.Join(world, "journal_link")
+	if err := os.Symlink(jdir, aliasDir); err != nil {
+		if mk := exec.Command("cmd", "/c", "mklink", "/J", aliasDir, jdir); mk.Run() != nil {
+			t.Skip("symlinks/junctions not permitted on this platform:", err)
+		}
+	}
+	matched, denied := effect.ArtifactCheck(world, filepath.Join(aliasDir, name), hash)
+	if matched || !denied {
+		t.Fatalf("symlinked parent alias must be denied, got matched=%v denied=%v", matched, denied)
 	}
 }
 

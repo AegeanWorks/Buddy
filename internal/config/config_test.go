@@ -13,6 +13,36 @@ func TestDefaultIsValid(t *testing.T) {
 	}
 }
 
+func TestDefaultHashStable(t *testing.T) {
+	// Pre-LLM-fields default hash; omitempty keeps the default JSON byte-identical.
+	const want = "c13745fb45f5735512ffce24d7e43b2f9d89c0fce91b41fb94c6712383368723"
+	got, err := config.Default().Hash()
+	if err != nil {
+		t.Fatalf("default Hash: %v", err)
+	}
+	if got != want {
+		t.Fatalf("default config hash changed: got %s want %s", got, want)
+	}
+}
+
+func TestEnabledLLMConfigValid(t *testing.T) {
+	c := config.Default()
+	c.LLMEnabled = true
+	c.LLMThinkEveryS = config.DefaultLLMThinkEveryS
+	c.LLMTimeoutMs = config.DefaultLLMTimeoutMs
+	c.LLMAllowRemote = true
+	if err := c.Validate(); err != nil {
+		t.Fatalf("enabled LLM config should be valid: %v", err)
+	}
+	h, err := c.Hash()
+	if err != nil || len(h) != 64 {
+		t.Fatalf("enabled LLM Hash = %q, %v", h, err)
+	}
+	if h == "c13745fb45f5735512ffce24d7e43b2f9d89c0fce91b41fb94c6712383368723" {
+		t.Fatal("enabled LLM config must have a distinct hash")
+	}
+}
+
 func TestValidateRejectsIncoherentConfig(t *testing.T) {
 	bad := []struct {
 		name string
@@ -54,6 +84,21 @@ func TestValidateRejectsIncoherentConfig(t *testing.T) {
 		{"NaN dream cadence", func(c *config.Config) { c.DreamEveryS = math.NaN() }},
 		{"idle span overflow", func(c *config.Config) { c.IdleAfterMinS, c.IdleAfterMaxS = 1, int64(math.MaxUint32)+2 }},
 		{"negative max line len", func(c *config.Config) { c.MaxLineLen = -1 }},
+		{"disabled LLM with cadence", func(c *config.Config) { c.LLMThinkEveryS = 300 }},
+		{"disabled LLM with timeout", func(c *config.Config) { c.LLMTimeoutMs = 15000 }},
+		{"disabled LLM with remote", func(c *config.Config) { c.LLMAllowRemote = true }},
+		{"enabled LLM without cadence", func(c *config.Config) { c.LLMEnabled = true; c.LLMTimeoutMs = 15000 }},
+		{"enabled LLM without timeout", func(c *config.Config) { c.LLMEnabled = true; c.LLMThinkEveryS = 300 }},
+		{"enabled LLM cadence too small", func(c *config.Config) { c.LLMEnabled = true; c.LLMThinkEveryS = 9; c.LLMTimeoutMs = 15000 }},
+		{"enabled LLM cadence too large", func(c *config.Config) { c.LLMEnabled = true; c.LLMThinkEveryS = 86401; c.LLMTimeoutMs = 15000 }},
+		{"enabled LLM timeout too small", func(c *config.Config) { c.LLMEnabled = true; c.LLMThinkEveryS = 300; c.LLMTimeoutMs = 99 }},
+		{"enabled LLM timeout too large", func(c *config.Config) { c.LLMEnabled = true; c.LLMThinkEveryS = 300; c.LLMTimeoutMs = 60001 }},
+		{"enabled LLM NaN cadence", func(c *config.Config) { c.LLMEnabled = true; c.LLMThinkEveryS = math.NaN(); c.LLMTimeoutMs = 15000 }},
+		{"enabled LLM negative zero cadence", func(c *config.Config) {
+			c.LLMEnabled = true
+			c.LLMThinkEveryS = math.Copysign(0, -1)
+			c.LLMTimeoutMs = 15000
+		}},
 	}
 	for _, b := range bad {
 		t.Run(b.name, func(t *testing.T) {

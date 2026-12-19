@@ -69,7 +69,24 @@ type Config struct {
 
 	// Degradation ladder: consecutive healthy ticks needed to drop a level.
 	DegradeRecoverTicks int `json:"degrade_recover_ticks"`
+
+	// Optional advisory LLM think organ (future LLM slice). All fields use
+	// omitempty and zero defaults so the LLM-disabled default ConfigHash stays
+	// byte-identical to previous organisms.
+	LLMEnabled     bool    `json:"llm_enabled,omitempty"`
+	LLMThinkEveryS float64 `json:"llm_think_every_s,omitempty"` // awake seconds between requests
+	LLMTimeoutMs   int     `json:"llm_timeout_ms,omitempty"`
+	LLMAllowRemote bool    `json:"llm_allow_remote,omitempty"`
 }
+
+const (
+	DefaultLLMThinkEveryS = 300.0
+	DefaultLLMTimeoutMs   = 15000
+	minLLMThinkEveryS     = 10.0
+	maxLLMThinkEveryS     = 86400.0
+	minLLMTimeoutMs       = 100
+	maxLLMTimeoutMs       = 60000
+)
 
 func Default() Config {
 	return Config{
@@ -140,6 +157,7 @@ func (c Config) Validate() error {
 		{"tune_lr", c.TuneLR}, {"tune_window_s", c.TuneWindowS}, {"tune_low_per_h", c.TuneLowPerH},
 		{"tune_high_per_h", c.TuneHighPerH},
 		{"dream_every_s", c.DreamEveryS},
+		{"llm_think_every_s", c.LLMThinkEveryS},
 	} {
 		if err := finite(p.name, p.v); err != nil {
 			return err
@@ -212,6 +230,20 @@ func (c Config) Validate() error {
 	if c.ParseMs < 0 || c.ParseMs > maxParseMs || c.EffectsPerMin < 1 || c.TickCapPerSec < 1 || c.SeedNotes < 0 {
 		return fmt.Errorf("limits invalid: parse_ms=%d (0..%d) effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",
 			c.ParseMs, maxParseMs, c.EffectsPerMin, c.TickCapPerSec, c.SeedNotes)
+	}
+	if !c.LLMEnabled {
+		if c.LLMThinkEveryS != 0 || c.LLMTimeoutMs != 0 || c.LLMAllowRemote {
+			return fmt.Errorf("LLM fields must be zero/false when llm_enabled=false")
+		}
+		return nil
+	}
+	if c.LLMThinkEveryS < minLLMThinkEveryS || c.LLMThinkEveryS > maxLLMThinkEveryS {
+		return fmt.Errorf("llm_think_every_s must be in [%g,%g] when llm_enabled=true, got %v",
+			minLLMThinkEveryS, maxLLMThinkEveryS, c.LLMThinkEveryS)
+	}
+	if c.LLMTimeoutMs < minLLMTimeoutMs || c.LLMTimeoutMs > maxLLMTimeoutMs {
+		return fmt.Errorf("llm_timeout_ms must be in [%d,%d] when llm_enabled=true, got %d",
+			minLLMTimeoutMs, maxLLMTimeoutMs, c.LLMTimeoutMs)
 	}
 	return nil
 }

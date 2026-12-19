@@ -49,6 +49,11 @@ func TestCodecRoundTripAllKinds(t *testing.T) {
 		core.Degraded{Level: 2, SinceMs: 10, Reason: "over-budget"},
 		core.Recovered{Level: 1},
 		core.PredictionChecked{Matched: true, Predicted: core.ActionSelf, Actual: core.ActionSelf, Reason: "action"},
+		core.ThinkRequested{ID: "t-0123456789abcdef", RequestTick: 3, DeadlineMs: 15000, NextDueAwakeS: 300},
+		core.ThinkCompleted{ID: "t-0123456789abcdef", Recommendation: core.LLMRecommendationSelf, Confidence: 0.75, Reason: core.LLMReasonIdleAlignment, Model: "local-model", PromptSHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", InputTokens: 10, OutputTokens: 4, DurationMs: 20},
+		core.ThinkFailed{ID: "t-0123456789abcdef", Failure: core.LLMFailureHTTP, Model: "local-model", DurationMs: 9},
+		core.ThinkFailed{ID: "t-0123456789abcdef", Failure: core.LLMFailureSchema},
+		core.ThinkTimedOut{ID: "t-0123456789abcdef"},
 	}
 	for _, in := range events {
 		kind, payload, err := core.Encode(in)

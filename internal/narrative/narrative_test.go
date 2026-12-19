@@ -1,6 +1,7 @@
 package narrative_test
 
 import (
+	"strings"
 	"testing"
 
 	"buddy/internal/config"
@@ -254,6 +255,90 @@ func TestNarrativeMentionsUnknownOutcome(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing unknown-outcome claim:\n%s", narrative.Render(n))
+	}
+}
+
+func TestNarrativeCountsEmptyEffectIDCompletions(t *testing.T) {
+	cfg := config.Default()
+	evs := []core.Event{
+		core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"},
+		core.EffectDone{ID: "", OK: true, Hash: "a"},
+		core.EffectDone{ID: "", OK: true, Hash: "b"},
+	}
+	st, _, _ := core.Reduce(cfg, core.NewState(), evs)
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: evs[0]},
+		{Seq: 2, Kind: "EffectDone", Event: evs[1]},
+		{Seq: 3, Kind: "EffectDone", Event: evs[2]},
+	}
+	out := narrative.Render(narrative.Build(cfg, rs, st))
+	if !strings.Contains(out, "journalled 2 time(s)") || !strings.Contains(out, "most recent entry is logged at seq 3") {
+		t.Fatalf("empty-ID completions must both count and cite the latest:\n%s", out)
+	}
+}
+
+func TestNarrativeDoesNotDenyJournalsFromFoldedState(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	st.JournalCount = 3
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "Tick", Event: core.Tick{Ts: 1, Dt: 1}},
+	}
+	out := narrative.Render(narrative.Build(cfg, rs, st))
+	if strings.Contains(out, "I have not journalled anything yet") {
+		t.Fatalf("folded JournalCount>0 must not be contradicted by pruned history:\n%s", out)
+	}
+}
+
+func TestNarrativeDoesNotCiteNonDreamRecordAsDream(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	st.Dreams = 2
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "Tick", Event: core.Tick{Ts: 1, Dt: 1}},
+	}
+	out := narrative.Render(narrative.Build(cfg, rs, st))
+	if strings.Contains(out, "I dreamed") {
+		t.Fatalf("state-only dream count must not cite an unrelated record:\n%s", out)
+	}
+}
+
+func TestNarrativeTerminalNextIsNone(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	for _, tc := range []struct {
+		name string
+		st   core.State
+	}{
+		{"dead", func() core.State { s := st; s.Dead = true; return s }()},
+		{"halted", func() core.State { s := st; s.Mode = core.ModeHalt; return s }()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := narrative.Render(narrative.Build(cfg, recs(), tc.st))
+			if !strings.Contains(out, "next I expect to none.") || strings.Contains(out, "next I expect to idle.") {
+				t.Fatalf("terminal narrative must forecast none:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestNarrativeSanitizesLineSeparators(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	st.Goals = []core.Goal{{ID: "g-1", Text: "rest\u2028well", Provenance: "operator", Mutability: core.GoalMutabilityFixed}}
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "GoalSet", Event: core.GoalSet{ID: "g-1", Text: "rest\u2028well", Provenance: "operator", Mutability: core.GoalMutabilityFixed}},
+	}
+	out := narrative.Render(narrative.Build(cfg, rs, st))
+	if strings.Contains(out, "\u2028") || !strings.Contains(out, "rest well") {
+		t.Fatalf("goal text line separator not sanitized:\n%q", out)
 	}
 }
 

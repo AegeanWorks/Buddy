@@ -98,6 +98,9 @@ func (s Snapshot) Validate() error {
 	if s.ArchiveBaseSeq > 0 && !validChainHash(s.ArchiveBaseHash) {
 		return fmt.Errorf("%w: invalid archive base anchor", ErrSnapshotCorrupt)
 	}
+	if s.ArchiveBaseSeq > 0 && s.ArchiveBaseSeq >= s.Seq {
+		return fmt.Errorf("%w: archive base seq %d must be less than snapshot seq %d", ErrSnapshotCorrupt, s.ArchiveBaseSeq, s.Seq)
+	}
 	if s.ArchiveBaseSeq == 0 && s.ArchiveBaseHash != "" {
 		return fmt.Errorf("%w: archive base hash without seq", ErrSnapshotCorrupt)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -28,6 +29,7 @@ import (
 	"buddy/internal/session"
 	"buddy/internal/shell/clock"
 	"buddy/internal/shell/effect"
+	"buddy/internal/shell/nooverwrite"
 	"buddy/internal/shell/safety"
 	"buddy/internal/shell/store"
 )
@@ -214,8 +216,10 @@ func usageErr() { fmt.Fprint(os.Stderr, usageText) }
 
 const usageText = `buddy <command> [flags]
 
-  init       create state dir, genesis, world dirs, seed notes (--force archives an existing log)
-  run        the living tick (-ticks N stops resumable; Ctrl-C or state/kill seals Dead)
+  init       create state dir, genesis, world dirs, seed notes (--force archives an existing log;
+             -llm enables advisory thinking with -llm-every-s, -llm-timeout-ms, -llm-allow-remote)
+  run        the living tick (-ticks N stops resumable; Ctrl-C or state/kill seals Dead;
+             LLM-enabled organisms require BUDDY_LLM_URL + BUDDY_LLM_MODEL[/BUDDY_LLM_API_KEY])
   resume     operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead)
   status     liveness verdict + folded state (one human signal first)
   tail       last N log records (seq + kind + payload)
@@ -225,7 +229,7 @@ const usageText = `buddy <command> [flags]
   memory     list / remember / forget persistent operator memories (-add, -forget, -id)
   social     list peers / queue an incoming peer message (-from, -text)
   recall     rank memories by recency + substring + vector similarity (-q, -n)
-  simulate   run N synthetic ticks (real runner, fake clock)
+  simulate   run N synthetic ticks (real runner, fake clock; refuses LLM-enabled configs)
   corpse-check  liveness gate (live/dead/metronome + drive ablation); -log for a real run
 
 flags: -dir <state dir> (default "state"), -world <world dir> (default "world")
@@ -295,11 +299,62 @@ func seedWorldNotes(world, orgID, softIdentity string, n int) error {
 	return writeIfAbsent("self.md", fmt.Sprintf("# self\norganism_id: %s\nsoft_identity: %s\n", orgID, softIdentity))
 }
 
+func organismInitialized(p *paths) (bool, error) {
+	if _, err := os.Stat(store.SnapshotPath(p.dir)); err == nil {
+		return true, nil
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	archs, err := store.ListArchives(p.dir)
+	if err != nil {
+		return false, err
+	}
+	if len(archs) > 0 {
+		return true, nil
+	}
+	fi, err := os.Stat(eventsPath(p.dir))
+	if err == nil {
+		return fi.Size() > 0, nil
+	}
+	if !os.IsNotExist(err) {
+		return false, err
+	}
+	return false, nil
+}
+
 func doInit(args []string) error {
 	fs := newFlagSet("init")
 	p := addPathFlags(fs)
 	force := fs.Bool("force", false, "archive the existing log and start a fresh organism")
+	llm := fs.Bool("llm", false, "enable the optional advisory LLM think organ")
+	llmEvery := fs.Float64("llm-every-s", config.DefaultLLMThinkEveryS, "awake seconds between LLM think requests (with -llm)")
+	llmTimeout := fs.Int("llm-timeout-ms", config.DefaultLLMTimeoutMs, "LLM request timeout in milliseconds (with -llm)")
+	llmRemote := fs.Bool("llm-allow-remote", false, "allow a non-loopback HTTPS LLM endpoint (with -llm)")
 	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	llmFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "llm-every-s", "llm-timeout-ms", "llm-allow-remote":
+			llmFlagSet = true
+		}
+	})
+	if !*llm && llmFlagSet {
+		return usagef("llm init flags require -llm")
+	}
+	cfg := config.Default()
+	if *llm {
+		cfg.LLMEnabled = true
+		cfg.LLMThinkEveryS = *llmEvery
+		cfg.LLMTimeoutMs = *llmTimeout
+		cfg.LLMAllowRemote = *llmRemote
+	}
+	if err := cfg.Validate(); err != nil {
+		return usagef("invalid llm config: %v", err)
+	}
+	cfgHash, err := cfg.Hash()
+	if err != nil {
 		return err
 	}
 
@@ -317,10 +372,17 @@ func doInit(args []string) error {
 			return err
 		}
 	}
-	cfg := config.Default()
-	cfgHash, err := cfg.Hash()
-	if err != nil {
-		return err
+	if !*force && (*llm || llmFlagSet) {
+		existing, ierr := organismInitialized(p)
+		if ierr != nil {
+			return ierr
+		}
+		if existing {
+			return hinted(
+				fmt.Errorf("organism in %s is already initialized; LLM config is immutable and cannot be enabled on an existing organism", p.dir),
+				fmt.Sprintf("use `buddy init -dir %s --force` to archive the existing organism and create a fresh one, or choose a new -dir", p.dir),
+			)
+		}
 	}
 	archived := ""
 	if *force {
@@ -334,10 +396,10 @@ func doInit(args []string) error {
 		} else if !os.IsNotExist(serr) {
 			return serr
 		}
-		// Snapshot + archive segments and reserve leases belong to the old
-		// organism too; move them aside so the fresh organism cannot fold the
-		// retired history or inherit stale leases.
-		for _, extra := range []string{store.SnapshotPath(p.dir), store.ArchiveDir(p.dir), effect.LeaseDir(p.dir)} {
+		// Snapshot, archived segments, reserve leases and config belong to the old
+		// organism too; move them aside so the fresh organism cannot fold retired
+		// history, inherit stale leases or read the old config.
+		for _, extra := range []string{store.SnapshotPath(p.dir), store.ArchiveDir(p.dir), effect.LeaseDir(p.dir), organismConfigPath(p.dir)} {
 			if _, serr := os.Stat(extra); serr == nil {
 				if err := os.Rename(extra, fmt.Sprintf("%s.sealed-%d", extra, ts)); err != nil {
 					return fmt.Errorf("archive %s: %w", extra, err)
@@ -351,8 +413,7 @@ func doInit(args []string) error {
 		if kerr := os.Remove(filepath.Join(p.dir, "kill")); kerr != nil && !os.IsNotExist(kerr) {
 			return fmt.Errorf("clear stale kill file: %w", kerr)
 		}
-	}
-	if !*force {
+	} else {
 		if _, serr := os.Stat(store.SnapshotPath(p.dir)); serr == nil {
 			fmt.Println("already initialized")
 			return nil
@@ -380,6 +441,11 @@ func doInit(args []string) error {
 	}
 	id, err := newID()
 	if err != nil {
+		return err
+	}
+	// Write config before Genesis so a crash cannot leave an LLM-enabled Genesis
+	// without its persisted immutable config.
+	if err := writeOrganismConfig(p.dir, cfg); err != nil {
 		return err
 	}
 	const softIdentity = "curious"
@@ -410,7 +476,10 @@ func doInit(args []string) error {
 // without holding the lock). Boot state comes from the snapshot + active tail;
 // the full verified record history is returned for view commands.
 func readModel(p *paths) (config.Config, core.State, []store.Sequenced, error) {
-	cfg := config.Default()
+	cfg, err := loadOrganismConfig(p.dir)
+	if err != nil {
+		return cfg, core.State{}, nil, err
+	}
 	loaded, err := store.LoadRead(p.dir)
 	if err != nil {
 		return cfg, core.State{}, nil, err
@@ -501,7 +570,10 @@ func lastSeq(recs []store.Sequenced) uint64 {
 // loadWrite opens the store for writing, replays, and reconciles orphan effects.
 // The caller MUST hold the state-dir lock first (reconcile appends records).
 func loadWrite(p *paths) (config.Config, core.State, *store.Store, bootrec.Result, error) {
-	cfg := config.Default()
+	cfg, err := loadOrganismConfig(p.dir)
+	if err != nil {
+		return cfg, core.State{}, nil, bootrec.Result{}, err
+	}
 	loaded, s, err := store.LoadWrite(p.dir)
 	if err != nil {
 		return cfg, core.State{}, nil, bootrec.Result{}, err
@@ -669,6 +741,14 @@ func doSimulate(args []string) error {
 	if *n > 1 && stepCheck*time.Duration(*n-1) <= 0 {
 		return usagef("-n * -dt overflows the simulated span (n=%d dt=%d)", *n, *dtMs)
 	}
+	cfgPre, cerr := loadOrganismConfig(p.dir)
+	if cerr != nil {
+		return cerr
+	}
+	if cfgPre.LLMEnabled {
+		return hinted(fmt.Errorf("simulate refuses LLM-enabled organism configs"),
+			"run simulate only on an LLM-disabled organism or use a fresh state dir; simulation must stay offline")
+	}
 	if err := requireInitialized(p); err != nil {
 		return err
 	}
@@ -760,6 +840,14 @@ func doRun(args []string) error {
 	if err := requireInitialized(p); err != nil {
 		return err
 	}
+	cfgPre, preErr := loadOrganismConfig(p.dir)
+	if preErr != nil {
+		return preErr
+	}
+	thinker, preErr := newThinker(cfgPre)
+	if preErr != nil {
+		return preErr
+	}
 
 	// Write path: take the lock BEFORE loading/reconciling.
 	lock, err := store.AcquireLock(filepath.Join(p.dir, "lock"))
@@ -786,10 +874,20 @@ func doRun(args []string) error {
 		return fmt.Errorf("organism is halted; run `buddy resume` before running")
 	}
 
+	if cfg.LLMEnabled && thinker == nil {
+		thinker, preErr = newThinker(cfg)
+		if preErr != nil {
+			return preErr
+		}
+	}
+
 	tickEvery := effectiveInterval(cfg, *interval)
 	sess := session.New(cfg, st)
 	r := run.New(cfg, sess, s, p.world, clock.Real())
 	r.SetInterval(tickEvery)
+	if thinker != nil {
+		r.SetThinker(thinker)
+	}
 	// Any in-flight async effect must settle before this command releases the
 	// state lock (the shutdown path also settles before writing its terminal group).
 	defer func() { _ = r.SettleAsync(time.Now()) }()
@@ -920,10 +1018,12 @@ func doCorpseCheck(args []string) error {
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
-	cfg := config.Default()
-
 	// Real-log mode: measure aliveness on an actual lived trace.
 	if *useLog {
+		cfg, cerr := loadOrganismConfig(p.dir)
+		if cerr != nil {
+			return cerr
+		}
 		recs, err := store.ReadAllSequenced(p.dir)
 		if err != nil {
 			return err
@@ -951,10 +1051,12 @@ func doCorpseCheck(args []string) error {
 		}
 		return nil
 	}
-	// Synthetic mode only: -ticks/-novel-every apply here.
+	// Synthetic mode only: -ticks/-novel-every apply here and uses the LLM-disabled
+	// default config.
 	if *ticks < 1 || *novel < 0 {
 		return usagef("-ticks must be >= 1 and -novel-every >= 0 (got ticks=%d novel=%d)", *ticks, *novel)
 	}
+	cfg := config.Default()
 
 	hours := float64(*ticks) * 0.5 / 3600.0
 	arms := []struct {
@@ -1233,13 +1335,15 @@ func doSocial(args []string) error {
 	if err := requireInitialized(p); err != nil {
 		return err
 	}
-	if _, st, _, rerr := readModel(p); rerr == nil {
-		if st.Dead {
-			return deadSealError(p)
-		}
-		if st.Mode == core.ModeHalt {
-			return fmt.Errorf("organism is halted; run `buddy resume` before queueing messages")
-		}
+	_, st, _, err := readModel(p)
+	if err != nil {
+		return err
+	}
+	if st.Dead {
+		return deadSealError(p)
+	}
+	if st.Mode == core.ModeHalt {
+		return fmt.Errorf("organism is halted; run `buddy resume` before queueing messages")
 	}
 	dir, derr := confinedCreateDir(p.world, "social", "inbox")
 	if derr != nil {
@@ -1249,21 +1353,19 @@ func doSocial(args []string) error {
 	hash := hex.EncodeToString(sum[:])
 	name := fmt.Sprintf("%s__%s.txt", *from, hash[:12])
 	full := filepath.Join(dir, name)
-	if li, lerr := os.Lstat(full); lerr == nil {
-		if li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() || hasExtraLink(full) {
-			return fmt.Errorf("message target %s is not a plain file", full)
-		}
-		existing, rerr := os.ReadFile(full)
-		if rerr != nil {
-			return rerr
-		}
-		if string(existing) == string(body) {
+	same, rerr := readConfinedInbox(dir, name, body)
+	if rerr == nil {
+		if same {
 			fmt.Printf("message already queued %s\n", full)
 			return nil
 		}
 		return fmt.Errorf("message file %s already exists with different content", full)
-	} else if !os.IsNotExist(lerr) {
-		return lerr
+	}
+	if !errors.Is(rerr, os.ErrNotExist) {
+		if errors.Is(rerr, errUnsafeEntry) {
+			return fmt.Errorf("message target %s is not a plain file", full)
+		}
+		return rerr
 	}
 	tmp, err := os.CreateTemp(dir, ".msg-*.tmp")
 	if err != nil {
@@ -1281,10 +1383,17 @@ func doSocial(args []string) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, full); err != nil {
+	if err := nooverwrite.Move(tmpName, full); err != nil {
 		_ = os.Remove(tmpName)
-		if existing, rerr := os.ReadFile(full); rerr == nil {
-			if string(existing) == string(body) {
+		if errors.Is(err, os.ErrExist) {
+			same, rerr := readConfinedInbox(dir, name, body)
+			if rerr != nil {
+				if errors.Is(rerr, errUnsafeEntry) {
+					return fmt.Errorf("message target %s is not a plain file", full)
+				}
+				return rerr
+			}
+			if same {
 				fmt.Printf("message already queued %s\n", full)
 				return nil
 			}
@@ -1294,6 +1403,30 @@ func doSocial(args []string) error {
 	}
 	fmt.Printf("message queued %s (from %s, hash %s)\n", full, *from, hash)
 	return nil
+}
+
+func readConfinedInbox(dir, name string, body []byte) (bool, error) {
+	full, info, err := confinedFile(dir, name)
+	if err != nil {
+		return false, err
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	post, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !post.Mode().IsRegular() || !os.SameFile(info, post) || hasExtraLink(full) {
+		return false, fmt.Errorf("%w: %s changed during read", errUnsafeEntry, name)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(body))+1))
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(data, body), nil
 }
 
 func validateMemoryText(s string) (string, error) {

@@ -311,7 +311,10 @@ func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
 	all = append(all, emitted...)
 	if len(all) == 0 {
 		if fsync {
-			return s.file.Sync()
+			if err := s.file.Sync(); err != nil {
+				s.poisoned = true
+				return err
+			}
 		}
 		return nil
 	}

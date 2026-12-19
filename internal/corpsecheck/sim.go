@@ -30,6 +30,9 @@ func Simulate(cfg config.Config, arm Arm, ticks int, novelEvery int) []Sample {
 // change the deterministic idle-window jitter, so running several seeds proves the
 // aliveness gate is not tuned to one trajectory.
 func SimulateSeeded(cfg config.Config, arm Arm, ticks int, novelEvery int, seed string) []Sample {
+	if ticks < 0 {
+		ticks = 0
+	}
 	clk := clock.NewFake(time.Unix(1_700_000_000, 0))
 	st := core.NewState()
 	st.OrganismID = seed
@@ -189,10 +192,15 @@ func FromLogWithStats(recs []store.Sequenced) (samples []Sample, durationSeconds
 		stats.NoticeCount++
 	}
 	mode := core.ModeAwake
+	resumeMarker := false
 	for _, r := range recs {
 		switch e := r.Event.(type) {
 		case core.Tick:
 			note(e.Ts)
+			if resumeMarker {
+				samples = append(samples, Sample{Action: core.ActionIdle, Mode: core.ModeAwake, TsMs: e.Ts})
+				resumeMarker = false
+			}
 			// Perceived events are logged before the Tick of the same batch:
 			// timestamp them at that Tick so a same-tick notice has latency 0.
 			for _, h := range pendingNew {
@@ -214,8 +222,16 @@ func FromLogWithStats(recs []store.Sequenced) (samples []Sample, durationSeconds
 				// (it is not a meaningful action and is ignored by the action bands).
 				samples = append(samples, Sample{Action: core.ActionIdle, Mode: core.ModeAwake, TsMs: lastTs})
 			}
+		case core.Halted, core.Dead:
+			mode = core.ModeHalt
+			if seen {
+				samples = append(samples, Sample{Action: core.ActionIdle, Mode: core.ModeHalt, TsMs: lastTs})
+			}
+		case core.Resume:
+			mode = core.ModeAwake
+			resumeMarker = true
 		case core.Perceived:
-			if e.IsNovel && !announced[e.Hash] {
+			if e.IsNovel && e.Hash != "" && !announced[e.Hash] {
 				announced[e.Hash] = true
 				pendingNew = append(pendingNew, e.Hash)
 			}

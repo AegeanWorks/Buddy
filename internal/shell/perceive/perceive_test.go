@@ -376,6 +376,41 @@ func TestSenseSecretAcrossChunkBoundary(t *testing.T) {
 	}
 }
 
+func TestSenseLongSecretAcrossChunkBoundary(t *testing.T) {
+	w := world(t)
+	token := "eyJ" + strings.Repeat("a", 1000) + "." + strings.Repeat("b", 30) + "." + strings.Repeat("c", 30)
+	prefix := strings.Repeat("x", 32*1024-500)
+	if err := os.WriteFile(filepath.Join(w, "inbox", "long-boundary.txt"), []byte(prefix+token), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ev := perceive.New(w, config.Default()).Sense()[0].(core.Perceived)
+	if ev.Classification != "sensitive_unclassified" {
+		t.Fatalf("long boundary-spanning secret not classified: %q", ev.Classification)
+	}
+}
+
+func TestSenseRootSwapAfterStartFailsClosed(t *testing.T) {
+	w := world(t)
+	p := perceive.New(w, config.Default())
+	inbox := filepath.Join(w, "inbox")
+	outside := t.TempDir()
+	if err := os.RemoveAll(inbox); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, inbox); err != nil {
+		if mk := exec.Command("cmd", "/c", "mklink", "/J", inbox, outside); mk.Run() != nil {
+			t.Skip("symlinks/junctions not permitted on this platform:", err)
+		}
+	}
+	evs := p.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("swapped inbox root must emit one halt, got %v", evs)
+	}
+	if h, ok := evs[0].(core.Halted); !ok || h.Reason != core.HaltPerceive {
+		t.Fatalf("expected Halted{HaltPerceive}, got %+v", evs[0])
+	}
+}
+
 // Quarantine must not move a file through a symlinked quarantine root: the caps
 // halt is still emitted (fail closed) and the file stays in the inbox.
 func TestSenseOversizeQuarantineRefusesLinkedRoot(t *testing.T) {

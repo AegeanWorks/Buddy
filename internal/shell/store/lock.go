@@ -119,12 +119,12 @@ func removeOwnLock(path string, pid int) {
 	}
 }
 
-// sweepStaleTrash removes leftover .stale-* reclaim trash files and .lock-*
-// publish temp files older than a minute (a crash between create/rename and
-// remove must not accumulate forever).
+// sweepStaleTrash removes leftover .stale-* reclaim trash, .release-* release
+// trash and .lock-* publish temp files older than a minute (a crash between
+// create/rename and remove must not accumulate forever).
 func sweepStaleTrash(path string) {
 	dir := filepath.Dir(path)
-	for _, pat := range []string{path + ".stale-*", filepath.Join(dir, ".lock-*")} {
+	for _, pat := range []string{path + ".stale-*", path + ".release-*", filepath.Join(dir, ".lock-*")} {
 		matches, err := filepath.Glob(pat)
 		if err != nil {
 			continue
@@ -255,7 +255,7 @@ func (l *Lock) Release() error {
 		if rerr2 := restoreDisplacedLock(l.path, trash); rerr2 != nil {
 			return rerr2
 		}
-		return rerr
+		return nil
 	}
 	if pid, ok := parseLockPID(got); ok && pid == l.pid {
 		return os.Remove(trash)

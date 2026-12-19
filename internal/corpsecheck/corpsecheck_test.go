@@ -9,6 +9,12 @@ import (
 	"buddy/internal/corpsecheck"
 )
 
+func TestSimulateNegativeTicksDoesNotPanic(t *testing.T) {
+	if got := corpsecheck.SimulateSeeded(config.Default(), corpsecheck.ArmLive, -1, 0, "s"); len(got) != 0 {
+		t.Fatalf("negative ticks must produce an empty trace, got %d samples", len(got))
+	}
+}
+
 // The detector must PASS a live build and FAIL a dead or metronome build.
 func TestThreeArmFalsifiability(t *testing.T) {
 	cfg := config.Default()

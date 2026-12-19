@@ -56,23 +56,35 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		s.LastDreamRefs = c.LastDreamRefs
 		s.Peers = c.Peers
 		s.Memories = c.Memories
+		s.LLM = c.LLM
 		cloned = true
+	}
+	ensureLLM := func() *LLMState {
+		ensureClone()
+		if s.LLM == nil {
+			s.LLM = &LLMState{}
+		}
+		return s.LLM
 	}
 	var emitted []Event
 	var effects []EffectRequested
+	commitmentResolved := false
 
 	emit := func(e Event) { emitted = append(emitted, e) }
-	halt := func(reason string) {
-		if s.CommitmentActive {
+	resolveCommitment := func(reason string) {
+		if s.CommitmentActive && !commitmentResolved {
 			emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: reason})
+			commitmentResolved = true
+		}
+	}
+	halt := func(reason string) {
+		resolveCommitment(reason)
+		if s.LLM != nil && s.LLM.Pending {
+			ensureClone()
 		}
 		s.enterHalt()
 	}
-	supersedeCommitment := func() {
-		if s.CommitmentActive {
-			emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: "superseded"})
-		}
-	}
+	supersedeCommitment := func() { resolveCommitment("superseded") }
 
 	// topItem selection: among this tick's perceived items that clear the notice
 	// threshold, the alert is the argmax novelty (tie -> oldest, i.e. first in
@@ -281,6 +293,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				break
 			}
 			s.TickCount++
+			timedOutThink := false
+			if s.LLM != nil && s.LLM.Pending && e.Ts > s.LLM.DeadlineMs {
+				emit(ThinkTimedOut{ID: s.LLM.PendingID})
+				timedOutThink = true
+			}
 			dt := e.Dt
 			if dt < 0 {
 				dt = 0
@@ -308,7 +325,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					s.PendingNotice = ""
 					s.PendingFrom = ""
 				}
-				emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: "deadline"})
+				resolveCommitment("deadline")
 			}
 
 			// Resolve topItem for any perceived items in this tick before deliberation.
@@ -412,6 +429,31 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					emit(ev)
 				}
 			}
+			if cfg.LLMEnabled && s.Mode == ModeAwake && s.DegLevel < 3 && !timedOutThink &&
+				len(effects) == 0 && !didMeaningful && s.ActiveEffectID == "" &&
+				(s.LLM == nil || !s.LLM.Pending) {
+				due := false
+				if s.LLM == nil || s.LLM.NextDueAwakeS == 0 {
+					due = s.AwakeSeconds >= cfg.LLMThinkEveryS
+				} else {
+					due = s.AwakeSeconds >= s.LLM.NextDueAwakeS
+				}
+				if due {
+					nextDue := s.AwakeSeconds + cfg.LLMThinkEveryS
+					if !math.IsNaN(nextDue) && !math.IsInf(nextDue, 0) {
+						deadline := e.Ts + int64(cfg.LLMTimeoutMs)
+						if deadline <= 0 || deadline < e.Ts {
+							deadline = int64(cfg.LLMTimeoutMs)
+						}
+						emit(ThinkRequested{
+							ID:            s.thinkID(e.Ts, "think"),
+							RequestTick:   s.TickCount,
+							DeadlineMs:    deadline,
+							NextDueAwakeS: nextDue,
+						})
+					}
+				}
+			}
 
 		case Wake:
 			// Replay-stable record of the Asleep -> Awake edge (table no-op otherwise).
@@ -429,6 +471,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.CommitmentAction = e.Action
 			s.CommitmentTarget = e.Target
 			s.CommitmentDeadlineS = e.DeadlineS
+			commitmentResolved = false
 
 		case CommitmentKept:
 			if s.CommitmentActive && s.CommitmentAction == e.Action && s.CommitmentTarget == e.Target {
@@ -437,6 +480,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.CommitmentTarget = ""
 				s.CommitmentDeadlineS = 0
 				s.CommitmentsKept++
+				commitmentResolved = false
 			}
 
 		case CommitmentBroken:
@@ -446,6 +490,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.CommitmentTarget = ""
 				s.CommitmentDeadlineS = 0
 				s.CommitmentsBroken++
+				commitmentResolved = false
 			}
 
 		case GoalSet:
@@ -551,6 +596,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// allowlist (notice_thr) is applied; unknown params are safe no-ops.
 			if e.Param == "notice_thr" {
 				v := e.To
+				if math.IsNaN(v) || math.IsInf(v, 0) {
+					break
+				}
 				if v < cfg.NoticeThrMin {
 					v = cfg.NoticeThrMin
 				}
@@ -625,6 +673,78 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.DegLevel = lvl
 			}
 			s.RecoveredCount++
+
+		case ThinkRequested:
+			if !validThinkRequested(e) {
+				break
+			}
+			llm := ensureLLM()
+			if llm.Pending {
+				llm.Ignored++
+				break
+			}
+			llm.Pending = true
+			llm.PendingID = e.ID
+			llm.PendingTick = e.RequestTick
+			llm.DeadlineMs = e.DeadlineMs
+			llm.NextDueAwakeS = e.NextDueAwakeS
+			llm.Requests++
+
+		case ThinkCompleted:
+			if !validThinkCompleted(e) {
+				break
+			}
+			llm := ensureLLM()
+			if llm.Pending && llm.PendingID == e.ID {
+				reqTick := llm.PendingTick
+				llm.Pending = false
+				llm.PendingID = ""
+				llm.PendingTick = 0
+				llm.DeadlineMs = 0
+				llm.Completed++
+				llm.LastRecommendation = e.Recommendation
+				llm.LastConfidence = e.Confidence
+				llm.LastReason = e.Reason
+				llm.LastModel = e.Model
+				llm.LastPromptSHA256 = e.PromptSHA256
+				llm.LastInputTokens = e.InputTokens
+				llm.LastOutputTokens = e.OutputTokens
+				llm.LastDurationMs = e.DurationMs
+				llm.LastRequestTick = reqTick
+				llm.LastResultTick = s.TickCount
+			} else {
+				llm.Ignored++
+			}
+
+		case ThinkFailed:
+			if !validThinkFailed(e) {
+				break
+			}
+			llm := ensureLLM()
+			if llm.Pending && llm.PendingID == e.ID {
+				llm.Pending = false
+				llm.PendingID = ""
+				llm.PendingTick = 0
+				llm.DeadlineMs = 0
+				llm.Failed++
+			} else {
+				llm.Ignored++
+			}
+
+		case ThinkTimedOut:
+			if !ValidThinkID(e.ID) {
+				break
+			}
+			llm := ensureLLM()
+			if llm.Pending && llm.PendingID == e.ID {
+				llm.Pending = false
+				llm.PendingID = ""
+				llm.PendingTick = 0
+				llm.DeadlineMs = 0
+				llm.Timeouts++
+			} else {
+				llm.Ignored++
+			}
 		}
 		// Fold the event through the hierarchical life-stage machine after the
 		// flat state transition, then reconcile Mode/Dead consistency. Log-only
@@ -649,6 +769,12 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 func (s *State) enterHalt() {
 	s.Mode = modeNext(s.Mode, machine.TrigHalt)
 	s.PredPending = false
+	if s.LLM != nil && s.LLM.Pending {
+		s.LLM.Pending = false
+		s.LLM.PendingID = ""
+		s.LLM.PendingTick = 0
+		s.LLM.DeadlineMs = 0
+	}
 	// A halted organism abandons any undelivered notice; Resume must start clean.
 	s.PendingNotice = ""
 	s.PendingFrom = ""
@@ -794,6 +920,12 @@ func (s *State) effectID(nowMs int64, salt string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|%d|%d|%s", s.OrganismID, s.TickCount, nowMs, salt)
 	return fmt.Sprintf("e-%x", h.Sum(nil)[:8])
+}
+
+func (s *State) thinkID(nowMs int64, salt string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|think|%d|%d|%s", s.OrganismID, s.TickCount, nowMs, salt)
+	return fmt.Sprintf("t-%x", h.Sum(nil)[:8])
 }
 
 // dreamRefs picks up to three memories for a dream episode: the most recent

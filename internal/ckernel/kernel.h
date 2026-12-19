@@ -6,7 +6,7 @@ extern "C" {
 #endif
 
 /* Pure, allocation-free scalar math kernel for Buddy's drives/attention.
- * Mirrors the Go formulas exactly; NaN clamps to 0 like clamp01. */
+ * Mirrors the Go formulas exactly; clamp01-based formulas map NaN to 0. */
 
 double buddy_clamp01(double v);
 void buddy_step_awake(double energy, double curiosity, double dt,

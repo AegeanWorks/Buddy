@@ -9,6 +9,28 @@ import (
 	"testing"
 )
 
+func TestSocialQueueRejectsUnreadableState(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	world := filepath.Join(dir, "world")
+	if err := doInit([]string{"-dir", stateDir, "-world", world}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "events.log"), []byte("garbage\nmore\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := doSocial([]string{"-dir", stateDir, "-world", world, "-from", "peer-a", "-text", "hello"}); err == nil {
+		t.Fatal("doSocial must propagate a state load error")
+	}
+	entries, err := os.ReadDir(filepath.Join(world, "social", "inbox"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("unreadable state must not queue a message, entries=%v", entries)
+	}
+}
+
 func TestSocialQueueAndSimulateReply(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")

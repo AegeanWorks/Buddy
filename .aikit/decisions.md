@@ -16,18 +16,18 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-34 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+37 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (4): 11, 15, 27, 30
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (13): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22, 29, 34
+- **other** (15): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22, 29, 34, 35, 37
 - **projects** (3): 18, 23, 25
 - **reforge** (3): 31, 32, 33
 - **security** (2): 4, 26
-- **state** (6): 1, 2, 9, 12, 19, 28
+- **state** (7): 1, 2, 9, 12, 19, 28, 36
 - **ui** (6): 23, 24, 25, 31, 32, 33
 
 <!-- adr-index:end -->
@@ -272,3 +272,24 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: The fourth read-only review pass found no remaining guideline violations, but noted one undocumented hardening gap (uncommitted effect temp files left by hard crashes) and minor wording/allowlist documentation gaps (Record has no on-disk version field; ParamTuned unknown params are inert; state-dir snapshot/lock temp names can remain)
 - **Decision**: add confined best-effort `effect.SweepStaleTemps` for journal/outbox temp files matching the exact effect-temp pattern, invoked at the end of `loadWrite` with a stderr diagnostic when non-zero; add a focused sweep test; document the closed v1 ParamTuned allowlist/no-op comment; clarify G-007 logical-v1 wording (unversioned Record); document unswept state-dir temp names in PERF known gaps; verified race detector clean on core/run/effect/store/perceive
 - **Consequences**: stale effect temp files from crashes are reclaimed visibly without deleting unrelated files; docs accurately describe the unversioned logical v1 record schema and inert unknown ParamTuned params; no remaining rule violations beyond the documented max-halt watchdog deviation and explicit PERF known gaps
+
+### ADR-035: Sixth free-model function audit: verified confinement, reducer, health and narrative fixes
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: A free-model swarm audited every Buddy production file/function plus docs/tests; root verified each candidate finding against source and tests before editing
+- **Decision**: Fix duplicate same-tick CommitmentBroken; reject non-finite ParamTuned; preserve clone slice nilness; poison on empty-group fsync failure; validate snapshot anchor<seq; propagate doSocial state errors and use confined no-overwrite social enqueue; deny symlinked parent aliases in ArtifactCheck and hard-linked lease leaves; revalidate perceive roots and resolved paths, widen secret overlap to 4096 and case-fold Bearer; track epoch-zero/no-tick health and sanitize ETA; stop narrative deduping empty IDs, render terminal next none and sanitize line separators; track halt/resume in FromLog and guard negative ticks/empty hashes; correct Seenness/kernel comments
+- **Consequences**: All newly added regression tests pass with full go test ./... and go vet ./...; rejected speculative/low-value findings remain unchanged; documented full-history read/streaming and max-halt watchdog gaps remain tracked
+
+### ADR-036: Seventh audit wave: lock release/trash cleanup and narrative folded-state citations
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: A second free-model audit wave over every Buddy package found no new defects; root verification of remaining low-severity paths confirmed lock-release error handling, release-trash cleanup, and narrative state/log citation contradictions after retention pruning
+- **Decision**: Make Lock.Release return nil when it successfully restores a displaced lock after a trash read error; sweep stale .release-* lock trash alongside .stale-*/.lock-*; omit the 'not journalled anything yet' claim when folded JournalCount>0; emit dream claims only when a Dreamed record is present; add failing-first regression tests for each fix
+- **Consequences**: Normal lock/narrative behavior remains unchanged; transient release read errors no longer report false failures after successful restore; crash-leftover release trash is reclaimed; narrative no longer contradicts folded state or cites unrelated records after retention pruning; all tests and 5/5 gates remain green
+
+### ADR-037: Optional advisory LLM think organ with persisted organism config
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: The user approved a future LLM capability and asked to implement the plan: an optional asynchronous advisory think organ must fit Buddy immutable-config, pure-reducer, hash-chained-log and untrusted-data rules without changing default behavior or tick budgets.
+- **Decision**: Add omitempty LLMEnabled/LLMThinkEveryS/LLMTimeoutMs/LLMAllowRemote config fields and versioned state/config.json persistence; add optional core.LLMState pointer and ThinkRequested/ThinkCompleted/ThinkFailed/ThinkTimedOut state events; add internal/shell/think strict prompt/redaction/parser and local-first OpenAI-compatible client; add runner async single-flight lifecycle with timeout, cancel and settle; add init -llm flags, run preflight, self/narrative surfaces and simulate refusal.
+- **Consequences**: LLM is off by default; default ConfigHash, legacy snapshots and existing logs stay byte-compatible. LLM-enabled organisms have a new ConfigHash, persisted config.json and forward-incompatible new event kinds. Model advice is structured advisory data only: no action/effect influence, no raw untrusted content in prompts, no raw prompt/response/key logs, and remote endpoints require explicit config opt-in plus HTTPS.

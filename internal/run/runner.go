@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"sync"
 	"time"
@@ -20,12 +21,18 @@ import (
 	"buddy/internal/shell/perceive"
 	"buddy/internal/shell/safety"
 	"buddy/internal/shell/store"
+	"buddy/internal/shell/think"
 )
 
 type asyncCompletion struct {
 	req  core.EffectRequested
 	plan core.EffectPlanned
 	res  effect.Result
+}
+
+type thinkCompletion struct {
+	req core.ThinkRequested
+	res think.Result
 }
 
 const asyncLeaseTTL = 2 * time.Minute
@@ -46,6 +53,11 @@ type Runner struct {
 	asyncWG     sync.WaitGroup
 	asyncCancel context.CancelFunc
 	runEffect   func(context.Context, core.EffectRequested, core.EffectPlanned, string) effect.Result
+
+	thinker     think.Thinker
+	thinkCh     chan thinkCompletion
+	thinkWG     sync.WaitGroup
+	thinkCancel context.CancelFunc
 
 	// Degradation ladder (shell-level, logged via BudgetTrip/Degraded/Recovered).
 	workBudget     time.Duration // 0 => use interval
@@ -70,6 +82,7 @@ func New(cfg config.Config, sess *session.Session, st *store.Store, world string
 		interval:       500 * time.Millisecond,
 		coldScanBudget: 100 * time.Millisecond,
 		asyncCh:        make(chan asyncCompletion, 4),
+		thinkCh:        make(chan thinkCompletion, 1),
 
 		// Restore the ladder rung from folded state so shell behavior and the
 		// reducer agree after a restart/resume (no split brain). Recovery timing
@@ -85,6 +98,12 @@ func (r *Runner) SetInterval(d time.Duration) {
 	if d > 0 {
 		r.interval = d
 	}
+}
+
+// SetThinker injects the optional advisory model seam. It is called only when
+// the organism config enables LLM thinking; tests inject deterministic fakes.
+func (r *Runner) SetThinker(t think.Thinker) {
+	r.thinker = t
 }
 
 // Stalls reports how many Awake ticks arrived late (> 2x interval).
@@ -134,6 +153,9 @@ func (r *Runner) Tick(now time.Time) error {
 	// Deliver any completed async effect before the rest of the tick so its
 	// EffectDone (or failed+Halt) is folded as soon as it lands.
 	if err := r.drainAsync(now); err != nil {
+		return err
+	}
+	if err := r.drainThink(now); err != nil {
 		return err
 	}
 	// Rotation first: archive the active segment and snapshot before the log cap
@@ -208,9 +230,16 @@ func (r *Runner) Tick(now time.Time) error {
 	// Stage the fold first (no mutation), append durably, then commit: a failed
 	// append never leaves live state ahead of the log.
 	nextSt, emitted, reqs := r.sess.Preview(evs)
-	// fsync when this group carries an effect OR a halt (a sensed Halted{HaltCaps}
-	// must be durable, not written without sync).
-	fsync := len(reqs) > 0 || nextSt.Mode == core.ModeHalt || coldTrip != nil
+	thinkRequested := false
+	for _, ev := range emitted {
+		if _, ok := ev.(core.ThinkRequested); ok {
+			thinkRequested = true
+			break
+		}
+	}
+	// fsync when this group carries an effect, a halt, or a ThinkRequested (the
+	// request must be durable before any HTTP call).
+	fsync := len(reqs) > 0 || nextSt.Mode == core.ModeHalt || coldTrip != nil || thinkRequested
 	if err := r.store.AppendGroup(evs, emitted, fsync); err != nil {
 		return fmt.Errorf("append: %w", err)
 	}
@@ -237,6 +266,18 @@ func (r *Runner) Tick(now time.Time) error {
 	for _, req := range reqs {
 		if err := r.processRequest(req, now); err != nil {
 			return err
+		}
+	}
+	for _, ev := range emitted {
+		switch e := ev.(type) {
+		case core.ThinkRequested:
+			if err := r.startThink(e, now); err != nil {
+				return err
+			}
+		case core.ThinkTimedOut:
+			if r.thinkCancel != nil {
+				r.thinkCancel()
+			}
 		}
 	}
 	return r.observeBudget(r.clk.Now().Sub(start), now)
@@ -332,6 +373,9 @@ func (r *Runner) cancelAsync() {
 	if r.asyncCancel != nil {
 		r.asyncCancel()
 	}
+	if r.thinkCancel != nil {
+		r.thinkCancel()
+	}
 }
 
 // SettleAsync waits for any in-flight async effect goroutine to finish and
@@ -339,8 +383,123 @@ func (r *Runner) cancelAsync() {
 // before the terminal group / lock release so an effect cannot write after the
 // loop ends or leave a stranded lease.
 func (r *Runner) SettleAsync(now time.Time) error {
+	if r.thinkCancel != nil {
+		r.thinkCancel()
+	}
 	r.asyncWG.Wait()
+	r.thinkWG.Wait()
+	if err := r.drainThink(now); err != nil {
+		return err
+	}
 	return r.drainAsync(now)
+}
+
+const maxThinkStat = int64(1_000_000_000)
+
+func clampThinkStat(v int64) int64 {
+	if v < 0 {
+		return 0
+	}
+	if v > maxThinkStat {
+		return maxThinkStat
+	}
+	return v
+}
+
+func validThinkStat(v int64) bool { return v >= 0 && v <= maxThinkStat }
+
+func thinkEventForResult(id string, res think.Result) core.Event {
+	if res.OK {
+		confOK := !math.IsNaN(res.Confidence) && !math.IsInf(res.Confidence, 0) && res.Confidence >= 0 && res.Confidence <= 1
+		if core.ValidLLMRecommendation(res.Recommendation) && confOK && core.ValidLLMReason(res.Reason) &&
+			core.ValidLLMModel(res.Model) && core.ValidLLMPromptSHA256(res.PromptSHA256) && res.PromptSHA256 != "" &&
+			validThinkStat(res.InputTokens) && validThinkStat(res.OutputTokens) && validThinkStat(res.DurationMs) {
+			return core.ThinkCompleted{
+				ID:             id,
+				Recommendation: res.Recommendation,
+				Confidence:     res.Confidence,
+				Reason:         res.Reason,
+				Model:          res.Model,
+				PromptSHA256:   res.PromptSHA256,
+				InputTokens:    res.InputTokens,
+				OutputTokens:   res.OutputTokens,
+				DurationMs:     res.DurationMs,
+			}
+		}
+		res.Failure = core.LLMFailureSchema
+		res.OK = false
+	}
+	failure := res.Failure
+	if !core.ValidLLMFailure(failure) {
+		failure = core.LLMFailureOther
+	}
+	model := res.Model
+	if !core.ValidLLMModel(model) {
+		model = ""
+	}
+	promptHash := res.PromptSHA256
+	if promptHash != "" && !core.ValidLLMPromptSHA256(promptHash) {
+		promptHash = ""
+	}
+	return core.ThinkFailed{
+		ID:           id,
+		Failure:      failure,
+		Model:        model,
+		PromptSHA256: promptHash,
+		InputTokens:  clampThinkStat(res.InputTokens),
+		OutputTokens: clampThinkStat(res.OutputTokens),
+		DurationMs:   clampThinkStat(res.DurationMs),
+	}
+}
+
+func (r *Runner) logThinkFailure(id, failure string) error {
+	if !core.ValidLLMFailure(failure) {
+		failure = core.LLMFailureOther
+	}
+	return r.logEvents([]core.Event{core.ThinkFailed{ID: id, Failure: failure}})
+}
+
+func (r *Runner) startThink(req core.ThinkRequested, now time.Time) error {
+	if r.thinkCancel != nil {
+		return r.logThinkFailure(req.ID, core.LLMFailureOther)
+	}
+	if r.thinker == nil {
+		return r.logThinkFailure(req.ID, core.LLMFailureConfig)
+	}
+	prompt, err := think.BuildPrompt(r.sess.St)
+	if err != nil {
+		return r.logThinkFailure(req.ID, core.LLMFailureConfig)
+	}
+	timeout := time.Duration(r.cfg.LLMTimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	r.thinkCancel = cancel
+	r.thinkWG.Add(1)
+	go func() {
+		defer r.thinkWG.Done()
+		defer cancel()
+		res := r.thinker.Think(ctx, prompt)
+		r.thinkCh <- thinkCompletion{req: req, res: res}
+	}()
+	return nil
+}
+
+func (r *Runner) drainThink(now time.Time) error {
+	select {
+	case c := <-r.thinkCh:
+		if r.thinkCancel != nil {
+			r.thinkCancel()
+			r.thinkCancel = nil
+		}
+		if r.sess.St.Dead || r.sess.St.Mode == core.ModeHalt {
+			return nil
+		}
+		return r.logEvents([]core.Event{thinkEventForResult(c.req.ID, c.res)})
+	default:
+		return nil
+	}
 }
 
 func (r *Runner) drainAsync(now time.Time) error {

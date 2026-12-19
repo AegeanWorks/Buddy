@@ -32,14 +32,15 @@ func classifyOne(t *testing.T, content string) string {
 // treat this test source as containing a live credential.
 func TestBroaderSecretAndPIIDetectors(t *testing.T) {
 	positives := map[string]string{
-		"slack":    "xox" + "b-1234567890abcdef",
-		"jwt":      "eyJ" + "hbGciOiJIUzI1NiJ9.eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpM",
-		"google":   "AI" + "zaSyA" + "1234567890abcdefghijklmnopqrstuvw",
-		"stripe":   "sk_" + "live_" + "1234567890abcdefghijklmnop",
-		"dburl":    "postgres://user:pass" + "word@db.example.com/app",
-		"bearer":   "Bear" + "er abcdefghijklmnopqrstuvwxyz012345",
-		"email":    "person" + "@example.com",
-		"password": "pass" + "word=hunter2",
+		"slack":        "xox" + "b-1234567890abcdef",
+		"jwt":          "eyJ" + "hbGciOiJIUzI1NiJ9.eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpM",
+		"google":       "AI" + "zaSyA" + "1234567890abcdefghijklmnopqrstuvw",
+		"stripe":       "sk_" + "live_" + "1234567890abcdefghijklmnop",
+		"dburl":        "postgres://user:pass" + "word@db.example.com/app",
+		"bearer":       "Bear" + "er abcdefghijklmnopqrstuvwxyz012345",
+		"bearer-mixed": "bEa" + "ReR abcdefghijklmnopqrstuvwxyz012345",
+		"email":        "person" + "@example.com",
+		"password":     "pass" + "word=hunter2",
 	}
 	for name, text := range positives {
 		t.Run(name, func(t *testing.T) {

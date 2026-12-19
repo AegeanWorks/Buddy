@@ -209,6 +209,34 @@ type State struct {
 	Memories []Memory `json:"memories,omitempty"`
 
 	Dead bool `json:"dead"`
+
+	// Optional advisory LLM think-organ state; nil keeps legacy snapshots and
+	// checksums byte-identical (omitempty). Cloned copy-on-write.
+	LLM *LLMState `json:"llm,omitempty"`
+}
+
+// LLMState is bounded advisory think-organ audit/state.
+type LLMState struct {
+	NextDueAwakeS      float64 `json:"next_due_awake_s,omitempty"`
+	Pending            bool    `json:"pending,omitempty"`
+	PendingID          string  `json:"pending_id,omitempty"`
+	PendingTick        uint64  `json:"pending_tick,omitempty"`
+	DeadlineMs         int64   `json:"deadline_ms,omitempty"`
+	Requests           uint64  `json:"requests,omitempty"`
+	Completed          uint64  `json:"completed,omitempty"`
+	Failed             uint64  `json:"failed,omitempty"`
+	Timeouts           uint64  `json:"timeouts,omitempty"`
+	Ignored            uint64  `json:"ignored,omitempty"`
+	LastRecommendation string  `json:"last_recommendation,omitempty"`
+	LastConfidence     float64 `json:"last_confidence,omitempty"`
+	LastReason         string  `json:"last_reason,omitempty"`
+	LastModel          string  `json:"last_model,omitempty"`
+	LastPromptSHA256   string  `json:"last_prompt_sha256,omitempty"`
+	LastInputTokens    int64   `json:"last_input_tokens,omitempty"`
+	LastOutputTokens   int64   `json:"last_output_tokens,omitempty"`
+	LastDurationMs     int64   `json:"last_duration_ms,omitempty"`
+	LastRequestTick    uint64  `json:"last_request_tick,omitempty"`
+	LastResultTick     uint64  `json:"last_result_tick,omitempty"`
 }
 
 // Peer is one remembered social interlocutor (bounded by PeerCap).
@@ -233,6 +261,15 @@ func NewState() State {
 	}
 }
 
+func cloneSlice[T any](in []T) []T {
+	if in == nil {
+		return nil
+	}
+	out := make([]T, len(in))
+	copy(out, in)
+	return out
+}
+
 func (s State) Clone() State {
 	c := s
 	if s.Seen != nil {
@@ -241,32 +278,22 @@ func (s State) Clone() State {
 			c.Seen[k] = v
 		}
 	}
-	if s.SeenOrder != nil {
-		c.SeenOrder = append([]string(nil), s.SeenOrder...)
-	}
-	if s.JournalRefs != nil {
-		c.JournalRefs = append([]Ref(nil), s.JournalRefs...)
-	}
+	c.SeenOrder = cloneSlice(s.SeenOrder)
+	c.JournalRefs = cloneSlice(s.JournalRefs)
 	if s.AppliedIDs != nil {
 		c.AppliedIDs = make(map[string]bool, len(s.AppliedIDs))
 		for k, v := range s.AppliedIDs {
 			c.AppliedIDs[k] = v
 		}
 	}
-	if s.AppliedOrder != nil {
-		c.AppliedOrder = append([]string(nil), s.AppliedOrder...)
-	}
-	if s.Goals != nil {
-		c.Goals = append([]Goal(nil), s.Goals...)
-	}
-	if s.LastDreamRefs != nil {
-		c.LastDreamRefs = append([]Ref(nil), s.LastDreamRefs...)
-	}
-	if s.Peers != nil {
-		c.Peers = append([]Peer(nil), s.Peers...)
-	}
-	if s.Memories != nil {
-		c.Memories = append([]Memory(nil), s.Memories...)
+	c.AppliedOrder = cloneSlice(s.AppliedOrder)
+	c.Goals = cloneSlice(s.Goals)
+	c.LastDreamRefs = cloneSlice(s.LastDreamRefs)
+	c.Peers = cloneSlice(s.Peers)
+	c.Memories = cloneSlice(s.Memories)
+	if s.LLM != nil {
+		v := *s.LLM
+		c.LLM = &v
 	}
 	return c
 }

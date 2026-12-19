@@ -14,6 +14,49 @@ func reduceAll(cfg config.Config, st core.State, evs []core.Event) core.State {
 	return s
 }
 
+func TestClonePreservesEmptySliceNilness(t *testing.T) {
+	st := core.NewState()
+	st.SeenOrder = []string{}
+	st.JournalRefs = []core.Ref{}
+	st.AppliedOrder = []string{}
+	st.Goals = []core.Goal{}
+	st.LastDreamRefs = []core.Ref{}
+	st.Peers = []core.Peer{}
+	st.Memories = []core.Memory{}
+	c := st.Clone()
+	if !reflect.DeepEqual(st, c) {
+		t.Fatalf("clone changed empty non-nil slices:\nin=%+v\nout=%+v", st, c)
+	}
+}
+
+func TestCommitmentDeadlineAndNewNoticeEmitOneBroken(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.Curiosity.Deficit = 1.0
+	st.CommitmentActive = true
+	st.CommitmentAction = core.ActionNoticed
+	st.CommitmentTarget = "old"
+	st.CommitmentDeadlineS = 1
+	st.AwakeSeconds = 2
+	st.PendingNotice = "old"
+	_, em, _ := core.Reduce(cfg, st, []core.Event{
+		core.Perceived{Hash: "new", IsNovel: true},
+		core.Tick{Ts: 1000, Dt: 1},
+	})
+	broken := 0
+	for _, ev := range em {
+		if b, ok := ev.(core.CommitmentBroken); ok {
+			broken++
+			if b.Reason != "deadline" {
+				t.Fatalf("unexpected commitment break reason %q, emitted=%v", b.Reason, em)
+			}
+		}
+	}
+	if broken != 1 {
+		t.Fatalf("deadline plus new notice must emit exactly one CommitmentBroken, got %d (emitted=%v)", broken, em)
+	}
+}
+
 func TestReplayEqualityIncremental(t *testing.T) {
 	cfg := config.Default()
 	evs := []core.Event{
@@ -76,6 +119,10 @@ func TestReducerDelta(t *testing.T) {
 		{"Degraded", nil, core.Degraded{Level: 1, Reason: "over-budget"}},
 		{"Recovered", nil, core.Recovered{Level: 0}},
 		{"Resume", []core.Event{core.Halted{}}, core.Resume{Cause: core.CauseOperator}},
+		{"ThinkRequested", nil, core.ThinkRequested{ID: "t-0123456789abcdef", RequestTick: 1, DeadlineMs: 2000, NextDueAwakeS: 300}},
+		{"ThinkCompleted", nil, core.ThinkCompleted{ID: "t-0123456789abcdef", Recommendation: core.LLMRecommendationSelf, Confidence: 0.5, Reason: core.LLMReasonOther, Model: "m", PromptSHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+		{"ThinkFailed", nil, core.ThinkFailed{ID: "t-0123456789abcdef", Failure: core.LLMFailureHTTP}},
+		{"ThinkTimedOut", nil, core.ThinkTimedOut{ID: "t-0123456789abcdef"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"math"
 	"testing"
 
 	"buddy/internal/config"
@@ -96,6 +97,21 @@ func TestHaltBreaksCommitmentAndClearsPending(t *testing.T) {
 	st, _, _ = core.Reduce(cfg, st, em)
 	if st.CommitmentActive || st.CommitmentsBroken != 1 {
 		t.Fatalf("halt did not resolve commitment: active=%v broken=%d", st.CommitmentActive, st.CommitmentsBroken)
+	}
+}
+
+func TestParamTunedRejectsNonFinite(t *testing.T) {
+	cfg := config.Default()
+	base := core.NewState()
+	base.NoticeThr = 0.4
+	base.ThrLearned = true
+	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		st, _, _ := core.Reduce(cfg, base, []core.Event{
+			core.ParamTuned{Param: "notice_thr", To: v},
+		})
+		if st.ThrLearned != base.ThrLearned || st.NoticeThr != base.NoticeThr {
+			t.Fatalf("non-finite To %v changed state: learned=%v thr=%v", v, st.ThrLearned, st.NoticeThr)
+		}
 	}
 }
 

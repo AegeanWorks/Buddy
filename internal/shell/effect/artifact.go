@@ -37,6 +37,11 @@ func ArtifactMatchesConfined(world, path, contentHash string) bool {
 
 var artifactDirs = [][]string{{"journal"}, {"social", "outbox"}}
 
+func sameDir(a, b string) bool {
+	rel, err := filepath.Rel(filepath.Clean(a), filepath.Clean(b))
+	return err == nil && rel == "."
+}
+
 // ArtifactCheck is ArtifactMatches restricted to files directly inside one of
 // the closed effect directories (world/journal or world/social/outbox). The path
 // comes from the log (untrusted data), so reconciliation must not ReadFile an
@@ -61,8 +66,13 @@ func ArtifactCheck(world, path, contentHash string) (matched, denied bool) {
 		if !ok {
 			continue
 		}
-		parentReal, perr := filepath.EvalSymlinks(filepath.Dir(clean))
-		if perr != nil || !strings.EqualFold(parentReal, realDir) {
+		parent := filepath.Dir(clean)
+		lexDir := filepath.Join(append([]string{cleanWorld}, parts...)...)
+		if !sameDir(parent, lexDir) && !sameDir(parent, realDir) {
+			continue
+		}
+		parentReal, perr := filepath.EvalSymlinks(parent)
+		if perr != nil || !sameDir(parentReal, realDir) {
 			continue
 		}
 		// The leaf must be a plain regular file (no symlink/reparse/hard-link redirect).
@@ -83,7 +93,7 @@ func ArtifactCheck(world, path, contentHash string) (matched, denied bool) {
 		if err != nil {
 			return false, true
 		}
-		if !strings.EqualFold(filepath.Dir(fReal), realDir) {
+		if !sameDir(filepath.Dir(fReal), realDir) {
 			return false, true
 		}
 		return artifactMatchesChecked(clean, fl, contentHash)

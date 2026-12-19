@@ -84,10 +84,13 @@ func ReserveLease(stateDir, id string, now time.Time, ttl time.Duration) error {
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
-	if _, err := os.Lstat(path); err == nil {
+	if li, lerr := os.Lstat(path); lerr == nil {
+		if li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() || hasMultipleLinks(path) {
+			return deny(fmt.Sprintf("lease %s is not a plain file", path))
+		}
 		return fmt.Errorf("effect lease already held for %s", id)
-	} else if !os.IsNotExist(err) {
-		return err
+	} else if !os.IsNotExist(lerr) {
+		return lerr
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -144,8 +147,9 @@ func LeaseExists(stateDir, id string) bool {
 	if derr != nil {
 		return false
 	}
-	li, err := os.Lstat(filepath.Join(dir, name))
-	return err == nil && li.Mode().IsRegular()
+	path := filepath.Join(dir, name)
+	li, err := os.Lstat(path)
+	return err == nil && li.Mode()&os.ModeSymlink == 0 && li.Mode().IsRegular() && !hasMultipleLinks(path)
 }
 
 // LeaseIDs returns the sorted effect ids with a plain lease file present.
@@ -175,8 +179,9 @@ func LeaseIDs(stateDir string) ([]string, error) {
 		if _, ierr := leaseFileName(id); ierr != nil {
 			continue
 		}
-		li, lerr := os.Lstat(filepath.Join(dir, e.Name()))
-		if lerr != nil || li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() {
+		full := filepath.Join(dir, e.Name())
+		li, lerr := os.Lstat(full)
+		if lerr != nil || li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() || hasMultipleLinks(full) {
 			continue
 		}
 		ids = append(ids, id)

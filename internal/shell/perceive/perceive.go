@@ -109,6 +109,23 @@ func (p *Perceiver) Sense() []core.Event {
 	if p.cfg.FilesPerScan < 1 {
 		return nil
 	}
+	if p.root != "" {
+		r := resolveChannelRoot(p.world, inbox)
+		if r == "" {
+			if p.optional {
+				if _, lerr := os.Lstat(inbox); os.IsNotExist(lerr) {
+					p.root = ""
+					return nil
+				}
+			}
+			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
+		}
+		if r != p.root {
+			p.root = r
+			p.sig = map[string]fileSig{}
+			p.lastHash = map[string]string{}
+		}
+	}
 	if p.root == "" {
 		// Resolve lazily so a channel created after startup (e.g. inbox missing at
 		// boot, then recreated before Resume) recovers without a process restart.
@@ -130,7 +147,8 @@ func (p *Perceiver) Sense() []core.Event {
 		}
 		p.root = r
 	}
-	entries, err := os.ReadDir(inbox)
+	channel := p.root
+	entries, err := os.ReadDir(channel)
 	if err != nil {
 		if os.IsNotExist(err) && p.optional {
 			p.root = ""
@@ -193,7 +211,7 @@ func (p *Perceiver) Sense() []core.Event {
 			// root or linked entry can never be renamed out of the world, and the
 			// halt is emitted even if the move fails (fail closed: caps are still
 			// enforced, and the file is retried on the next scan).
-			if full, ok := p.confine(inbox, name); ok && p.quarantine(full, name) {
+			if full, ok := p.confine(channel, name); ok && p.quarantine(full, name) {
 				delete(p.sig, name)
 				delete(p.lastHash, name)
 			}
@@ -208,7 +226,7 @@ func (p *Perceiver) Sense() []core.Event {
 		if prev, ok := p.sig[name]; ok && prev == sig {
 			continue // unchanged since last hash: stat-only
 		}
-		full, ok := p.confine(inbox, name)
+		full, ok := p.confine(channel, name)
 		if !ok {
 			delete(p.sig, name)
 			delete(p.lastHash, name)
@@ -280,6 +298,9 @@ func socialSender(name string) string {
 // being re-examined every scan. src must come from confine(). Returns true when
 // the file was moved.
 func (p *Perceiver) quarantine(src, name string) bool {
+	if !p.pathUnderRoot(src) {
+		return false
+	}
 	qdir := filepath.Join(p.world, "quarantine")
 	// Validate the quarantine root itself: never create or follow a link/junction
 	// that could redirect the move outside the world. Lstat is re-checked after
@@ -383,13 +404,28 @@ func (p *Perceiver) confine(root, name string) (string, bool) {
 	if err != nil || rrel == ".." || strings.HasPrefix(rrel, ".."+string(os.PathSeparator)) {
 		return "", false
 	}
-	return cleaned, true
+	return resolved, true
+}
+
+func (p *Perceiver) pathUnderRoot(path string) bool {
+	if p.root == "" {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(p.root, resolved)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
 // hashFile streams the content through SHA-256 and simultaneously builds a
 // memory-only preview (capped + control chars stripped) for ingest redaction.
 // The preview never enters the event log; only the classification label does.
 func (p *Perceiver) hashFile(path string) (hash string, preview string, sensitive bool, err error) {
+	if !p.pathUnderRoot(path) {
+		return "", "", false, errSwapped
+	}
 	pre, err := os.Lstat(path)
 	if err != nil {
 		return "", "", false, err
@@ -406,7 +442,7 @@ func (p *Perceiver) hashFile(path string) (hash string, preview string, sensitiv
 	if err != nil {
 		return "", "", false, err
 	}
-	if !post.Mode().IsRegular() || !os.SameFile(pre, post) {
+	if !post.Mode().IsRegular() || !os.SameFile(pre, post) || !p.pathUnderRoot(path) {
 		return "", "", false, errSwapped
 	}
 	start := time.Now()
@@ -439,7 +475,7 @@ func (p *Perceiver) hashFile(path string) (hash string, preview string, sensitiv
 				if sensitiveContent(scan) {
 					seenSensitive = true
 				}
-				const keep = 256
+				const keep = 4096
 				if len(scan) > keep {
 					overlap = append(overlap[:0], scan[len(scan)-keep:]...)
 				} else {
@@ -572,8 +608,32 @@ func sensitiveContent(b []byte) bool {
 	if bytes.Contains(b, []byte("://")) && extraSecretPatterns[4].Match(b) {
 		return true
 	}
-	if (bytes.Contains(b, []byte("earer")) || bytes.Contains(b, []byte("EARER"))) && extraSecretPatterns[5].Match(b) {
+	if containsFoldASCII(b, "bearer") && extraSecretPatterns[5].Match(b) {
 		return true
 	}
 	return bytes.Contains(b, []byte("@")) && piiPattern.Match(b)
+}
+
+func containsFoldASCII(b []byte, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(b) < n {
+		return false
+	}
+	for i := 0; i <= len(b)-n; i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			c := b[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
