@@ -1,101 +1,25 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797671666.38841,
-    "completed_head": "55607a7a411ce471aa5b48fa8b599a8fab90a77b",
-    "completed_tree": "cc09c1f60d785d0210fe3a0adef7d8c63acdb199",
+    "completed_at": 1797681704.29794,
+    "completed_head": "6af5509aede142b7ec07d39e8bd05ab084910a41",
+    "completed_tree": "1359c2074b63ae29aa04c2222d379d59e457e421",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797676302.95724,
+    "lease_until": 1797688886.33066,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
     "status": "completed",
-    "task_id": "buddy-swarm-audit-hardening-2026-12-19",
-    "updated_at": 1797669102.95724,
+    "task_id": "buddy-guideline-alignment-review-2026-12-19",
+    "updated_at": 1797681686.33066,
     "workspaces": [
       {
-        "name": "buddy",
+        "name": "Buddy",
         "path": "projects/Buddy"
       }
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:ctier",
-      "description": "[1/1] C-tier hierarchical states: generic validated HSM + folded State.Stage life-stage tree + self/status surfaces",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Reusable ordered hierarchical machine with ancestor bubbling/initial entry/exit paths; organism life-stage stage path persisted in state/status/self; stage reconciled with Mode/Dead so it cannot diverge.",
-        "mitigation": "HSM validation rejects invalid specs; stage reconciled to Mode/Dead after every event; core lifecycle/fuzz StageValid tests; full suite re-run",
-        "risks": "contract: new internal/hierarchy package, State.Stage field, reducer stage advances; dependency: stdlib only; concurrency: pure; state: replay-stable, snapshot-safe, ConfigHash unchanged.",
-        "why": "Plan C lists hierarchical states; the flat Mode machine lost composite structure, ancestor-inherited transitions and entry/exit paths."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "aca944610f4f880338a5259b9ff466c9dda00fed6260e8b672966b2d554c979e",
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-hierarchy-2026-12-18",
-      "timestamp": 1797662621.58781,
-      "timestamp_str": "2026-12-19 09:43:41",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "description": "[1/1] Implemented hierarchy package, core stage machine/sync, selfmodel render, tests, LAB Run 40/README/ADR-019",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-hierarchy-2026-12-18",
-      "timestamp": 1797662621.92514,
-      "timestamp_str": "2026-12-19 09:43:41",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "checklists": "passed",
-      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-c-tier-hierarchy-2026-12-18",
-      "timestamp": 1797662701.39601,
-      "timestamp_str": "2026-12-19 09:45:01",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:ctier",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-c-tier-hierarchy-2026-12-18' completed successfully.",
-      "head": "9f40a97995182f02d425b836ef5af6ba623cb894",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-c-tier-hierarchy-2026-12-18",
-      "timestamp": 1797662714.06721,
-      "timestamp_str": "2026-12-19 09:45:14"
-    },
     {
       "agent": "t3:ctier",
       "description": "[1/1] C-tier C kernel: native scalar math kernel.c with cgo backend + pure-Go parity fallback, wired into drives/attention",
@@ -402,6 +326,85 @@
       "task_id": "buddy-swarm-audit-hardening-2026-12-19",
       "timestamp": 1797671666.38841,
       "timestamp_str": "2026-12-19 12:14:26"
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Commit audit hardening follow-ups and run guideline alignment review agents",
+      "files_affected": [],
+      "head": "6af5509aede142b7ec07d39e8bd05ab084910a41",
+      "impact_assessment": {
+        "benefits": "Clean committed history plus verified guideline alignment and regression tests for provenance, log-only events, tail cap, backend selection, and confinement",
+        "mitigation": "Focused and full tests, vet, 5/5 gates, and strict check after ledger update",
+        "risks": "contract: pre-existing behavior preserved except operator provenance enforced at fold; dependency: stdlib only; concurrency: read-only review agents; state: replay/snapshot shape unchanged",
+        "why": "User requested committing completed hardening work and checking codebase alignment with G-001..G-015 using subagents without consuming main quota"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "d3684dcdecade9751247615005e9a38be2e9a4c892af2737485d57fefc38fbda",
+      "status": "in_progress",
+      "task_id": "buddy-guideline-alignment-review-2026-12-19",
+      "timestamp": 1797681675.86743,
+      "timestamp_str": "2026-12-19 15:01:15",
+      "workspaces": [
+        {
+          "name": "Buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Committed 9ba15f3 and 6af5509; ran four free-model review subagents; implemented operator-provenance fold enforcement, regression tests, G-004/G-015 clarifications, ADR-031 and cross-references",
+      "files_affected": [],
+      "head": "6af5509aede142b7ec07d39e8bd05ab084910a41",
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-guideline-alignment-review-2026-12-19",
+      "timestamp": 1797681685.73656,
+      "timestamp_str": "2026-12-19 15:01:25",
+      "workspaces": [
+        {
+          "name": "Buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
+      "files_affected": [],
+      "head": "6af5509aede142b7ec07d39e8bd05ab084910a41",
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-guideline-alignment-review-2026-12-19",
+      "timestamp": 1797681686.33066,
+      "timestamp_str": "2026-12-19 15:01:26",
+      "workspaces": [
+        {
+          "name": "Buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-guideline-alignment-review-2026-12-19' completed successfully.",
+      "head": "6af5509aede142b7ec07d39e8bd05ab084910a41",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-guideline-alignment-review-2026-12-19",
+      "timestamp": 1797681704.29794,
+      "timestamp_str": "2026-12-19 15:01:44"
     }
   ],
   "version": 1
