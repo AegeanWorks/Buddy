@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"buddy/internal/config"
@@ -156,6 +157,29 @@ func TestUnsupportedSnapshotVersionRefusedWithoutQuarantine(t *testing.T) {
 	matches, err := filepath.Glob(store.SnapshotPath(stateDir) + ".corrupt-*")
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("unsupported-version snapshot must not be quarantined: %v (err=%v)", matches, err)
+	}
+}
+
+func TestSnapshotArchiveAnchorMismatchIsCorrupt(t *testing.T) {
+	stateDir, _, _ := buildRotated(t)
+	snap, err := store.LoadSnapshot(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap.ArchiveBaseSeq = 99
+	snap.ArchiveBaseHash = strings.Repeat("a", 64)
+	if err := store.WriteSnapshot(stateDir, *snap); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.LoadRead(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Snapshot != nil {
+		t.Fatal("mismatched archive anchor must not be trusted as a snapshot")
+	}
+	if len(loaded.Events) != 6 {
+		t.Fatalf("expected full-replay fallback, got %d events", len(loaded.Events))
 	}
 }
 

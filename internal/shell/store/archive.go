@@ -156,6 +156,12 @@ func readArchivedRecords(stateDir string, base Base) ([]Sequenced, uint64, strin
 func ReadAllSequenced(stateDir string) ([]Sequenced, error) {
 	base := Base{}
 	snap, serr := LoadSnapshot(stateDir)
+	if serr == nil && snap != nil {
+		if verr := verifySnapshotAnchor(stateDir, snap); verr != nil {
+			serr = verr
+			snap = nil
+		}
+	}
 	if serr != nil && !errors.Is(serr, ErrSnapshotCorrupt) {
 		return nil, serr
 	}

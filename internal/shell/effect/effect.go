@@ -8,6 +8,7 @@
 package effect
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"buddy/internal/core"
+	"buddy/internal/shell/nooverwrite"
 )
 
 type Effector struct {
@@ -29,11 +31,12 @@ type Effector struct {
 func New(world string) *Effector { return &Effector{world: world} }
 
 type Result struct {
-	OK     bool
-	Denied bool // policy/confinement denial rather than an I/O failure
-	Path   string
-	Hash   string
-	Reason string
+	OK       bool
+	Denied   bool // policy/confinement denial rather than an I/O failure
+	Canceled bool // aborted before commit because its context was canceled
+	Path     string
+	Hash     string
+	Reason   string
 }
 
 var idRe = regexp.MustCompile(`^e-[0-9a-f]{16}$`)
@@ -173,8 +176,17 @@ func (e *Effector) Plan(req core.EffectRequested, body string) (core.EffectPlann
 // exists with the expected content hash, it is treated as success. The temp file
 // is fsynced before the rename so a crash cannot leave an empty/partial artifact.
 func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body string) Result {
+	return e.RunContext(context.Background(), req, plan, body)
+}
+
+// RunContext is Run with cancellation checks before doing work and immediately
+// before the atomic commit. A canceled run never commits and reports Canceled.
+func (e *Effector) RunContext(ctx context.Context, req core.EffectRequested, plan core.EffectPlanned, body string) Result {
 	if err := checkRequest(req); err != nil {
 		return Result{OK: false, Denied: true, Path: plan.Path, Reason: err.Error()}
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{OK: false, Canceled: true, Path: plan.Path, Reason: "canceled"}
 	}
 	dir, name, err := e.target(req)
 	if err != nil {
@@ -249,26 +261,18 @@ func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body s
 		_ = os.Remove(tmp)
 		return Result{OK: false, Path: plan.Path, Reason: "write-tmp: " + err.Error()}
 	}
-	// Commit without clobber: hard-link the fsynced temp name into place (atomic
-	// EEXIST on POSIX and NTFS). Only if hard links are unsupported, fall back to a
-	// checked rename.
-	if lerr := os.Link(tmp, plan.Path); lerr == nil {
+	if ctx.Err() != nil {
 		_ = os.Remove(tmp)
-	} else if os.IsExist(lerr) {
+		return Result{OK: false, Canceled: true, Path: plan.Path, Reason: "canceled"}
+	}
+	// Commit without clobber: atomic no-replace move (hard link primary; OS
+	// no-replace rename fallback where hard links are unsupported).
+	if err := nooverwrite.Move(tmp, plan.Path); err != nil {
 		_ = os.Remove(tmp)
-		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "effect conflict: target appeared"}
-	} else {
-		if _, serr := os.Lstat(plan.Path); serr == nil {
-			_ = os.Remove(tmp)
+		if errors.Is(err, os.ErrExist) || os.IsExist(err) {
 			return Result{OK: false, Path: plan.Path, Denied: true, Reason: "effect conflict: target appeared"}
-		} else if !errors.Is(serr, os.ErrNotExist) {
-			_ = os.Remove(tmp)
-			return Result{OK: false, Path: plan.Path, Reason: "stat target: " + serr.Error()}
 		}
-		if err := os.Rename(tmp, plan.Path); err != nil {
-			_ = os.Remove(tmp)
-			return Result{OK: false, Path: plan.Path, Reason: "rename: " + err.Error()}
-		}
+		return Result{OK: false, Path: plan.Path, Reason: "commit: " + err.Error()}
 	}
 	// Sync the directory so the rename itself is durable (best effort: Windows
 	// does not support directory handles the same way).

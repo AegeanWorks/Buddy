@@ -1278,3 +1278,113 @@ Applied the verified follow-up items from the guideline/audit review.
 - **Still deferred:** cold-scan-specific BudgetTrip tier, `slog`/error-class IDs,
   max-halt watchdog, async in-Tick cancellation, archived-prefix snapshot-head
   cross-check, quarantine rename-fallback race, broader secret/PII detectors.
+
+## Run 46 - Expanded guidelines under 7.5k budget and enforcement follow-ups
+
+Three fresh free-model reviews of the expanded project guidelines checked code
+compliance, enforcement gaps, and wording. Guidelines expanded to 7,160 chars
+(within the raised 7.5k budget) and tightened as follows.
+
+- **Guidelines:** G-001/G-002/G-003 add core ownership, log-only event semantics
+  (PredictionChecked/EffectRequested state no-ops and reducer-delta exemption),
+  EffectPlanned/async settlement; G-004 names untrusted sources and world-confinement
+  prohibition of external state/.git/config/secrets; G-006 adds stall detector and
+  p50/p99/worst budgets; G-007 clarifies archive pruning and event-log wire format v1;
+  G-010 clarifies Dead is a sealed flag not a Mode; G-011 adds Briefing/terminal group;
+  G-012 scopes diagnostics and notes slog/error-class gap; G-013 lists periodicity/
+  coma/notice-latency gates; G-014 adds lease-only/started-only unknown recovery;
+  G-015 scopes immutability to organism/format version and operator-only writes.
+- **Enforcement:** `TestCoreImportAllowlist` now scans pure helpers for banned
+  imports; `EffectRequested` is documented log-only; steady-state perf gate asserts
+  p50 <20ms along with p99/worst and zero stalls/BudgetTrips; `tail -n` capped at
+  10,000; `LoadRead`/`LoadWrite`/`ReadAllSequenced` verify the snapshot archive
+  anchor against the oldest retained archive (`TestSnapshotArchiveAnchorMismatchIsCorrupt`).
+- **Verification:** `go test ./...`, `go vet ./...`, `aikit update-kb --check`, and
+  `aikit check buddy --allow-dirty` pass 5/5 gates.
+- **Tracked gaps:** max-halt watchdog, structured slog/error class IDs, cold-scan
+  BudgetTrip tier, async in-Tick cancellation, quarantine rename-fallback race,
+  broader secret/PII detectors, dual CGO/pure parity gate.
+
+## Run 47 - Ckernel dual-backend parity reference and broader secret/PII detectors
+
+Closed two tracked gaps from the guideline review.
+
+- **Ckernel parity:** extracted always-compiled pure reference formulas into
+  `internal/ckernel/ckernel_ref.go`; `ckernel_pure.go` delegates to them and the
+  cgo backend calls C. Added `TestActiveBackendMatchesPureReference` (internal
+  package test) comparing active exports to the reference across the edge grid;
+  cgo runs verify C vs Go directly, and `CGO_ENABLED=0` runs verify pure Go vs
+  the same reference.
+- **Secret/PII detection:** extended `perceive.sensitiveContent` with Slack,
+  JWT, Google API key, Stripe secret key, credentialed DB/broker URL and Bearer
+  token patterns, each guarded by a cheap byte precondition; added positive and
+  negative fixture tests using concatenated synthetic strings to avoid storing
+  literal credentials in source/tests.
+- **Verification:** focused packages and both CGO/Pure ckernel test runs pass;
+  full suite/vet and 5/5 gates green; guidelines remain within the 7.5k budget.
+- **Still tracked:** max-halt watchdog, structured slog/error class IDs,
+  cold-scan BudgetTrip tier, async in-Tick cancellation, quarantine rename-fallback
+  race.
+
+## Run 48 - Cold-scan BudgetTrip tier and structured diagnostics
+
+Closed the cold-scan logging and slog/class diagnostic gaps.
+
+- **Cold-scan BudgetTrip tier:** Runner now measures Sense wall duration around
+  inbox+social sensing (`coldScanBudget` default 100ms); an over-budget cold scan
+  prepends `core.BudgetTrip` to the same fsynced tick group and is visible as a
+  distinct tier without being counted as a stall. The steady-state perf gate
+  compares BudgetTrips against the post-warm baseline so the warm cold scan is
+  allowed while steady ticks must add zero trips. Added `TestColdScanTripBudget`.
+- **Structured diagnostics:** runner log-cap/stall/slow-tick warnings now use
+  `log/slog` WARN lines with tick/gap/work fields; CLI error triad carries
+  `Class: usage|runtime` after Why/Fix. Stable per-error IDs remain tracked.
+- **Verification:** run/cmd tests pass; full suite/vet and 5/5 gates green;
+  guidelines remain under the 7.5k budget.
+- **Still tracked:** max-halt watchdog, stable per-error IDs, async in-Tick
+  cancellation, quarantine rename-fallback race.
+
+## Run 49 - Atomic no-clobber fallback and stable CLI error IDs
+
+Closed the quarantine/effect fallback race and stable error ID gaps.
+
+- **Atomic no-clobber move:** added `internal/shell/nooverwrite` with hard-link
+  primary and platform no-replace rename fallback (Windows `MoveFileW`; Linux
+  `renameat2` with `RENAME_NOREPLACE` on amd64/arm64; fail-closed otherwise) and
+  routed `effect.Run` commit and `perceive.quarantine` through it. Added
+  no-replace success/conflict tests.
+- **Stable CLI error IDs:** `cliError` now emits `Class` and `ID`; stable IDs
+  `usage.unknown_command`, `usage.invalid`, `runtime.failed` added with a
+  formatting test.
+- **Verification:** focused package tests pass; cross-compile checks for the
+  no-replace helper; full suite/vet and 5/5 gates green; guidelines remain under
+  the 7.5k budget.
+- **Still tracked:** max-halt watchdog, async in-Tick cancellation.
+
+## Run 50 - In-Tick cancellation of in-flight async effects
+
+Closed the async in-Tick cancellation gap.
+
+- **Effect cancellation:** added `Effect.RunContext` (pre-work and pre-commit
+  cancellation checks, `Result.Canceled`, tmp cleanup, no artifact) while `Run`
+  remains the background-context wrapper.
+- **Runner cancellation:** tracks the active async cancel function and cancels it
+  on Tick/halt/trip transitions; canceled completions in an already-halted state
+  log `EffectDone{OK:false, Reason:"canceled"}`, release the reserve lease, and
+  return a halted error. Added effect-level and in-Tick caps-halt cancellation
+  tests with replay equality.
+- **Verification:** focused and full suite/vet pass; 5/5 gates green; guidelines
+  remain under the 7.5k budget.
+- **Still tracked:** max-halt watchdog only (documented v1 deviation: halted CLI
+  exits so `buddy resume` can take the lock).
+
+## Run 51 - Automated CGO_ENABLED=0 ckernel parity gate
+
+Closed the remaining dual-build enforcement finding from the guideline review.
+
+- Added `TestPureBackendParityGate` in `internal/ckernel` that runs the Go-reference
+  parity test in a `CGO_ENABLED=0` subprocess with a 60s timeout, so the standard
+  `go test ./...` gate exercises both cgo and pure-Go backends.
+- **Verification:** ckernel tests pass (cgo active + pure subprocess); full
+  suite/vet and 5/5 gates green; guidelines remain under the 7.5k budget.
+- **Still tracked:** max-halt watchdog only (documented v1 deviation).

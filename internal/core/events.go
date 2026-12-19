@@ -35,6 +35,9 @@ type NovelIgnored struct {
 	Salience float64 `json:"salience"`
 }
 
+// EffectRequested is LOG-ONLY by design: it is an audit/ordering record emitted
+// before the shell runs an effect and folds as a state no-op (reducer-delta
+// exempt); state changes happen on EffectPlanned/EffectStarted/EffectDone.
 type EffectRequested struct {
 	ID       string        `json:"id"`
 	Type     string        `json:"type"`

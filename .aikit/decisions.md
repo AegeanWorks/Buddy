@@ -16,18 +16,18 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-24 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+30 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
-- **gates** (2): 11, 15
+- **gates** (4): 11, 15, 27, 30
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (11): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22
-- **projects** (2): 18, 23
-- **security** (1): 4
-- **state** (5): 1, 2, 9, 12, 19
-- **ui** (2): 23, 24
+- **other** (12): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22, 29
+- **projects** (3): 18, 23, 25
+- **security** (2): 4, 26
+- **state** (6): 1, 2, 9, 12, 19, 28
+- **ui** (3): 23, 24, 25
 
 <!-- adr-index:end -->
 
@@ -198,3 +198,45 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Verification found that unsupported snapshot versions were wrapped as `ErrSnapshotCorrupt` and quarantined, contradicting G-007 and the persisted-format version rule; guidelines also overstated cold-scan BudgetTrip and I/O ownership, the helper purity gate did not cover every listed pure package, and the reducer fuzz stream omitted event kinds
 - **Decision**: add `ErrSnapshotUnsupported`; `Snapshot.Validate` returns it for an unsupported version and `LoadRead`/`LoadWrite`/`ReadAllSequenced` refuse without modifying/quarantining (tests added); correct G-006/G-009/G-012 wording to match implemented contracts while keeping G-007 enforced; expand `TestNoHelperToCoreImport` to hierarchy/ckernel/vectors/retrieval; extend `FuzzReduceArbitraryStream` to the remaining event kinds; assert `Stalls()==0` and `BudgetTrips==0` in the steady-state gate; make `Lock.Release` compare-and-remove/restore-safe; add `effect.LeaseIDs` + `boot.RecoverOrphansWithLeases` so lease-only effects surface as unknown; record that the Windows truncate-failure claim was refuted by a local probe
 - **Consequences**: unsupported versions fail closed read-only and are never quarantined; lease-only and started-only effects with missing plans halt visibly; lock release cannot delete a replaced owner's lock; remaining deferred items are cold-scan-specific BudgetTrip tier, slog/error-class IDs, max-halt watchdog, async in-Tick cancellation, archived-prefix snapshot-head cross-check, quarantine rename-fallback race, and broader secret detectors
+
+### ADR-025: Expanded project guidelines and enforcement follow-ups
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: Three fresh free-model reviews of the expanded guideline set (under the raised 7.5k char budget) found unenforced or stale claims: helper packages were not scanned for banned imports, wall p50 budget was not asserted, EffectRequested lacked a log-only declaration, tail output was unbounded, snapshot archive anchors were not verified, and several rules needed clearer wording
+- **Decision**: expand `.aikit/guidelines.md` to 7,160 chars covering stall detector, periodicity/coma/latency gates, untrusted sources/prompt injection, EffectPlanned/async lease lifecycle, archive pruning semantics, terminal protocol, log wire-format v1, and source-of-truth note; document EffectRequested as log-only/reducer-delta-exempt; extend `TestCoreImportAllowlist` banned-import scan to all pure helpers; assert non-effect tick p50 <20ms in the perf gate; cap `tail -n` at 10,000; verify snapshot archive anchor against oldest retained archive in LoadRead/LoadWrite/ReadAllSequenced with a mismatch test
+- **Consequences**: guidelines and code agree on enforced contracts; gates remain 5/5; tracked gaps remain max-halt watchdog, structured slog/error class IDs, cold-scan BudgetTrip tier, async in-Tick cancellation, quarantine fallback race, broader secret detectors, and a dual CGO/pure build gate
+
+### ADR-026: Dual-backend C-kernel parity reference and broader secret/PII detectors
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: Review found C-kernel parity was compared only against local formulas of the active backend, and ingest redaction recognized only a narrow set of secret/PII shapes
+- **Decision**: add always-compiled `ckernel_ref.go` pure reference formulas and an internal parity test comparing the active backend (C when cgo, pure Go otherwise) against that reference across the edge grid; extend perceive secret detection with Slack, JWT, Google API, Stripe, credentialed DB/broker URL, and Bearer token rules using cheap byte preconditions, with positive/negative fixture tests built from concatenated synthetic strings
+- **Consequences**: cgo runs verify C vs Go reference directly and CGO_ENABLED=0 runs verify pure vs reference; ingest redaction catches common additional credential shapes while preserving bounded cost and false-positive tests; tracked gaps now exclude these two items
+
+### ADR-027: Cold-scan BudgetTrip tier and structured diagnostics
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: Plan §3B requires cold Sense scans to be logged as a distinct BudgetTrip tier rather than a stall; observability needed structured slog warning lines and CLI error classes; a warm cold scan legitimately trips the cold tier, so the steady-state gate must compare against the post-warm baseline
+- **Decision**: add Runner `coldScanBudget` (default 100ms) and `coldScanTrip`; measure Sense duration around inbox+social sensing, prepend a `core.BudgetTrip` event for over-budget cold scans in the same fsynced tick group (coldTrip forces fsync), and compare steady-state BudgetTrips to the post-warm baseline; replace stderr warnings with structured `slog` WARN lines; add `Class: usage|runtime` to CLI error output; test `coldScanTrip` directly and existing warning capture
+- **Consequences**: cold scans are visible in the state/log without being mistaken for stalls; diagnostics carry structured fields and CLI class; stable per-error IDs remain tracked, along with max-halt watchdog, async in-Tick cancellation, and quarantine rename-fallback race
+
+### ADR-028: Atomic no-clobber fallback and stable CLI error IDs
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: the quarantine and effect commit paths used a checked rename fallback when hard links were unsupported, leaving a TOCTOU window that could overwrite a concurrently created destination; CLI errors carried class but no stable error ID
+- **Decision**: add `internal/shell/nooverwrite.Move` (hard-link + unlink primary; Windows `MoveFileW`, Linux `renameat2(RENAME_NOREPLACE)` on amd64/arm64, fail-closed elsewhere) and route both effect commit and quarantine move through it; add `Class`/`ID` output via `cliError` with stable IDs `usage.unknown_command`, `usage.invalid`, and `runtime.failed`, with tests for no-clobber refusal and CLI error formatting
+- **Consequences**: supported platforms cannot overwrite an existing quarantine/effect target in the fallback race and unsupported hard-link fallbacks fail closed instead of racing; CLI errors now carry stable class+ID; tracked gaps remain max-halt watchdog and async in-Tick cancellation
+
+### ADR-029: In-Tick cancellation of in-flight async effects
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: an async effect started before a Tick hit Halt (for example sensed input-caps or a rung-4 budget halt) kept running after the halt, leaving no cancellation path before commit
+- **Decision**: add `effect.RunContext` with pre-work and pre-commit cancellation checks (`Result.Canceled`, no artifact); Runner tracks the in-flight async cancel function and cancels it on Tick/Halt/trip transitions; `finishAsync` records a canceled `EffectDone{OK:false}` against an already-halted state, releases the lease, and tests cover effect cancellation plus in-Tick caps-halt cancellation with replay equality
+- **Consequences**: in-flight async work stops cleanly before commit on halt and leaves no artifact or lease; the only remaining tracked gap is the documented max-halt watchdog v1 deviation (halted CLI exits so operator resume can take the lock)
+
+### ADR-030: Automated CGO_ENABLED=0 ckernel parity gate
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: ckernel parity tests only exercised the currently compiled backend, so a cgo-enabled gate run could never verify the pure-Go backend built under CGO_ENABLED=0
+- **Decision**: add `TestPureBackendParityGate` running `go test -run ^TestKernelMatchesGoReference$ .` in a CGO_ENABLED=0 subprocess with a 60s timeout and environment override; keep the always-compiled Go reference comparison for the active backend
+- **Consequences**: the standard `go test ./...` gate now verifies both backends in one run (active cgo vs reference and pure Go vs reference); guidelines G-008 are enforced by tests in both build modes

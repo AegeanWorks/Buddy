@@ -159,7 +159,7 @@ func main() {
 	case "-h", "--help", "help":
 		usage()
 	default:
-		fmt.Fprintf(os.Stderr, "error: unknown command %q\nWhy: no such subcommand exists.\nFix: run `buddy --help` for the command list.\n\n", cmd)
+		fmt.Fprint(os.Stderr, cliError(fmt.Sprintf("unknown command %q", cmd), "no such subcommand exists.", "run `buddy --help` for the command list.", "usage", errorIDUsageUnknown)+"\n")
 		usageErr()
 		os.Exit(2)
 	}
@@ -169,7 +169,7 @@ func main() {
 	if err != nil {
 		var ue usageError
 		if errors.As(err, &ue) {
-			fmt.Fprintf(os.Stderr, "error: %v\nWhy: invalid usage.\nFix: run `buddy %s -h` or `buddy --help` for the valid flags.\n\n", err, cmd)
+			fmt.Fprint(os.Stderr, cliError(err.Error(), "invalid usage.", fmt.Sprintf("run `buddy %s -h` or `buddy --help` for the valid flags.", cmd), "usage", errorIDUsageInvalid)+"\n")
 			usageErr()
 			os.Exit(2)
 		}
@@ -178,7 +178,7 @@ func main() {
 		if errors.As(err, &he) {
 			fix = he.fix
 		}
-		fmt.Fprintf(os.Stderr, "error: %v\nWhy: the command could not complete as requested.\nFix: %s\n", err, fix)
+		fmt.Fprint(os.Stderr, cliError(err.Error(), "the command could not complete as requested.", fix, "runtime", errorIDRuntime))
 		os.Exit(1)
 	}
 }
@@ -197,6 +197,16 @@ func parseArgs(fs *flag.FlagSet, args []string) error {
 		return usagef("unexpected arguments %v (flags use -name value)", fs.Args())
 	}
 	return nil
+}
+
+const (
+	errorIDUsageUnknown = "usage.unknown_command"
+	errorIDUsageInvalid = "usage.invalid"
+	errorIDRuntime      = "runtime.failed"
+)
+
+func cliError(head, why, fix, class, id string) string {
+	return fmt.Sprintf("error: %s\nWhy: %s\nFix: %s\nClass: %s\nID: %s\n", head, why, fix, class, id)
 }
 
 // usageErr writes usage to stderr for error paths; usage() stays on stdout for --help.
@@ -609,6 +619,10 @@ func doTail(args []string) error {
 	}
 	if *n < 0 {
 		return usagef("-n must be >= 0, got %d", *n)
+	}
+	const maxTailN = 10000
+	if *n > maxTailN {
+		return usagef("-n must be <= %d (diagnostics are bounded), got %d", maxTailN, *n)
 	}
 
 	recs, err := store.ReadAllSequenced(p.dir)

@@ -19,6 +19,7 @@ import (
 
 	"buddy/internal/config"
 	"buddy/internal/core"
+	"buddy/internal/shell/nooverwrite"
 )
 
 type fileSig struct {
@@ -325,25 +326,10 @@ func (p *Perceiver) quarantine(src, name string) bool {
 		} else if !os.IsNotExist(lerr) {
 			return false
 		}
-		if lerr := os.Link(src, cand); lerr == nil {
-			if rmErr := os.Remove(src); rmErr != nil {
-				_ = os.Remove(cand)
-				return false
-			}
+		if merr := nooverwrite.Move(src, cand); merr == nil {
 			moved = true
 			break
-		} else if os.IsExist(lerr) {
-			continue
-		}
-		// Hard links unsupported here: guarded rename fallback. If the candidate
-		// appeared in the gap, try the next suffix (rename would overwrite it);
-		// any other rename error fails closed for this attempt.
-		if _, serr := os.Lstat(cand); os.IsNotExist(serr) {
-			if rerr := os.Rename(src, cand); rerr == nil {
-				moved = true
-				break
-			}
-		} else if serr == nil {
+		} else if errors.Is(merr, os.ErrExist) || os.IsExist(merr) {
 			continue
 		}
 		return false
@@ -524,6 +510,21 @@ var secretPatterns = []*regexp.Regexp{
 
 var piiPattern = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 
+var extraSecretPatterns = []*regexp.Regexp{
+	// Slack tokens.
+	regexp.MustCompile(`xox[baprs]-[0-9A-Za-z-]{10,}`),
+	// JWT compact serialization.
+	regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`),
+	// Google API key.
+	regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`),
+	// Stripe secret keys.
+	regexp.MustCompile(`sk_(live|test)_[0-9A-Za-z]{16,}`),
+	// Credentialed database/broker URLs.
+	regexp.MustCompile(`(?i)(postgres|postgresql|mysql|mongodb|redis|amqp)://[^\s:/@]+:[^\s@/]+@`),
+	// Bearer authorization tokens.
+	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{20,}`),
+}
+
 // sensitiveContent flags secret patterns and email-shaped PII. Ingest never
 // trusts content; flagging is the minimum for "sensitive_unclassified". Cheap
 // byte preconditions avoid running the regexes on ordinary text (the hot cold-
@@ -555,6 +556,24 @@ func sensitiveContent(b []byte) bool {
 		return true
 	}
 	if bytes.Contains(b, []byte("ASIA")) && secretPatterns[6].Match(b) {
+		return true
+	}
+	if bytes.Contains(b, []byte("xox")) && extraSecretPatterns[0].Match(b) {
+		return true
+	}
+	if bytes.Contains(b, []byte("eyJ")) && extraSecretPatterns[1].Match(b) {
+		return true
+	}
+	if bytes.Contains(b, []byte("AIza")) && extraSecretPatterns[2].Match(b) {
+		return true
+	}
+	if bytes.Contains(b, []byte("sk_")) && extraSecretPatterns[3].Match(b) {
+		return true
+	}
+	if bytes.Contains(b, []byte("://")) && extraSecretPatterns[4].Match(b) {
+		return true
+	}
+	if (bytes.Contains(b, []byte("earer")) || bytes.Contains(b, []byte("EARER"))) && extraSecretPatterns[5].Match(b) {
 		return true
 	}
 	return bytes.Contains(b, []byte("@")) && piiPattern.Match(b)

@@ -4,8 +4,10 @@
 package run
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"sync"
 	"time"
@@ -29,41 +31,45 @@ type asyncCompletion struct {
 const asyncLeaseTTL = 2 * time.Minute
 
 type Runner struct {
-	cfg      config.Config
-	sess     *session.Session
-	store    *store.Store
-	perc     *perceive.Perceiver
-	soc      *perceive.Perceiver
-	eff      *effect.Effector
-	gov      *safety.Governor
-	clk      clock.Clock
-	last     time.Time
-	interval time.Duration
-	stalls   uint64
-	asyncCh  chan asyncCompletion
-	asyncWG  sync.WaitGroup
+	cfg         config.Config
+	sess        *session.Session
+	store       *store.Store
+	perc        *perceive.Perceiver
+	soc         *perceive.Perceiver
+	eff         *effect.Effector
+	gov         *safety.Governor
+	clk         clock.Clock
+	last        time.Time
+	interval    time.Duration
+	stalls      uint64
+	asyncCh     chan asyncCompletion
+	asyncWG     sync.WaitGroup
+	asyncCancel context.CancelFunc
+	runEffect   func(context.Context, core.EffectRequested, core.EffectPlanned, string) effect.Result
 
 	// Degradation ladder (shell-level, logged via BudgetTrip/Degraded/Recovered).
-	workBudget   time.Duration // 0 => use interval
-	degradeLevel int
-	healthyTicks int
-	warnedLogCap bool
+	workBudget     time.Duration // 0 => use interval
+	coldScanBudget time.Duration // Sense work above this logs a cold-scan BudgetTrip
+	degradeLevel   int
+	healthyTicks   int
+	warnedLogCap   bool
 }
 
 func New(cfg config.Config, sess *session.Session, st *store.Store, world string, clk clock.Clock) *Runner {
 	now := clk.Now()
 	return &Runner{
-		cfg:      cfg,
-		sess:     sess,
-		store:    st,
-		perc:     perceive.New(world, cfg),
-		soc:      perceive.NewSocial(world, cfg),
-		eff:      effect.New(world),
-		gov:      safety.New(cfg, now),
-		clk:      clk,
-		last:     now,
-		interval: 500 * time.Millisecond,
-		asyncCh:  make(chan asyncCompletion, 4),
+		cfg:            cfg,
+		sess:           sess,
+		store:          st,
+		perc:           perceive.New(world, cfg),
+		soc:            perceive.NewSocial(world, cfg),
+		eff:            effect.New(world),
+		gov:            safety.New(cfg, now),
+		clk:            clk,
+		last:           now,
+		interval:       500 * time.Millisecond,
+		coldScanBudget: 100 * time.Millisecond,
+		asyncCh:        make(chan asyncCompletion, 4),
 
 		// Restore the ladder rung from folded state so shell behavior and the
 		// reducer agree after a restart/resume (no split brain). Recovery timing
@@ -115,12 +121,14 @@ func (r *Runner) Tick(now time.Time) error {
 	// A halted or sealed organism must not tick: no appends, no self-tuning, no
 	// sensing. It waits for an operator Resume (or a fresh state dir when sealed).
 	if r.sess.St.Dead {
+		r.cancelAsync()
 		return fmt.Errorf("halted: organism is sealed (Dead); waiting for a fresh state dir")
 	}
 	// Keep the shell rung synced with folded state (e.g. an operator Resume in the
 	// same process clears DegLevel in core; the shell must not stay at rung 4).
 	r.degradeLevel = int(r.sess.St.DegLevel)
 	if r.sess.St.Mode == core.ModeHalt {
+		r.cancelAsync()
 		return fmt.Errorf("halted: waiting for resume")
 	}
 	// Deliver any completed async effect before the rest of the tick so its
@@ -141,8 +149,9 @@ func (r *Runner) Tick(now time.Time) error {
 		}
 		if !r.warnedLogCap && r.store.Bytes()*4 >= r.cfg.MaxLogBytes*3 {
 			pct := 100 * r.store.Bytes() / r.cfg.MaxLogBytes
-			fmt.Fprintf(os.Stderr, "warning: log at %d%% of max_log_bytes (%d/%d bytes) at tick %d\n",
-				pct, r.store.Bytes(), r.cfg.MaxLogBytes, r.sess.St.TickCount)
+			warn(fmt.Sprintf("warning: log at %d%% of max_log_bytes (%d/%d bytes) at tick %d",
+				pct, r.store.Bytes(), r.cfg.MaxLogBytes, r.sess.St.TickCount),
+				"tick", r.sess.St.TickCount, "pct", pct)
 			r.warnedLogCap = true
 		}
 	}
@@ -156,17 +165,20 @@ func (r *Runner) Tick(now time.Time) error {
 			r.stalls++
 			// Diagnostic stream only: a stall is a defect to surface, not a state
 			// event (adding a non-state event to the log would break reducer-delta).
-			fmt.Fprintf(os.Stderr, "warning: stalled %s (>2x interval %s) at tick %d\n",
-				gap.Round(time.Millisecond), r.interval, r.sess.St.TickCount)
+			warn(fmt.Sprintf("warning: stalled %s (>2x interval %s) at tick %d",
+				gap.Round(time.Millisecond), r.interval, r.sess.St.TickCount),
+				"tick", r.sess.St.TickCount, "gap", gap.String())
 		}
 	}
 	// Under pressure (ladder level >= 2) perceive is RATE-LIMITED, never disabled:
 	// the organism keeps sensing every Nth tick so it cannot become a zombie that
 	// cannot see its world.
 	var sensed []core.Event
+	var coldTrip *core.BudgetTrip
 	skipSense := r.degradeLevel >= 2 && r.degradeLevel < maxDegradeLevel &&
 		r.sess.St.TickCount%uint64(r.degradeLevel) != 0
 	if !skipSense {
+		senseStart := time.Now()
 		sensed = r.perc.Sense()
 		// Social messages are sensed only when the primary inbox did not halt this
 		// tick; a fail-closed inbox halt must not be diluted or followed by more
@@ -174,8 +186,14 @@ func (r *Runner) Tick(now time.Time) error {
 		if !containsHalt(sensed) {
 			sensed = append(sensed, r.soc.Sense()...)
 		}
+		if trip, ok := coldScanTrip(time.Since(senseStart), r.coldScanBudget); ok {
+			coldTrip = &trip
+		}
 	}
-	evs := make([]core.Event, 0, len(sensed)+1)
+	evs := make([]core.Event, 0, len(sensed)+2)
+	if coldTrip != nil {
+		evs = append(evs, *coldTrip)
+	}
 	evs = append(evs, sensed...)
 	dt := now.Sub(r.last)
 	if dt < 0 {
@@ -192,7 +210,7 @@ func (r *Runner) Tick(now time.Time) error {
 	nextSt, emitted, reqs := r.sess.Preview(evs)
 	// fsync when this group carries an effect OR a halt (a sensed Halted{HaltCaps}
 	// must be durable, not written without sync).
-	fsync := len(reqs) > 0 || nextSt.Mode == core.ModeHalt
+	fsync := len(reqs) > 0 || nextSt.Mode == core.ModeHalt || coldTrip != nil
 	if err := r.store.AppendGroup(evs, emitted, fsync); err != nil {
 		return fmt.Errorf("append: %w", err)
 	}
@@ -210,6 +228,7 @@ func (r *Runner) Tick(now time.Time) error {
 		if reason == "" {
 			reason = "halted"
 		}
+		r.cancelAsync()
 		return fmt.Errorf("halted: %s", reason)
 	}
 	if len(reqs) > 1 {
@@ -290,13 +309,26 @@ func (r *Runner) startAsync(req core.EffectRequested, plan core.EffectPlanned, b
 		return fmt.Errorf("append effect started: %w", err)
 	}
 	r.sess.Commit(nextSt)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.asyncCancel = cancel
 	r.asyncWG.Add(1)
 	go func() {
 		defer r.asyncWG.Done()
-		res := r.eff.Run(req, plan, body)
+		defer cancel()
+		run := r.runEffect
+		if run == nil {
+			run = r.eff.RunContext
+		}
+		res := run(ctx, req, plan, body)
 		r.asyncCh <- asyncCompletion{req: req, plan: plan, res: res}
 	}()
 	return nil
+}
+
+func (r *Runner) cancelAsync() {
+	if r.asyncCancel != nil {
+		r.asyncCancel()
+	}
 }
 
 // SettleAsync waits for any in-flight async effect goroutine to finish and
@@ -325,11 +357,20 @@ drain:
 
 func (r *Runner) finishAsync(c asyncCompletion, now time.Time) error {
 	res := c.res
+	r.asyncCancel = nil
 	done := core.EffectDone{ID: c.req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason, Type: c.req.Type, To: c.req.To}
 	stateDir := r.store.Dir()
 	// Release the reserve lease on EVERY terminal path, including append failures;
 	// otherwise a stranded lease blocks a retry until boot clears it.
 	defer func() { _ = effect.ReleaseLease(stateDir, c.req.ID) }()
+	if res.Canceled && r.sess.St.Mode == core.ModeHalt {
+		nextSt, em2, _ := r.sess.Preview([]core.Event{done})
+		if err := r.store.AppendGroup([]core.Event{done}, em2, true); err != nil {
+			return fmt.Errorf("append canceled async effect: %w", err)
+		}
+		r.sess.Commit(nextSt)
+		return fmt.Errorf("halted: effect canceled")
+	}
 	if !res.OK {
 		reason := core.HaltAppend
 		if res.Denied {
@@ -417,8 +458,9 @@ func clockDiverged(wall, mono time.Duration) bool {
 // row, logging Recovered. It is reversible and never silent.
 func (r *Runner) observeBudget(work time.Duration, now time.Time) error {
 	if work > 100*time.Millisecond {
-		fmt.Fprintf(os.Stderr, "warning: slow tick %s (>100ms) at tick %d\n",
-			work.Round(time.Millisecond), r.sess.St.TickCount)
+		warn(fmt.Sprintf("warning: slow tick %s (>100ms) at tick %d",
+			work.Round(time.Millisecond), r.sess.St.TickCount),
+			"tick", r.sess.St.TickCount, "work", work.String())
 	}
 	budget := r.workBudget
 	if budget == 0 {
@@ -472,6 +514,7 @@ func (r *Runner) trip(work, budget time.Duration, reason string, now time.Time) 
 		BudgetMs: budget.Milliseconds(),
 	}
 	if r.degradeLevel >= maxDegradeLevel {
+		r.cancelAsync()
 		// Rung 4 is terminal until rescued: enforce the halt if a resume lifted the
 		// mode without lowering the rung. Keep trip + halt in one group.
 		if r.sess.St.Mode != core.ModeHalt {
@@ -487,6 +530,7 @@ func (r *Runner) trip(work, budget time.Duration, reason string, now time.Time) 
 	next := r.degradeLevel + 1
 	degraded := core.Degraded{Level: uint8(next), SinceMs: now.UnixMilli(), Reason: reason}
 	if next >= maxDegradeLevel {
+		r.cancelAsync()
 		// Degraded{4} folds Mode=Halt in the reducer; trip, Degraded and the
 		// terminal Halted record are one fsynced group.
 		evs := []core.Event{tripEv, degraded, core.Halted{Reason: core.HaltBudget}}
@@ -523,6 +567,7 @@ func (r *Runner) logEvent(ev core.Event, now time.Time) error {
 }
 
 func (r *Runner) halt(reason core.HaltReason, why string, now time.Time) error {
+	r.cancelAsync()
 	if r.sess.St.Mode == core.ModeHalt {
 		return fmt.Errorf("halted: %s (%s)", why, reasonString(reason))
 	}
@@ -606,4 +651,20 @@ func containsHalt(evs []core.Event) bool {
 		}
 	}
 	return false
+}
+
+// coldScanTrip converts an over-budget Sense duration into a logged BudgetTrip
+// (the cold-scan tier: bulk hashing is rare and logged, not a stall).
+func coldScanTrip(d, budget time.Duration) (core.BudgetTrip, bool) {
+	if budget <= 0 {
+		budget = 100 * time.Millisecond
+	}
+	if d < budget {
+		return core.BudgetTrip{}, false
+	}
+	return core.BudgetTrip{WorkMs: d.Milliseconds(), BudgetMs: budget.Milliseconds()}, true
+}
+
+func warn(msg string, args ...any) {
+	slog.New(slog.NewTextHandler(os.Stderr, nil)).Warn(msg, args...)
 }

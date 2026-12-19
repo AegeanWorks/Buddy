@@ -56,11 +56,42 @@ func readArchiveTail(stateDir string, snapSeq uint64, snapHash string) ([]core.E
 	return evs, seq, hash, nil
 }
 
+// verifySnapshotAnchor cross-checks the snapshot's retention anchor against the
+// oldest retained archive, so a checksum-valid snapshot with a wrong prefix
+// anchor is treated as corrupt instead of silently mis-anchoring reads.
+func verifySnapshotAnchor(stateDir string, snap *Snapshot) error {
+	archives, err := ListArchives(stateDir)
+	if err != nil {
+		return err
+	}
+	if len(archives) == 0 {
+		if snap.ArchiveBaseSeq != 0 || snap.ArchiveBaseHash != "" {
+			return fmt.Errorf("%w: archive base anchor without archives", ErrSnapshotCorrupt)
+		}
+		return nil
+	}
+	base, err := archiveBase(archives[0].Path)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrSnapshotCorrupt, err)
+	}
+	if snap.ArchiveBaseSeq != base.Seq || snap.ArchiveBaseHash != base.Hash {
+		return fmt.Errorf("%w: archive anchor (%d,%s) mismatches oldest archive base (%d,%s)",
+			ErrSnapshotCorrupt, snap.ArchiveBaseSeq, snap.ArchiveBaseHash, base.Seq, base.Hash)
+	}
+	return nil
+}
+
 // LoadRead loads the folded state basis for read-only commands. It never writes
 // (a torn active tail is ignored by the lenient read, not truncated). A missing
 // or corrupt snapshot falls back to full replay from the archived segments.
 func LoadRead(stateDir string) (Loaded, error) {
 	snap, err := LoadSnapshot(stateDir)
+	if err == nil && snap != nil {
+		if verr := verifySnapshotAnchor(stateDir, snap); verr != nil {
+			err = verr
+			snap = nil
+		}
+	}
 	if err != nil {
 		if !errors.Is(err, ErrSnapshotCorrupt) {
 			return Loaded{}, err
@@ -110,6 +141,12 @@ func LoadRead(stateDir string) (Loaded, error) {
 // .corrupt-* sibling and the caller falls back to full replay.
 func LoadWrite(stateDir string) (Loaded, *Store, error) {
 	snap, err := LoadSnapshot(stateDir)
+	if err == nil && snap != nil {
+		if verr := verifySnapshotAnchor(stateDir, snap); verr != nil {
+			err = verr
+			snap = nil
+		}
+	}
 	if err != nil {
 		if !errors.Is(err, ErrSnapshotCorrupt) {
 			return Loaded{}, nil, err

@@ -32,6 +32,9 @@ func TestPerceiveSteadyStateBudgetGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.clk.Advance(500 * time.Millisecond)
+	// The warm tick is a legitimate cold scan and may log a cold-scan BudgetTrip;
+	// steady-state asserts no additional trips.
+	tripsBefore := h.sess.St.BudgetTrips
 
 	if testing.Short() {
 		t.Skip("perf gate skipped under -short")
@@ -52,11 +55,15 @@ func TestPerceiveSteadyStateBudgetGate(t *testing.T) {
 	if p99 > 100*time.Millisecond || worst > 100*time.Millisecond {
 		t.Fatalf("steady-state non-effect tick p99 %s worst %s exceeds 100 ms hard gate", p99, worst)
 	}
-	if r.Stalls() != 0 || h.sess.St.BudgetTrips != 0 {
-		t.Fatalf("steady-state gate must not stall or trip budget: stalls=%d trips=%d", r.Stalls(), h.sess.St.BudgetTrips)
+	if p50 > 20*time.Millisecond {
+		t.Fatalf("steady-state non-effect tick p50 %s exceeds 20 ms budget", p50)
 	}
-	t.Logf("steady-state tick p50 %s p99 %s worst %s over 50 ticks; stalls=%d budget_trips=%d",
-		p50, p99, worst, r.Stalls(), h.sess.St.BudgetTrips)
+	if r.Stalls() != 0 || h.sess.St.BudgetTrips != tripsBefore {
+		t.Fatalf("steady-state gate must not stall or trip budget: stalls=%d steady_trips=%d (warm=%d)",
+			r.Stalls(), h.sess.St.BudgetTrips-tripsBefore, tripsBefore)
+	}
+	t.Logf("steady-state tick p50 %s p99 %s worst %s over 50 ticks; stalls=%d warm_cold_trips=%d",
+		p50, p99, worst, r.Stalls(), tripsBefore)
 }
 
 // Perf gate: replaying a 4000-tick log must stay under the 2 s boot budget.

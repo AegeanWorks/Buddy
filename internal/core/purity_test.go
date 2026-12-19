@@ -52,7 +52,11 @@ type pkg struct {
 
 func TestCoreImportAllowlist(t *testing.T) {
 	root := findModuleRoot(t)
-	cmd := exec.Command(goBinary(), "list", "-mod=readonly", "-json", "./internal/core/...", "./internal/config/...")
+	cmd := exec.Command(goBinary(), "list", "-mod=readonly", "-json",
+		"./internal/core/...", "./internal/config/...",
+		"./internal/drives/...", "./internal/attention/...", "./internal/machine/...",
+		"./internal/hierarchy/...", "./internal/ckernel/...", "./internal/vectors/...",
+		"./internal/retrieval/...")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
