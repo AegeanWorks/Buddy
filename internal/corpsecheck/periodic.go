@@ -166,7 +166,7 @@ func maxAwakeGapS(samples []Sample) float64 {
 	haveLast := false
 	awakening := false
 	for _, s := range samples {
-		if s.Mode == core.ModeAsleep {
+		if s.Mode == core.ModeAsleep || s.Mode == core.ModeHalt {
 			awakening = true
 			haveLast = false
 			lastMeaningful = 0

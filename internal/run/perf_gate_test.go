@@ -52,6 +52,9 @@ func TestPerceiveSteadyStateBudgetGate(t *testing.T) {
 	if p99 > 100*time.Millisecond || worst > 100*time.Millisecond {
 		t.Fatalf("steady-state non-effect tick p99 %s worst %s exceeds 100 ms hard gate", p99, worst)
 	}
+	if r.Stalls() != 0 || h.sess.St.BudgetTrips != 0 {
+		t.Fatalf("steady-state gate must not stall or trip budget: stalls=%d trips=%d", r.Stalls(), h.sess.St.BudgetTrips)
+	}
 	t.Logf("steady-state tick p50 %s p99 %s worst %s over 50 ticks; stalls=%d budget_trips=%d",
 		p50, p99, worst, r.Stalls(), h.sess.St.BudgetTrips)
 }

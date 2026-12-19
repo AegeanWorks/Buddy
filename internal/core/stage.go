@@ -50,6 +50,8 @@ func stageSpec() hierarchy.Spec {
 			{From: StageHalted, Event: "Resume", To: StageAwake},
 			{From: StageAwake, Event: "Committed", To: StageAwakeAttending},
 			{From: StageAwakeAttending, Event: "EffectDone", To: StageAwakeExploring},
+			{From: StageAwakeAttending, Event: "CommitmentKept", To: StageAwakeExploring},
+			{From: StageAwakeAttending, Event: "CommitmentBroken", To: StageAwakeExploring},
 			{From: StageAwake, Event: "Slept", To: StageAsleep},
 			{From: StageAsleep, Event: "Wake", To: StageAwake},
 			{From: StageAsleep, Event: "Dreamed", To: StageAsleepDreaming},

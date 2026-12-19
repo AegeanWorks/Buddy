@@ -7,6 +7,7 @@ package selfmodel
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -79,6 +80,10 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		// Asleep: the next meaningful event is the wake, not another sleep.
 		nextAction = "wake"
 	}
+	if st.Dead || st.Mode == core.ModeHalt {
+		// Terminal/halted states have no next action; Render omits the idle ETA.
+		nextAction = "none"
+	}
 	f := Facts{
 		OrganismID:     st.OrganismID,
 		SoftIdentity:   st.SoftIdentity,
@@ -136,16 +141,20 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 // disposition, forecast, integrity.
 func Render(f Facts, cfg config.Config) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Buddy %s (%s)\n", f.OrganismID, f.SoftIdentity)
+	fmt.Fprintf(&b, "Buddy %s (%s)\n", selfOneLine(f.OrganismID, 64), selfOneLine(f.SoftIdentity, 64))
 	fmt.Fprintf(&b, "  lived: %d ticks (~%s), %d sleeps, %d journals kept, %d novelties ignored\n",
 		f.TicksLived, fmtDur(f.LivedSeconds), f.Sleeps, f.Journals, f.IgnoredNovel)
 	fmt.Fprintf(&b, "  now:   mode=%s energy_deficit=%.2f curiosity_deficit=%.2f\n", f.Mode, f.Energy, f.Curiosity)
 	if f.Stage != "" {
-		fmt.Fprintf(&b, "  stage: %s\n", f.Stage)
+		fmt.Fprintf(&b, "  stage: %s\n", selfOneLine(f.Stage, 80))
 	}
 	fmt.Fprintf(&b, "  like:  sleeps at energy_deficit>%.2f, notices at salience>=%.2f, time_scale=%.0f\n",
 		cfg.EnergySleepAt, f.NoticeThrNow, cfg.TimeScale)
-	fmt.Fprintf(&b, "  next:  %s in %s (%s)\n", f.NextAction, eta(f.NextETASeconds), f.NextReason)
+	if f.NextAction == "none" {
+		fmt.Fprintf(&b, "  next:  none (%s)\n", selfOneLine(f.NextReason, 120))
+	} else {
+		fmt.Fprintf(&b, "  next:  %s in %s (%s)\n", selfOneLine(f.NextAction, 40), eta(f.NextETASeconds), selfOneLine(f.NextReason, 120))
+	}
 	state := "ALIVE"
 	if f.Dead {
 		state = "SEALED"
@@ -173,16 +182,17 @@ func Render(f Facts, cfg config.Config) string {
 	}
 	if f.CommitmentActive {
 		fmt.Fprintf(&b, "  intent: committed to %s (%s)\n",
-			actionName(f.CommitmentAction), f.CommitmentTarget)
+			actionName(f.CommitmentAction), selfOneLine(f.CommitmentTarget, 80))
 	}
 	if f.ActiveEffectID != "" {
-		fmt.Fprintf(&b, "  busy:  async effect %s in flight\n", f.ActiveEffectID)
+		fmt.Fprintf(&b, "  busy:  async effect %s in flight\n", selfOneLine(f.ActiveEffectID, 80))
 	}
 	if f.OutcomesUnknown > 0 {
 		fmt.Fprintf(&b, "  unknown: %d effect outcome(s) unverified\n", f.OutcomesUnknown)
 	}
 	for _, g := range f.Goals {
-		fmt.Fprintf(&b, "  goal:  %s (%s/%s)\n", selfOneLine(g.Text, 80), g.Provenance, g.Mutability)
+		fmt.Fprintf(&b, "  goal:  %s (%s/%s)\n", selfOneLine(g.Text, 80),
+			selfOneLine(g.Provenance, 24), selfOneLine(g.Mutability, 24))
 	}
 	if f.Dreams > 0 {
 		fmt.Fprintf(&b, "  dream: %d dream episode(s) while asleep; last recombined %d memory ref(s)\n",
@@ -193,7 +203,7 @@ func Render(f Facts, cfg config.Config) string {
 			len(f.Peers), f.SocialReceived, f.SocialSent)
 	}
 	for _, m := range f.Memories {
-		fmt.Fprintf(&b, "  memory: %s (%s)\n", selfOneLine(m.Text, 80), m.Provenance)
+		fmt.Fprintf(&b, "  memory: %s (%s)\n", selfOneLine(m.Text, 80), selfOneLine(m.Provenance, 24))
 	}
 	return b.String()
 }
@@ -202,7 +212,7 @@ func selfOneLine(s string, max int) string {
 	var b strings.Builder
 	n := 0
 	for _, r := range s {
-		if r == '\n' || r == '\r' || r == '\t' {
+		if r == '\n' || r == '\r' || r == '\t' || r == 0x2028 || r == 0x2029 {
 			r = ' '
 		}
 		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
@@ -247,24 +257,24 @@ func actionName(a core.Action) string {
 }
 
 func fmtDur(sec float64) string {
-	if sec <= 0 {
+	if math.IsNaN(sec) || sec <= 0 {
 		return "0s"
 	}
-	if sec >= 1e9 || sec != sec { // unknown / NaN would overflow time.Duration
+	if math.IsInf(sec, 0) || sec >= 1e9 { // unknown / huge would overflow time.Duration
 		return "unknown"
 	}
-	return (time.Duration(sec) * time.Second).Round(time.Second).String()
+	return time.Duration(sec * float64(time.Second)).Round(time.Second).String()
 }
 
 func eta(sec float64) string {
-	if sec != sec { // NaN
+	if math.IsNaN(sec) { // NaN
 		return "unknown"
 	}
 	if sec <= 0 {
 		return "now"
 	}
-	if sec >= 1e9 {
+	if math.IsInf(sec, 0) || sec >= 1e9 {
 		return "unknown"
 	}
-	return (time.Duration(sec) * time.Second).Round(time.Second).String()
+	return time.Duration(sec * float64(time.Second)).Round(time.Second).String()
 }

@@ -48,7 +48,10 @@ func (s *State) recordPeerReceived(id string, seq uint64) {
 	}
 	p := Peer{ID: id, Received: 1, LastSeq: seq}
 	if len(s.Peers) >= PeerCap {
-		s.Peers = append(s.Peers[1:], p)
+		n := len(s.Peers)
+		copy(s.Peers, s.Peers[n-PeerCap+1:])
+		s.Peers[PeerCap-1] = p
+		s.Peers = s.Peers[:PeerCap]
 		return
 	}
 	s.Peers = append(s.Peers, p)
@@ -64,7 +67,10 @@ func (s *State) recordPeerSent(id string) {
 	}
 	p := Peer{ID: id, Sent: 1}
 	if len(s.Peers) >= PeerCap {
-		s.Peers = append(s.Peers[1:], p)
+		n := len(s.Peers)
+		copy(s.Peers, s.Peers[n-PeerCap+1:])
+		s.Peers[PeerCap-1] = p
+		s.Peers = s.Peers[:PeerCap]
 		return
 	}
 	s.Peers = append(s.Peers, p)

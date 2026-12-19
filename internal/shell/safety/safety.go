@@ -6,11 +6,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"time"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
 )
+
+var effectIDRe = regexp.MustCompile(`^e-[0-9a-f]{16}$`)
 
 type Governor struct {
 	cfg         config.Config
@@ -27,18 +30,26 @@ func New(cfg config.Config, now time.Time) *Governor {
 func (g *Governor) Allow(req core.EffectRequested, now time.Time) error {
 	switch req.Type {
 	case "write-journal":
+		if req.To != "" {
+			return fmt.Errorf("write-journal must not carry a message target")
+		}
+		switch req.Delivery {
+		case core.DeliveryInlineTrusted, core.DeliveryAsync:
+		default:
+			return fmt.Errorf("delivery class %d not permitted for write-journal (egress is closed until the redaction boundary exists)", req.Delivery)
+		}
 	case "write-message":
 		if !core.ValidPeerID(req.To) {
 			return fmt.Errorf("invalid message target %q", req.To)
 		}
+		if req.Delivery != core.DeliveryInlineTrusted {
+			return fmt.Errorf("delivery class %d not permitted for write-message (inline trusted only)", req.Delivery)
+		}
 	default:
 		return fmt.Errorf("effect type %q not allowlisted", req.Type)
 	}
-	switch req.Delivery {
-	case core.DeliveryInlineTrusted, core.DeliveryAsync:
-		// inline trusted journal and async journal deliveries are allowlisted.
-	default:
-		return fmt.Errorf("delivery class %d not permitted for effect type %q (egress boundary not configured)", req.Delivery, req.Type)
+	if !effectIDRe.MatchString(req.ID) {
+		return fmt.Errorf("invalid effect id %q", req.ID)
 	}
 	// A backward clock jump must not freeze the minute window forever.
 	if now.Before(g.windowStart) || now.Sub(g.windowStart) >= time.Minute {
@@ -62,12 +73,17 @@ func PollKillFile(ctx context.Context, path string, interval time.Duration, out 
 	}
 	exists := func() bool {
 		_, err := os.Stat(path)
-		return err == nil
+		if err == nil {
+			return true
+		}
+		// Fail closed on unexpected stat errors (permissions, IO) rather than
+		// mistaking an unreadable kill path for "no kill requested".
+		return !os.IsNotExist(err)
 	}
 	signal := func() {
 		select {
 		case out <- struct{}{}:
-		default:
+		case <-ctx.Done():
 		}
 	}
 	if exists() {
@@ -81,6 +97,11 @@ func PollKillFile(ctx context.Context, path string, interval time.Duration, out 
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
 			if exists() {
 				signal()
 				return

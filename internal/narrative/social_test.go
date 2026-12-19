@@ -39,6 +39,25 @@ func TestNarrativeMentionsSocialWithoutCountingReplyAsJournal(t *testing.T) {
 	}
 }
 
+func TestNarrativeSocialCountsWithoutRecordsStayCited(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-s"
+	st.SocialReceived = 3
+	st.SocialSent = 2
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-s", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "Tick", Event: core.Tick{Ts: 1, Dt: 1}},
+	}
+	n := narrative.Build(cfg, rs, st)
+	if u := n.Uncited(); len(u) != 0 {
+		t.Fatalf("social count without records produced uncited claim: %+v", u)
+	}
+	if strings.Contains(narrative.Render(n), "social message(s)") {
+		t.Fatalf("social claim without any social record should be omitted:\n%s", narrative.Render(n))
+	}
+}
+
 func TestNarrativeMentionsMemoriesAndForgetting(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

@@ -235,39 +235,36 @@ func AcquireLock(path string) (*Lock, error) {
 	return nil, fmt.Errorf("already running: lock %s exists", path)
 }
 
-// Release removes the lock only if this process still owns it. When ownership
-// cannot be proven the lock is left in place rather than risking another owner's.
+// Release removes the lock only if this process still owns it. Compare-and-
+// remove: atomically displace the lock to an owner-tagged trash name, verify
+// the moved content is still ours, then delete; if another owner replaced it in
+// the gap, restore that lock instead of deleting it.
 func (l *Lock) Release() error {
 	if l == nil {
 		return nil
 	}
-	pid, ok := readLockPID(l.path)
-	if !ok {
-		if _, err := os.Stat(l.path); err != nil {
-			return nil // already gone
-		}
-		return nil // unreadable owner: fail safe, do not remove
-	}
-	if pid != l.pid {
-		return nil
-	}
-	if err := os.Remove(l.path); err != nil && !os.IsNotExist(err) {
-		// Retry briefly: on Windows a just-closed handle can linger. Re-confirm
-		// ownership; if it cannot be read, fail safe (do not remove).
-		time.Sleep(10 * time.Millisecond)
-		pid2, ok2 := readLockPID(l.path)
-		if !ok2 {
-			if _, serr := os.Stat(l.path); os.IsNotExist(serr) {
-				return nil
-			}
-			return nil // ownership unconfirmed: leave the lock in place
-		}
-		if pid2 != l.pid {
+	trash := fmt.Sprintf("%s.release-%d-%d", l.path, l.pid, time.Now().UnixNano())
+	if err := os.Rename(l.path, trash); err != nil {
+		if os.IsNotExist(err) {
 			return nil
 		}
-		if err2 := os.Remove(l.path); err2 != nil && !os.IsNotExist(err2) {
-			return err2
+		return err
+	}
+	got, rerr := os.ReadFile(trash)
+	if rerr != nil {
+		if rerr2 := restoreDisplacedLock(l.path, trash); rerr2 != nil {
+			return rerr2
 		}
+		return rerr
+	}
+	if pid, ok := parseLockPID(got); ok && pid == l.pid {
+		return os.Remove(trash)
+	}
+	// Not ours (a different owner replaced the lock between our read and rename):
+	// put it back and never delete it. If restore fails the displaced lock is
+	// left for fail-closed handling.
+	if rerr := restoreDisplacedLock(l.path, trash); rerr != nil {
+		return rerr
 	}
 	return nil
 }

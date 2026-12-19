@@ -29,6 +29,31 @@ func TestRenderSocialLine(t *testing.T) {
 	}
 }
 
+func TestRenderSanitizesFieldsFractionalDurationsAndTerminalNext(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "bad\nid"
+	st.SoftIdentity = "line\u2028break"
+	st.LivedSeconds = 1.9
+	st.CommitmentActive = true
+	st.CommitmentAction = core.ActionNoticed
+	st.CommitmentTarget = "h\nx"
+	st.Mode = core.ModeHalt
+	out := selfmodel.Render(selfmodel.Describe(cfg, st, 1), cfg)
+	if strings.Contains(out, "bad\nid") || strings.Contains(out, "line\u2028break") || strings.Contains(out, "h\nx") {
+		t.Fatalf("raw control/line-separator characters survived render:\n%q", out)
+	}
+	if !strings.Contains(out, "Buddy bad id (line break)") {
+		t.Fatalf("sanitized identity missing:\n%s", out)
+	}
+	if !strings.Contains(out, "lived: 0 ticks (~2s)") {
+		t.Fatalf("fractional duration not rounded correctly:\n%s", out)
+	}
+	if !strings.Contains(out, "next:  none") {
+		t.Fatalf("halted state must render no next action:\n%s", out)
+	}
+}
+
 func TestRenderMemories(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

@@ -7,6 +7,9 @@ import "buddy/internal/ckernel"
 
 // Salience = wMismatch*mismatch + wNovelty*novelty, clamped to [0,1] so a
 // misconfigured weight or negative input cannot exceed the notice scale.
+// Callers that encode the boredom gate must pass novelty already scaled by the
+// curiosity deficit (reduce.go passes novelty*curiosity.Deficit); this helper
+// applies no extra scaling.
 func Salience(wMismatch, mismatch, wNovelty, novelty float64) float64 {
 	return ckernel.Salience(wMismatch, mismatch, wNovelty, novelty)
 }
@@ -17,7 +20,8 @@ func Mismatch(energy, energySetpoint, curiosity, curiositySetpoint float64) floa
 }
 
 // Seenness = exp(-ageSeconds / halfLife). An unseen hash is handled by the
-// caller (seenness 0); here ageSeconds is always a real age.
+// caller (seenness 0); here ageSeconds is always a real age. A non-positive or
+// NaN halfLife is invalid and yields 0 (fully unseen) rather than +Inf/NaN.
 func Seenness(ageSeconds, halfLife float64) float64 {
 	return ckernel.Seenness(ageSeconds, halfLife)
 }

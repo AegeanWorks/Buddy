@@ -324,9 +324,10 @@ func doInit(args []string) error {
 		} else if !os.IsNotExist(serr) {
 			return serr
 		}
-		// Snapshot + archive segments belong to the old organism too; move them
-		// aside so the fresh organism cannot fold the retired history.
-		for _, extra := range []string{store.SnapshotPath(p.dir), store.ArchiveDir(p.dir)} {
+		// Snapshot + archive segments and reserve leases belong to the old
+		// organism too; move them aside so the fresh organism cannot fold the
+		// retired history or inherit stale leases.
+		for _, extra := range []string{store.SnapshotPath(p.dir), store.ArchiveDir(p.dir), effect.LeaseDir(p.dir)} {
 			if _, serr := os.Stat(extra); serr == nil {
 				if err := os.Rename(extra, fmt.Sprintf("%s.sealed-%d", extra, ts)); err != nil {
 					return fmt.Errorf("archive %s: %w", extra, err)
@@ -334,6 +335,11 @@ func doInit(args []string) error {
 			} else if !os.IsNotExist(serr) {
 				return serr
 			}
+		}
+		// A residual kill-switch file would seal the freshly initialized organism
+		// on its first run; clear it while the init lock is held.
+		if kerr := os.Remove(filepath.Join(p.dir, "kill")); kerr != nil && !os.IsNotExist(kerr) {
+			return fmt.Errorf("clear stale kill file: %w", kerr)
 		}
 	}
 	if !*force {
@@ -542,6 +548,12 @@ func loadWrite(p *paths) (config.Config, core.State, *store.Store, bootrec.Resul
 			Hash:       s.BaseHash(),
 			ConfigHash: cfgHash,
 			State:      baseSt,
+		}
+		if base, ok, aerr := store.OldestArchiveBase(p.dir); aerr != nil {
+			return fail(aerr)
+		} else if ok {
+			snap.ArchiveBaseSeq = base.Seq
+			snap.ArchiveBaseHash = base.Hash
 		}
 		if err := store.WriteSnapshot(p.dir, snap); err != nil {
 			return fail(err)
@@ -761,6 +773,9 @@ func doRun(args []string) error {
 	sess := session.New(cfg, st)
 	r := run.New(cfg, sess, s, p.world, clock.Real())
 	r.SetInterval(tickEvery)
+	// Any in-flight async effect must settle before this command releases the
+	// state lock (the shutdown path also settles before writing its terminal group).
+	defer func() { _ = r.SettleAsync(time.Now()) }()
 
 	// Boot briefing: the first event after replay, so cold start is deterministic.
 	brief := core.Briefing{OrganismID: st.OrganismID}
@@ -786,7 +801,11 @@ func doRun(args []string) error {
 	watchWG.Add(1)
 	go func() {
 		defer watchWG.Done()
-		safety.PollKillFile(watchCtx, killPath, tickEvery, killCh)
+		pollEvery := tickEvery
+		if pollEvery <= 0 || pollEvery > 500*time.Millisecond {
+			pollEvery = 500 * time.Millisecond
+		}
+		safety.PollKillFile(watchCtx, killPath, pollEvery, killCh)
 	}()
 	defer func() {
 		cancelWatch()
@@ -800,6 +819,11 @@ func doRun(args []string) error {
 	next := time.Now().Add(tickEvery)
 	n := 0
 	shutdown := func(seal bool, reason core.HaltReason) error {
+		// Finish any in-flight async effect and fold its completion before the
+		// terminal group so no effect/lease outlives the loop.
+		if err := r.SettleAsync(time.Now()); err != nil {
+			return err
+		}
 		// One fsynced terminal group: a crash between two writes must not leave a
 		// ResumeNote without its Dead marker (or vice versa).
 		note := core.ResumeNote{Ts: time.Now().UnixMilli(), LastMode: sess.St.Mode, TickCount: sess.St.TickCount}
@@ -1078,13 +1102,19 @@ func doGoal(args []string) error {
 			return err
 		}
 		defer lock.Release()
-		cfg, st, s, _, err := loadWrite(p)
+		cfg, st, s, bootRes, err := loadWrite(p)
 		if err != nil {
 			return err
 		}
 		defer s.Close()
 		if st.Dead {
 			return deadSealError(p)
+		}
+		if st.Mode == core.ModeHalt {
+			if bootRes.Orphaned > 0 || bootRes.Unknown > 0 {
+				return bootOrphanError(bootRes)
+			}
+			return fmt.Errorf("organism is halted; run `buddy resume` before changing goals")
 		}
 		sess := session.New(cfg, st)
 		ev := core.GoalSet{ID: *id, Text: text, Provenance: "operator", Mutability: *mutability, Ts: time.Now().UnixMilli()}
@@ -1108,13 +1138,19 @@ func doGoal(args []string) error {
 		return err
 	}
 	defer lock.Release()
-	cfg, st, s, _, err := loadWrite(p)
+	cfg, st, s, bootRes, err := loadWrite(p)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	if st.Dead {
 		return deadSealError(p)
+	}
+	if st.Mode == core.ModeHalt {
+		if bootRes.Orphaned > 0 || bootRes.Unknown > 0 {
+			return bootOrphanError(bootRes)
+		}
+		return fmt.Errorf("organism is halted; run `buddy resume` before retiring goals")
 	}
 	found := false
 	for _, g := range st.Goals {
@@ -1193,22 +1229,37 @@ func doSocial(args []string) error {
 	if err := requireInitialized(p); err != nil {
 		return err
 	}
-	dir := filepath.Join(p.world, "social", "inbox")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	if _, st, _, rerr := readModel(p); rerr == nil {
+		if st.Dead {
+			return deadSealError(p)
+		}
+		if st.Mode == core.ModeHalt {
+			return fmt.Errorf("organism is halted; run `buddy resume` before queueing messages")
+		}
+	}
+	dir, derr := confinedCreateDir(p.world, "social", "inbox")
+	if derr != nil {
+		return derr
 	}
 	sum := sha256.Sum256(body)
 	hash := hex.EncodeToString(sum[:])
 	name := fmt.Sprintf("%s__%s.txt", *from, hash[:12])
 	full := filepath.Join(dir, name)
-	if existing, rerr := os.ReadFile(full); rerr == nil {
+	if li, lerr := os.Lstat(full); lerr == nil {
+		if li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() || hasExtraLink(full) {
+			return fmt.Errorf("message target %s is not a plain file", full)
+		}
+		existing, rerr := os.ReadFile(full)
+		if rerr != nil {
+			return rerr
+		}
 		if string(existing) == string(body) {
 			fmt.Printf("message already queued %s\n", full)
 			return nil
 		}
 		return fmt.Errorf("message file %s already exists with different content", full)
-	} else if !os.IsNotExist(rerr) {
-		return rerr
+	} else if !os.IsNotExist(lerr) {
+		return lerr
 	}
 	tmp, err := os.CreateTemp(dir, ".msg-*.tmp")
 	if err != nil {
@@ -1228,9 +1279,12 @@ func doSocial(args []string) error {
 	}
 	if err := os.Rename(tmpName, full); err != nil {
 		_ = os.Remove(tmpName)
-		if existing, rerr := os.ReadFile(full); rerr == nil && string(existing) == string(body) {
-			fmt.Printf("message already queued %s\n", full)
-			return nil
+		if existing, rerr := os.ReadFile(full); rerr == nil {
+			if string(existing) == string(body) {
+				fmt.Printf("message already queued %s\n", full)
+				return nil
+			}
+			return fmt.Errorf("message file %s already exists with different content", full)
 		}
 		return err
 	}
@@ -1315,13 +1369,19 @@ func doMemory(args []string) error {
 			return err
 		}
 		defer lock.Release()
-		cfg, st, s, _, err := loadWrite(p)
+		cfg, st, s, bootRes, err := loadWrite(p)
 		if err != nil {
 			return err
 		}
 		defer s.Close()
 		if st.Dead {
 			return deadSealError(p)
+		}
+		if st.Mode == core.ModeHalt {
+			if bootRes.Orphaned > 0 || bootRes.Unknown > 0 {
+				return bootOrphanError(bootRes)
+			}
+			return fmt.Errorf("organism is halted; run `buddy resume` before changing memories")
 		}
 		sess := session.New(cfg, st)
 		ev := core.Remembered{ID: *id, Text: text, Provenance: "operator", Ts: time.Now().UnixMilli()}
@@ -1344,13 +1404,19 @@ func doMemory(args []string) error {
 		return err
 	}
 	defer lock.Release()
-	cfg, st, s, _, err := loadWrite(p)
+	cfg, st, s, bootRes, err := loadWrite(p)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	if st.Dead {
 		return deadSealError(p)
+	}
+	if st.Mode == core.ModeHalt {
+		if bootRes.Orphaned > 0 || bootRes.Unknown > 0 {
+			return bootOrphanError(bootRes)
+		}
+		return fmt.Errorf("organism is halted; run `buddy resume` before forgetting memories")
 	}
 	found := false
 	for _, m := range st.Memories {
@@ -1376,10 +1442,16 @@ func doMemory(args []string) error {
 const maxRecallDocBytes = 64 * 1024
 
 func readWorldDocs(world, subdir, source string) ([]retrieval.Doc, error) {
-	dir := filepath.Join(world, subdir)
+	dir, derr := confinedDir(world, subdir)
+	if derr != nil {
+		if errors.Is(derr, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, derr
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
@@ -1389,18 +1461,33 @@ func readWorldDocs(world, subdir, source string) ([]retrieval.Doc, error) {
 		if e.IsDir() {
 			continue
 		}
-		info, ierr := e.Info()
-		if ierr != nil {
-			continue
+		full, info, cerr := confinedFile(dir, e.Name())
+		if cerr != nil {
+			if errors.Is(cerr, errUnsafeEntry) {
+				continue // linked/hardlinked/non-regular entry: never read it
+			}
+			return nil, fmt.Errorf("recall %s: %w", e.Name(), cerr)
 		}
-		f, oerr := os.Open(filepath.Join(dir, e.Name()))
+		f, oerr := os.Open(full)
 		if oerr != nil {
+			return nil, fmt.Errorf("recall open %s: %w", e.Name(), oerr)
+		}
+		post, serr := f.Stat()
+		if serr != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("recall stat %s: %w", e.Name(), serr)
+		}
+		if !post.Mode().IsRegular() || !os.SameFile(info, post) || hasExtraLink(full) {
+			_ = f.Close()
 			continue
 		}
 		data, rerr := io.ReadAll(io.LimitReader(f, maxRecallDocBytes))
-		_ = f.Close()
+		cerrClose := f.Close()
 		if rerr != nil {
-			continue
+			return nil, fmt.Errorf("recall read %s: %w", e.Name(), rerr)
+		}
+		if cerrClose != nil {
+			return nil, fmt.Errorf("recall close %s: %w", e.Name(), cerrClose)
 		}
 		docs = append(docs, retrieval.Doc{
 			ID: e.Name(), Source: source, Text: string(data), TsMs: info.ModTime().UnixMilli(),
@@ -1421,7 +1508,13 @@ func collectDocs(p *paths) ([]retrieval.Doc, error) {
 		return nil, err
 	}
 	docs = append(docs, notes...)
-	if _, st, _, rerr := readModel(p); rerr == nil {
+	if _, st, _, rerr := readModel(p); rerr != nil {
+		// A state dir with an initialized log must load cleanly; dropping
+		// goals/memories here would silently corrupt recall rankings.
+		if store.HasLog(p.dir) {
+			return nil, rerr
+		}
+	} else {
 		for _, g := range st.Goals {
 			docs = append(docs, retrieval.Doc{ID: g.ID, Source: "goal", Text: g.Text, TsMs: g.Ts})
 		}

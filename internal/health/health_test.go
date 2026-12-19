@@ -1,6 +1,7 @@
 package health_test
 
 import (
+	"math"
 	"testing"
 
 	"buddy/internal/config"
@@ -167,6 +168,51 @@ func TestDeadIsSealedNotHalted(t *testing.T) {
 }
 
 // Boundary: a tick exactly 1s in the future is tolerated; 1.001s is STALE.
+func TestUndatedMeaningfulIsNotFreshForever(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	recs := []store.Sequenced{rec(1, core.EffectDone{ID: "e", OK: true})}
+	r := health.Assess(cfg, recs, st, 1000)
+	if r.Verdict == health.ALIVE {
+		t.Fatalf("undated meaningful action must not read as fresh ALIVE: %s", r.Reason)
+	}
+	if r.Verdict != health.STALE {
+		t.Fatalf("expected STALE for undated meaningful action, got %s (%s)", r.Verdict, r.Reason)
+	}
+}
+
+func TestAsleepUnknownETABecomesZombie(t *testing.T) {
+	cfg := config.Default()
+	cfg.AsleepRestorePerSec = 0 // PredictNext yields the 1e9 unknown sentinel
+	st := core.NewState()
+	st.Mode = core.ModeAsleep
+	st.Energy.Deficit = 0.9
+	recs := []store.Sequenced{rec(1, core.Tick{Ts: 1000})}
+	now := int64(1000 + 60*60*1000) // an hour of silence
+	r := health.Assess(cfg, recs, st, now)
+	if r.Verdict != health.ZOMBIE {
+		t.Fatalf("expected ZOMBIE with unknown wake ETA, got %s (%s)", r.Verdict, r.Reason)
+	}
+}
+
+func TestHumanDurationGuardsNaNInf(t *testing.T) {
+	if got := health.HumanDuration(math.NaN()); got != "now" {
+		t.Fatalf("NaN duration = %q", got)
+	}
+	if got := health.HumanDuration(math.Inf(1)); got != "unknown" {
+		t.Fatalf("+Inf duration = %q", got)
+	}
+	if got := health.HumanDuration(math.Inf(-1)); got != "now" {
+		t.Fatalf("-Inf duration = %q", got)
+	}
+	if got := health.HumanDuration(90); got != "1m30s" {
+		t.Fatalf("90s duration = %q", got)
+	}
+	if got := health.HumanDuration(1.9); got != "2s" {
+		t.Fatalf("fractional 1.9s duration = %q, want 2s", got)
+	}
+}
+
 func TestFutureTickSkewBoundary(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

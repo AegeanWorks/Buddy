@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"buddy/internal/core"
 	"buddy/internal/shell/effect"
@@ -69,6 +70,28 @@ func TestWriteMessageEffectConfinedAndIdempotent(t *testing.T) {
 	}
 	if m, denied := effect.ArtifactCheck(w, outside, plan.ContentHash); m || !denied {
 		t.Fatalf("outside path must be denied: matched=%v denied=%v", m, denied)
+	}
+}
+
+func TestLeaseSymlinkIsNotTrustedAndCannotBeReserved(t *testing.T) {
+	stateDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := effect.LeaseDir(stateDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "e-0123456789abcdef"
+	if err := os.Symlink(outside, filepath.Join(dir, id+".lease")); err != nil {
+		t.Skip("symlink not permitted on this platform:", err)
+	}
+	if effect.LeaseExists(stateDir, id) {
+		t.Fatal("symlink lease must not count as a held lease")
+	}
+	if err := effect.ReserveLease(stateDir, id, time.Now(), time.Minute); err == nil {
+		t.Fatal("reserving over a planted symlink lease must be refused")
 	}
 }
 

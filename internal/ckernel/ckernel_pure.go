@@ -53,6 +53,9 @@ func Seenness(ageSeconds, halfLife float64) float64 {
 	if ageSeconds <= 0 {
 		return 1
 	}
+	if math.IsNaN(halfLife) || halfLife <= 0 {
+		return 0 // invalid half-life: treat as fully unseen, never +Inf/NaN
+	}
 	return math.Exp(-ageSeconds / halfLife)
 }
 

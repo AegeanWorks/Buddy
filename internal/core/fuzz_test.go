@@ -20,7 +20,7 @@ func fuzzEvents(data []byte) []core.Event {
 		b := data[i+2]
 		c := data[i+3]
 		id := fmt.Sprintf("e-%016x", b&0x7f)
-		switch data[i] % 23 {
+		switch data[i] % 35 {
 		case 0:
 			evs = append(evs, core.Genesis{OrganismID: fmt.Sprintf("g%d", a%10), SoftIdentity: "fuzz"})
 		case 1:
@@ -77,6 +77,30 @@ func fuzzEvents(data []byte) []core.Event {
 			evs = append(evs, core.Remembered{ID: fmt.Sprintf("m-%d", a%8), Text: "memory", Provenance: "operator"})
 		case 22:
 			evs = append(evs, core.Forgotten{ID: fmt.Sprintf("m-%d", a%8)})
+		case 23:
+			evs = append(evs, core.EffectPlanned{ID: id, Type: "write-journal", Path: "/p", ContentHash: "c"})
+		case 24:
+			evs = append(evs, core.EffectStarted{ID: id})
+		case 25:
+			evs = append(evs, core.OutcomeUnknown{ID: id, Path: "/p", Reason: "outcome-unknown"})
+		case 26:
+			evs = append(evs, core.Recovered{Level: b % 3})
+		case 27:
+			evs = append(evs, core.Briefing{OrganismID: fmt.Sprintf("g%d", a%10)})
+		case 28:
+			evs = append(evs, core.ResumeNote{Ts: a, TickCount: uint64(b)})
+		case 29:
+			evs = append(evs, core.Dead{Ts: a, Reason: core.HaltReason(b % 10)})
+		case 30:
+			evs = append(evs, core.ClockJump{Dt: a})
+		case 31:
+			evs = append(evs, core.LogTruncated{BytesRemoved: int64(b), ResumedAtSeq: uint64(c)})
+		case 32:
+			evs = append(evs, core.BudgetTrip{WorkMs: 900, BudgetMs: 500})
+		case 33:
+			evs = append(evs, core.PredictionChecked{Matched: b&1 == 0, Predicted: core.Action(a % 4), Actual: core.Action(c % 4), Reason: "fuzz"})
+		case 34:
+			evs = append(evs, core.Wake{Cause: core.Cause(c % 2)})
 		}
 	}
 	return evs

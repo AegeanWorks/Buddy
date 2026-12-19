@@ -230,15 +230,10 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			}
 		}
 	}
-	if len(socialInSeqs) > 0 || len(socialOutSeqs) > 0 || st.SocialReceived > 0 || st.SocialSent > 0 {
+	if len(socialInSeqs) > 0 || len(socialOutSeqs) > 0 {
 		socialAll := append(append([]uint64{}, socialInSeqs...), socialOutSeqs...)
 		sort.Slice(socialAll, func(i, j int) bool { return socialAll[i] < socialAll[j] })
-		latest := uint64(0)
-		if len(socialAll) > 0 {
-			latest = socialAll[len(socialAll)-1]
-		} else if len(recs) > 0 {
-			latest = recs[len(recs)-1].Seq
-		}
+		latest := socialAll[len(socialAll)-1]
 		received, sent := st.SocialReceived, st.SocialSent
 		if received == 0 {
 			received = uint64(len(socialInSeqs))
@@ -246,10 +241,8 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		if sent == 0 {
 			sent = uint64(len(socialOutSeqs))
 		}
-		if latest > 0 {
-			add(fmt.Sprintf("I have received %d social message(s) and sent %d reply(ies); my latest interaction is logged at seq %d.",
-				received, sent, latest), socialAll...)
-		}
+		add(fmt.Sprintf("I have received %d social message(s) and sent %d reply(ies); my latest interaction is logged at seq %d.",
+			received, sent, latest), socialAll...)
 	}
 	if anchor > 0 || len(memorySeqs) > 0 {
 		latest := uint64(0)

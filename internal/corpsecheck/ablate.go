@@ -104,8 +104,11 @@ func mixDistance(a, b []Sample) float64 {
 			totB++
 		}
 	}
-	if totA == 0 || totB == 0 {
+	if totA == 0 && totB == 0 {
 		return 0
+	}
+	if totA == 0 || totB == 0 {
+		return 1 // one side has meaningful actions, the other has none: max distance
 	}
 	// Union of action kinds present in either.
 	keys := map[int]bool{}

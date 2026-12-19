@@ -52,6 +52,9 @@ double buddy_seenness(double age_seconds, double half_life) {
     if (age_seconds <= 0.0) {
         return 1.0;
     }
+    if (isnan(half_life) || half_life <= 0.0) {
+        return 0.0; /* invalid half-life: treat as fully unseen, never +Inf/NaN */
+    }
     return exp(-age_seconds / half_life);
 }
 

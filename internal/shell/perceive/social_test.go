@@ -48,6 +48,32 @@ func TestSocialSenseProvenanceAndLazyDir(t *testing.T) {
 	}
 }
 
+func TestSenseRecoversMissingInboxWithoutRestart(t *testing.T) {
+	w := t.TempDir() // no inbox yet
+	p := perceive.New(w, config.Default())
+	evs := p.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("missing inbox must fail closed, got %v", evs)
+	}
+	if h, ok := evs[0].(core.Halted); !ok || h.Reason != core.HaltPerceive {
+		t.Fatalf("expected Halted{HaltPerceive}, got %+v", evs[0])
+	}
+	// Directory appears later (e.g. recreated before Resume): next Sense resolves it.
+	if err := os.MkdirAll(filepath.Join(w, "inbox"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w, "inbox", "a.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evs = p.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("recreated inbox should be sensed, got %v", evs)
+	}
+	if got, ok := evs[0].(core.Perceived); !ok || got.Source != "inbox" || got.Hash == "" {
+		t.Fatalf("unexpected event after recovery: %+v", evs[0])
+	}
+}
+
 func TestSocialSenseSymlinkFailsClosed(t *testing.T) {
 	w := t.TempDir()
 	outside := t.TempDir()

@@ -43,7 +43,9 @@ func Rank(docs []Doc, query string, nowMs int64, limit int) []Hit {
 	for _, d := range docs {
 		rec := 0.0
 		if d.TsMs > 0 && nowMs > 0 {
-			age := float64(nowMs - d.TsMs)
+			// Compute the age in float64 so extreme/min timestamps cannot overflow
+			// int64 subtraction and wrap into a negative (fresh) age.
+			age := float64(nowMs) - float64(d.TsMs)
 			if age < 0 {
 				age = 0
 			}

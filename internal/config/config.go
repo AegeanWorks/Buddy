@@ -139,6 +139,7 @@ func (c Config) Validate() error {
 		{"wake_threshold", c.WakeThreshold}, {"energy_sleep_at", c.EnergySleepAt},
 		{"tune_lr", c.TuneLR}, {"tune_window_s", c.TuneWindowS}, {"tune_low_per_h", c.TuneLowPerH},
 		{"tune_high_per_h", c.TuneHighPerH},
+		{"dream_every_s", c.DreamEveryS},
 	} {
 		if err := finite(p.name, p.v); err != nil {
 			return err
@@ -165,9 +166,9 @@ func (c Config) Validate() error {
 	if c.EnergyRate < 0 || c.CuriosityRate < 0 || c.AsleepRestorePerSec < 0 {
 		return fmt.Errorf("drive rates must be >= 0")
 	}
-	if c.FilesPerScan < 1 || c.MaxBytesPerFile < 1 || c.MaxLineLen < 0 {
-		return fmt.Errorf("perceive caps invalid: files_per_scan=%d (>=1) max_bytes_per_file=%d (>=1) max_line_len=%d (>=0, 0=default 4096)",
-			c.FilesPerScan, c.MaxBytesPerFile, c.MaxLineLen)
+	if c.FilesPerScan < 1 || c.MaxBytesPerFile < 1 || c.MaxLineLen < 0 || c.MaxLineLen > maxLineLenCap {
+		return fmt.Errorf("perceive caps invalid: files_per_scan=%d (>=1) max_bytes_per_file=%d (>=1) max_line_len=%d (0=default 4096, max %d)",
+			c.FilesPerScan, c.MaxBytesPerFile, c.MaxLineLen, maxLineLenCap)
 	}
 	if c.SeenLRUCap < 1 {
 		return fmt.Errorf("seen_lru_cap must be >= 1, got %d", c.SeenLRUCap)
@@ -205,18 +206,27 @@ func (c Config) Validate() error {
 	if c.ArchiveKeep < 0 {
 		return fmt.Errorf("archive_keep must be >= 0 (0 keeps all archives), got %d", c.ArchiveKeep)
 	}
-	if c.DreamEveryS < 0 || math.IsInf(c.DreamEveryS, 0) || math.IsNaN(c.DreamEveryS) ||
-		(c.DreamEveryS == 0 && math.Signbit(c.DreamEveryS)) {
+	if c.DreamEveryS < 0 {
 		return fmt.Errorf("dream_every_s must be finite and >= 0 (0 disables), got %v", c.DreamEveryS)
 	}
-	if c.ParseMs < 0 || c.EffectsPerMin < 1 || c.TickCapPerSec < 1 || c.SeedNotes < 0 {
-		return fmt.Errorf("limits invalid: parse_ms=%d effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",
-			c.ParseMs, c.EffectsPerMin, c.TickCapPerSec, c.SeedNotes)
+	if c.ParseMs < 0 || c.ParseMs > maxParseMs || c.EffectsPerMin < 1 || c.TickCapPerSec < 1 || c.SeedNotes < 0 {
+		return fmt.Errorf("limits invalid: parse_ms=%d (0..%d) effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",
+			c.ParseMs, maxParseMs, c.EffectsPerMin, c.TickCapPerSec, c.SeedNotes)
 	}
 	return nil
 }
 
+// Upper bounds keep duration/int conversions overflow-safe and bound preview
+// allocation (ParseMs is multiplied by time.Millisecond; MaxLineLen sizes previews).
+const (
+	maxParseMs    = 60_000
+	maxLineLenCap = 1 << 20
+)
+
 func (c Config) Hash() (string, error) {
+	if err := c.Validate(); err != nil {
+		return "", err
+	}
 	b, err := json.Marshal(c)
 	if err != nil {
 		return "", err

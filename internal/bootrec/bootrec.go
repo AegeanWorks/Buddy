@@ -33,9 +33,13 @@ type Result struct {
 // mid-reconciliation cannot leave a partially recovered set.
 func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check boot.ArtifactChecker) (Result, error) {
 	res := Result{}
-	recov := boot.RecoverOrphansEx(events, check, func(id string) bool {
+	leaseIDs, lerr := effect.LeaseIDs(s.Dir())
+	if lerr != nil {
+		return res, lerr
+	}
+	recov := boot.RecoverOrphansWithLeases(events, check, func(id string) bool {
 		return effect.LeaseExists(s.Dir(), id)
-	})
+	}, leaseIDs)
 	res.Denied = recov.Denied
 	if len(recov.Events) == 0 {
 		if err := effect.ClearLeases(s.Dir()); err != nil {
@@ -65,9 +69,10 @@ func Reconcile(sess *session.Session, s *store.Store, events []core.Event, check
 		// a plain missing/mismatch is HaltAppend.
 		reason := core.HaltAppend
 		if res.Denied {
+			// A confinement denial is a veto even when the same effect also has an
+			// unverifiable (started/leased) outcome; keep the security classification.
 			reason = core.HaltVeto
-		}
-		if res.Unknown > 0 {
+		} else if res.Unknown > 0 {
 			reason = core.HaltUnknown
 		}
 		recov.Events = append(recov.Events, core.Halted{Reason: reason})

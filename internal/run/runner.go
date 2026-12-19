@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"buddy/internal/config"
@@ -40,6 +41,7 @@ type Runner struct {
 	interval time.Duration
 	stalls   uint64
 	asyncCh  chan asyncCompletion
+	asyncWG  sync.WaitGroup
 
 	// Degradation ladder (shell-level, logged via BudgetTrip/Degraded/Recovered).
 	workBudget   time.Duration // 0 => use interval
@@ -288,11 +290,22 @@ func (r *Runner) startAsync(req core.EffectRequested, plan core.EffectPlanned, b
 		return fmt.Errorf("append effect started: %w", err)
 	}
 	r.sess.Commit(nextSt)
+	r.asyncWG.Add(1)
 	go func() {
+		defer r.asyncWG.Done()
 		res := r.eff.Run(req, plan, body)
 		r.asyncCh <- asyncCompletion{req: req, plan: plan, res: res}
 	}()
 	return nil
+}
+
+// SettleAsync waits for any in-flight async effect goroutine to finish and
+// drains its completion through the normal EffectDone path. Shutdown calls it
+// before the terminal group / lock release so an effect cannot write after the
+// loop ends or leave a stranded lease.
+func (r *Runner) SettleAsync(now time.Time) error {
+	r.asyncWG.Wait()
+	return r.drainAsync(now)
 }
 
 func (r *Runner) drainAsync(now time.Time) error {
@@ -314,6 +327,9 @@ func (r *Runner) finishAsync(c asyncCompletion, now time.Time) error {
 	res := c.res
 	done := core.EffectDone{ID: c.req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason, Type: c.req.Type, To: c.req.To}
 	stateDir := r.store.Dir()
+	// Release the reserve lease on EVERY terminal path, including append failures;
+	// otherwise a stranded lease blocks a retry until boot clears it.
+	defer func() { _ = effect.ReleaseLease(stateDir, c.req.ID) }()
 	if !res.OK {
 		reason := core.HaltAppend
 		if res.Denied {
@@ -325,7 +341,6 @@ func (r *Runner) finishAsync(c asyncCompletion, now time.Time) error {
 			return fmt.Errorf("append failed async effect + halt: %w", err)
 		}
 		r.sess.Commit(nextSt)
-		_ = effect.ReleaseLease(stateDir, c.req.ID)
 		return fmt.Errorf("halted: effect failed (%s)", res.Reason)
 	}
 	nextSt, em2, _ := r.sess.Preview([]core.Event{done})
@@ -333,7 +348,6 @@ func (r *Runner) finishAsync(c asyncCompletion, now time.Time) error {
 		return fmt.Errorf("append async done: %w", err)
 	}
 	r.sess.Commit(nextSt)
-	_ = effect.ReleaseLease(stateDir, c.req.ID)
 	_ = now
 	return nil
 }

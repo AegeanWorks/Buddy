@@ -1197,3 +1197,84 @@ explicit forgetting that archives history in the log.
 - **C-tier complete:** all C-tier items are now implemented except LLM `think`,
   which remains deferred by explicit request (and the documented max-halt
   watchdog deviation stays trigger-gated).
+
+## Run 44 - Free-model swarm audit, verified hardening, project guidelines
+
+Read-only swarm: 24 free-model agents analyzed every package plus cross-cutting
+persistence/security/tests/docs/concurrency/liveness/quality lenses. Findings
+were verified against code/tests before editing; one stalled agent was stopped.
+The following verified fixes landed with regression tests.
+
+- **Core/config/health/hierarchy:** reject empty hierarchy state names and return
+  nil/empty for unknown states in Entry/Exited/Entered; bound `parse_ms` and
+  `max_line_len`, validate before ConfigHash, route `dream_every_s` through the
+  finite/negative-zero validator; health marks undated meaningful actions STALE,
+  clamps unknown/invalid asleep ETA (`>=1e9`), and guards duration NaN/Inf;
+  core stops deduping empty EffectDone IDs, does not arm predictions while an
+  async effect is in flight, breaks active commitments and clears pending notices
+  on halt/dead/degraded, breaks superseded commitments, uses safe cap eviction
+  copies, and returns commitment resolutions from `awake.attending` to exploring.
+- **C kernel/corpsecheck/retrieval/vectors:** non-Windows `-lm` link, extern-C
+  guards, invalid/NaN/negative half-life Seenness parity (0 not Inf/NaN), edge
+  parity grid; corpsecheck treats empty-vs-live mix as max distance, resets awake
+  gap on halt, clamps negative durations; retrieval computes age in float64
+  (no int64 overflow); vectors cap stops before partial-token truncation.
+- **Perceive/effect/artifact/lease/store:** lazy inbox channel recovery,
+  fail-closed stat errors, stale lastHash clearing, post-open SameFile checks
+  (perceive/effect/artifact); exclusive no-clobber hard-link commits with rename
+  fallback; lease-dir/leaf confinement and symlink rejection; store poisons on
+  fsync failure, propagates rotation dir-sync errors, syncs newly created active
+  logs, poisons half-rotated stores, and `OldestArchiveBase` anchors snapshot
+  refresh after archive-rename crash recovery.
+- **Runner/CLI/selfmodel/narrative/safety:** async goroutine WaitGroup +
+  `SettleAsync` before shutdown/lock release and lease release on every terminal
+  path; `init --force` clears stale `state/kill` and archives leases; kill poll
+  capped at 500 ms; recall world-doc reads and social queue paths confined
+  (reject symlink/hardlink/escape, read errors no longer dropped); goal/memory/
+  social writes reject Dead/Halted; selfmodel correct fractional durations,
+  sanitizes all output fields, and shows terminal `next: none`; narrative omits
+  social claims when no social records are cited; safety enforces per-type
+  delivery matrix, server ID and target validation, and fail-closed kill polling.
+- **Guidelines:** plan rules codified as `G-001`–`G-015` in `.aikit/guidelines.md`
+  (core purity/imports, reducer/state invariants, fsynced append/recovery,
+  trust-boundary/closed effects/sandbox caps, config governance, perf/liveness
+  budgets, persisted-format versioning, C-kernel parity, imperative shell/I-O
+  edges, explicit state machines, continuity/cold start, observability, golden
+  path/falsifiability, self-repair, and integrity/bounded self-improvement).
+- **Rejected/deferred after verification:** sleep-idle reset (breaks corpus
+  calibration/goldens), lag-1 autocorrelation denominator (current is the
+  standard estimator), audit-only low/architectural items (async in-Tick
+  cancellation, lock-release atomicity, lockfile/signal handler edge cases),
+  and docs-only stale ADR/LAB historical notes.
+- **Verification:** full `go test ./...`, `go vet ./...` green; new tests cover
+  every implemented fix; gates recorded.
+
+## Run 45 - Verification follow-up: snapshot version refusal, lock/lease recovery, gate tightening
+
+Applied the verified follow-up items from the guideline/audit review.
+
+- **Snapshot versions:** added `ErrSnapshotUnsupported`; `Snapshot.Validate`
+  distinguishes unsupported version from corrupt data; `LoadSnapshot`/`LoadRead`/
+  `LoadWrite`/`ReadAllSequenced` refuse unsupported versions without modifying or
+  quarantining the file (`TestUnsupportedSnapshotVersionRefusedWithoutQuarantine`).
+- **Guidelines verified/corrected:** `guidelines.md` stays under the 4,000-char
+  gate (3,992 chars). Corrected G-006 (`over-budget ticks BudgetTrip` instead of a
+  nonexistent cold-scan tier), G-009 (I/O/wall-time ownership at shell/run/bootrec/cmd
+  edges), and G-012 (Why/Fix diagnostics; no universal error-class field yet).
+  G-007 is now backed by the snapshot version fix.
+- **Enforcement/tests:** `TestNoHelperToCoreImport` now gates hierarchy, ckernel,
+  vectors and retrieval too; `FuzzReduceArbitraryStream` covers the remaining event
+  kinds (Recovered, OutcomeUnknown, Briefing, ResumeNote, Dead, ClockJump,
+  LogTruncated, BudgetTrip, PredictionChecked, EffectPlanned, EffectStarted);
+  steady-state perf gate asserts zero stalls and zero budget trips.
+- **Self-repair:** `Lock.Release` now atomically displaces and verifies ownership
+  before deleting, restoring a foreign replacement (`TestReleasePreservesForeignLockContent`);
+  `effect.LeaseIDs` + `boot.RecoverOrphansWithLeases` surface lease-only effects
+  with missing plans as `OutcomeUnknown`/`missing-plan` (`TestRecoverLeaseOnlyWithoutPlanIsUnknown`);
+  bootrec passes discovered lease ids into reconciliation.
+- **Verification correction:** the suspected Windows `os.Truncate` failure with an
+  open `O_APPEND` handle did not reproduce on this host (truncate succeeded to the
+  requested size); the remaining concern is only unhandled truncate-error handling.
+- **Still deferred:** cold-scan-specific BudgetTrip tier, `slog`/error-class IDs,
+  max-halt watchdog, async in-Tick cancellation, archived-prefix snapshot-head
+  cross-check, quarantine rename-fallback race, broader secret/PII detectors.

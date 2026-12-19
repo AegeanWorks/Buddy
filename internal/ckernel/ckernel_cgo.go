@@ -8,6 +8,7 @@ package ckernel
 
 /*
 #cgo CFLAGS: -I${SRCDIR}
+#cgo !windows LDFLAGS: -lm
 #include "kernel.h"
 */
 import "C"

@@ -33,9 +33,26 @@ type Recovery struct {
 //
 // Recovery is pure given check and leaseExists.
 func RecoverOrphansEx(events []core.Event, check ArtifactChecker, leaseExists func(id string) bool) Recovery {
+	return recoverOrphans(events, check, leaseExists, nil)
+}
+
+// RecoverOrphansWithLeases is RecoverOrphansEx plus the ids discovered from the
+// lease directory, so a lease-only/started-only effect with a missing
+// EffectPlanned record is surfaced as Unknown rather than silently dropped.
+func RecoverOrphansWithLeases(events []core.Event, check ArtifactChecker, leaseExists func(id string) bool, leaseIDs []string) Recovery {
+	return recoverOrphans(events, check, leaseExists, leaseIDs)
+}
+
+func recoverOrphans(events []core.Event, check ArtifactChecker, leaseExists func(id string) bool, leaseIDs []string) Recovery {
 	planned := map[string]core.EffectPlanned{}
 	settled := map[string]bool{} // EffectDone or OutcomeUnknown already resolves it
 	started := map[string]bool{}
+	leased := map[string]bool{}
+	for _, id := range leaseIDs {
+		if id != "" {
+			leased[id] = true
+		}
+	}
 	for _, e := range events {
 		switch v := e.(type) {
 		case core.EffectPlanned:
@@ -48,11 +65,27 @@ func RecoverOrphansEx(events []core.Event, check ArtifactChecker, leaseExists fu
 			settled[v.ID] = true
 		}
 	}
-	var ids []string
+	idSet := map[string]bool{}
 	for id := range planned {
 		if !settled[id] {
-			ids = append(ids, id)
+			idSet[id] = true
 		}
+	}
+	// A started/leased effect whose EffectPlanned record is missing (torn or
+	// corrupt log, or lease-only crash) must still be surfaced, never dropped.
+	for id := range started {
+		if !settled[id] {
+			idSet[id] = true
+		}
+	}
+	for id := range leased {
+		if !settled[id] {
+			idSet[id] = true
+		}
+	}
+	var ids []string
+	for id := range idSet {
+		ids = append(ids, id)
 	}
 	// Deterministic order: map iteration order must not decide the seq positions
 	// of recovery records (replay has to be identical across runs).
@@ -63,7 +96,12 @@ func RecoverOrphansEx(events []core.Event, check ArtifactChecker, leaseExists fu
 	var okOut, unkOut, failOut []core.Event
 	deniedAny, unknownAny := false, false
 	for _, id := range ids {
-		p := planned[id]
+		p, planKnown := planned[id]
+		if !planKnown {
+			unknownAny = true
+			unkOut = append(unkOut, core.OutcomeUnknown{ID: id, Reason: "missing-plan"})
+			continue
+		}
 		matched, denied := false, false
 		if check != nil {
 			matched, denied = check(p.Path, p.ContentHash)
@@ -73,7 +111,7 @@ func RecoverOrphansEx(events []core.Event, check ArtifactChecker, leaseExists fu
 		}
 		if matched {
 			okOut = append(okOut, core.EffectDone{ID: id, OK: true, Path: p.Path, Hash: p.ContentHash, Reason: "recovered", Type: p.Type, To: p.To})
-		} else if started[id] || (leaseExists != nil && leaseExists(id)) {
+		} else if started[id] || leased[id] || (leaseExists != nil && leaseExists(id)) {
 			unknownAny = true
 			unkOut = append(unkOut, core.OutcomeUnknown{ID: id, Path: p.Path, Reason: "outcome-unknown"})
 		} else {

@@ -37,8 +37,11 @@ func TestValidateRejectsIncoherentConfig(t *testing.T) {
 		{"zero seen cap", func(c *config.Config) { c.SeenLRUCap = 0 }},
 		{"zero degrade recover", func(c *config.Config) { c.DegradeRecoverTicks = 0 }},
 		{"negative parse_ms", func(c *config.Config) { c.ParseMs = -1 }},
+		{"oversized parse_ms", func(c *config.Config) { c.ParseMs = 60001 }},
 		{"zero tick cap", func(c *config.Config) { c.TickCapPerSec = 0 }},
 		{"negative seed notes", func(c *config.Config) { c.SeedNotes = -1 }},
+		{"oversized max line len", func(c *config.Config) { c.MaxLineLen = (1 << 20) + 1 }},
+		{"negative zero dream cadence", func(c *config.Config) { c.DreamEveryS = math.Copysign(0, -1) }},
 		{"notice min negative", func(c *config.Config) { c.NoticeThrMin = -0.1 }},
 		{"notice max > 1", func(c *config.Config) { c.NoticeThrMax, c.NoticeThr = 1.2, 0.5 }},
 		{"NaN energy rate", func(c *config.Config) { c.EnergyRate = math.NaN() }},
@@ -60,5 +63,22 @@ func TestValidateRejectsIncoherentConfig(t *testing.T) {
 				t.Fatalf("expected Validate to reject %s", b.name)
 			}
 		})
+	}
+}
+
+func TestHashValidatesConfig(t *testing.T) {
+	valid := config.Default()
+	if h, err := valid.Hash(); err != nil || len(h) != 64 {
+		t.Fatalf("default Hash = %q, %v", h, err)
+	}
+	invalid := config.Default()
+	invalid.TuneLR = math.NaN()
+	if _, err := invalid.Hash(); err == nil {
+		t.Fatal("Hash must reject an invalid config")
+	}
+	negZero := config.Default()
+	negZero.DreamEveryS = math.Copysign(0, -1)
+	if _, err := negZero.Hash(); err == nil {
+		t.Fatal("Hash must reject negative zero")
 	}
 }

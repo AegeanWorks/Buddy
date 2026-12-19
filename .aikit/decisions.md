@@ -16,7 +16,7 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-22 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+24 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
@@ -24,9 +24,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **git** (2): 5, 12
 - **ledger** (1): 8
 - **other** (11): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22
-- **projects** (1): 18
+- **projects** (2): 18, 23
 - **security** (1): 4
 - **state** (5): 1, 2, 9, 12, 19
+- **ui** (2): 23, 24
 
 <!-- adr-index:end -->
 
@@ -183,3 +184,17 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Plan C lists broader persistent state and §4 B/C names forgetting archives; goals covered operator intentions but not durable semantic notes, and there was no active-vs-archive memory lifecycle
 - **Decision**: add `Remembered{ID,Text,Provenance,Ts}` and `Forgotten{ID}` events; add bounded `State.Memories` (`MemoryCap=32`, oldest evicted, COW-cloned, snapshot-persisted); add `buddy memory [-add|-forget|-id]` under the state lock with append-then-commit and validation (<=500 runes, no control chars, safe ids, generated `m-<8hex>`); forgetting removes active state while the log archives history; gather active memories in `buddy recall` (source `memory`), render in `self`, cite in `narrative`
 - **Consequences**: memories replay/snapshot/codec/COW-safe and operator-only (never from perceived input); ConfigHash unchanged; no idle tick work added (bounded slice cloned only on mutating events); all C-tier items except explicitly deferred LLM `think` are now implemented
+
+### ADR-023: Free-model swarm audit — verified hardening and project guidelines
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: A read-only free-model swarm (24 agents across every Buddy package plus cross-cutting persistence/security/testing/docs/concurrency/liveness/quality lenses) produced candidate findings; each was verified against code/tests before implementation (one stalled agent was stopped; sleep-idle reset and standard lag-1 ACF denominator were rejected as non-defects/calibration-breaking)
+- **Decision**: implement the verified fixes only: hierarchy empty/unknown states; config ParseMs/MaxLineLen bounds + Validate-before-Hash; health undated-action/ETA/duration guards; core empty-ID dedupe, prediction guard, halt commitment/pending cleanup, superseded-slot break, safer cap copies, stage commitment resolution; ckernel libm/extern-C/invalid-half-life clamps + parity grid; corpsecheck empty-mix distance, halt gap boundary, duration clamp; perceive lazy root recovery, stat fail-closed, lastHash reset, post-open identity check; effect/artifact/lease post-open verification, exclusive hard-link commit, lease-dir/leaf confinement, archive-base helper; runner async WaitGroup settlement on shutdown and universal lease release; store fsync poisoning, dir-sync propagation, created-log dir sync, rotation poisoning, snapshot-refresh archive anchor; CLI confined recall/social paths, init --force kill/lease cleanup, <=500ms kill poll, halted/dead write guards, state-load error propagation; selfmodel duration/sanitization/terminal next; narrative uncited social fix; safety per-type delivery matrix + ID/To validation + fail-closed kill poll; retrieval age overflow; vectors token cap; and codify plan rules as project guidelines G-001..G-015 (adding imperative shell/I-O edges, explicit state machines, continuity, observability, golden path, self-repair, and integrity/bounded self-improvement)
+- **Consequences**: ConfigHash/contracts unchanged for valid configs; full suite/vet/gates green with new regression tests; rejected/deferred findings remain documented below in LAB Run 44 rather than silently changed
+
+### ADR-024: Snapshot version refusal, guideline corrections, and self-repair follow-ups
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: Verification found that unsupported snapshot versions were wrapped as `ErrSnapshotCorrupt` and quarantined, contradicting G-007 and the persisted-format version rule; guidelines also overstated cold-scan BudgetTrip and I/O ownership, the helper purity gate did not cover every listed pure package, and the reducer fuzz stream omitted event kinds
+- **Decision**: add `ErrSnapshotUnsupported`; `Snapshot.Validate` returns it for an unsupported version and `LoadRead`/`LoadWrite`/`ReadAllSequenced` refuse without modifying/quarantining (tests added); correct G-006/G-009/G-012 wording to match implemented contracts while keeping G-007 enforced; expand `TestNoHelperToCoreImport` to hierarchy/ckernel/vectors/retrieval; extend `FuzzReduceArbitraryStream` to the remaining event kinds; assert `Stalls()==0` and `BudgetTrips==0` in the steady-state gate; make `Lock.Release` compare-and-remove/restore-safe; add `effect.LeaseIDs` + `boot.RecoverOrphansWithLeases` so lease-only effects surface as unknown; record that the Windows truncate-failure claim was refuted by a local probe
+- **Consequences**: unsupported versions fail closed read-only and are never quarantined; lease-only and started-only effects with missing plans halt visibly; lock release cannot delete a replaced owner's lock; remaining deferred items are cold-scan-specific BudgetTrip tier, slog/error-class IDs, max-halt watchdog, async in-Tick cancellation, archived-prefix snapshot-head cross-check, quarantine rename-fallback race, and broader secret detectors

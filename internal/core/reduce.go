@@ -58,6 +58,17 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 	var effects []EffectRequested
 
 	emit := func(e Event) { emitted = append(emitted, e) }
+	halt := func(reason string) {
+		if s.CommitmentActive {
+			emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: reason})
+		}
+		s.enterHalt()
+	}
+	supersedeCommitment := func() {
+		if s.CommitmentActive {
+			emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: "superseded"})
+		}
+	}
 
 	// topItem selection: among this tick's perceived items that clear the notice
 	// threshold, the alert is the argmax novelty (tie -> oldest, i.e. first in
@@ -95,6 +106,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// Voluntary commitment slot: selecting a notice commits to journaling it
 			// (awake-clock deadline; sleep does not count). The slot is folded when
 			// Committed is applied, and resolved by CommitmentKept/Broken.
+			supersedeCommitment()
 			emit(Committed{Action: ActionNoticed, Target: pick.hash, DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
 		} else {
 			// An earlier notice is still pending (e.g. preserved through sleep):
@@ -200,40 +212,37 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			if s.ActiveEffectID == e.ID {
 				s.ActiveEffectID = ""
 			}
-			if s.CommitmentActive {
-				emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: "outcome-unknown"})
-			}
-			s.enterHalt()
+			halt("outcome-unknown")
 
 		case EffectDone:
 			// Idempotent per effect ID: a duplicate EffectDone (e.g. from a
 			// duplicated/corrupt log tail) must not double-count the journal,
-			// re-satisfy curiosity or reset idle again.
-			if s.AppliedIDs[e.ID] {
+			// re-satisfy curiosity or reset idle again. An empty/missing ID is never
+			// used as a dedupe key (two ID-less completions must both apply).
+			if e.ID != "" && s.AppliedIDs[e.ID] {
 				break // duplicate (read-only check before cloning)
 			}
 			if s.ActiveEffectID == e.ID {
 				s.ActiveEffectID = ""
 			}
 			ensureClone()
-			if s.AppliedIDs == nil {
-				s.AppliedIDs = map[string]bool{}
-			}
-			s.AppliedIDs[e.ID] = true
-			s.AppliedOrder = append(s.AppliedOrder, e.ID)
-			if len(s.AppliedOrder) > appliedIDCap {
-				drop := s.AppliedOrder[0]
-				s.AppliedOrder = s.AppliedOrder[1:]
-				delete(s.AppliedIDs, drop)
+			if e.ID != "" {
+				if s.AppliedIDs == nil {
+					s.AppliedIDs = map[string]bool{}
+				}
+				s.AppliedIDs[e.ID] = true
+				s.AppliedOrder = append(s.AppliedOrder, e.ID)
+				if len(s.AppliedOrder) > appliedIDCap {
+					drop := s.AppliedOrder[0]
+					s.AppliedOrder = s.AppliedOrder[1:]
+					delete(s.AppliedIDs, drop)
+				}
 			}
 			if !e.OK {
 				// Any failed effect — live or boot-orphaned — is terminal in replay
 				// too, so a crash that persisted the failed EffectDone but lost the
 				// trailing Halted record cannot leave the organism awake.
-				if s.CommitmentActive {
-					emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: "effect-failed"})
-				}
-				s.enterHalt()
+				halt("effect-failed")
 			}
 			if e.OK {
 				if e.Type == "write-message" {
@@ -368,6 +377,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 						effects = append(effects, *req)
 						emit(*req)
 						if act == ActionSelf {
+							supersedeCommitment()
 							emit(Committed{Action: ActionSelf, Target: "self", DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
 						}
 						meaningful = act
@@ -447,7 +457,10 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 			if !replaced {
 				if len(s.Goals) >= GoalCap {
-					s.Goals = append(s.Goals[1:], g)
+					n := len(s.Goals)
+					copy(s.Goals, s.Goals[n-GoalCap+1:])
+					s.Goals[GoalCap-1] = g
+					s.Goals = s.Goals[:GoalCap]
 				} else {
 					s.Goals = append(s.Goals, g)
 				}
@@ -475,7 +488,10 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 			if !replaced {
 				if len(s.Memories) >= MemoryCap {
-					s.Memories = append(s.Memories[1:], m)
+					n := len(s.Memories)
+					copy(s.Memories, s.Memories[n-MemoryCap+1:])
+					s.Memories[MemoryCap-1] = m
+					s.Memories = s.Memories[:MemoryCap]
 				} else {
 					s.Memories = append(s.Memories, m)
 				}
@@ -530,7 +546,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Halted:
-			s.enterHalt()
+			halt("halt")
 
 		case Briefing:
 			s.Briefings++
@@ -539,9 +555,8 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.ResumeNotes++
 
 		case Dead:
-			s.Mode = modeNext(s.Mode, machine.TrigHalt)
+			halt("dead")
 			s.Dead = true
-			s.PredPending = false
 
 		case ClockJump:
 			s.ClockJumpCount++
@@ -567,7 +582,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 			s.DegradedCount++
 			if s.DegLevel >= 4 {
-				s.enterHalt()
+				halt("degraded")
 			}
 
 		case Recovered:
@@ -602,6 +617,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 func (s *State) enterHalt() {
 	s.Mode = modeNext(s.Mode, machine.TrigHalt)
 	s.PredPending = false
+	// A halted organism abandons any undelivered notice; Resume must start clean.
+	s.PendingNotice = ""
+	s.PendingFrom = ""
 }
 
 func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg config.Config) []Event {
@@ -628,7 +646,7 @@ func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg conf
 	// meaningful action, because its EffectDone arrives on the NEXT event and resets
 	// the idle clock — arming now would orphan the forecast (it would time out). This
 	// was the source of spurious "predicted self, stayed idle" timeouts.
-	if s.Mode == ModeAwake && !s.PredPending && !did && s.DegLevel < 3 {
+	if s.Mode == ModeAwake && !s.PredPending && !did && s.DegLevel < 3 && s.ActiveEffectID == "" {
 		p := PredictNext(cfg, *s)
 		eta := p.ETASeconds
 		if math.IsNaN(eta) || eta < 0 || eta >= 1e9 {

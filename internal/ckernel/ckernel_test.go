@@ -82,12 +82,15 @@ func TestKernelMatchesGoReference(t *testing.T) {
 		}
 	}
 	for _, age := range []float64{-1, 0, 1, 3600, 7200, math.Inf(1)} {
-		for _, half := range []float64{3600, 60} {
+		for _, half := range []float64{-60, 0, 3600, 60, math.NaN(), math.Inf(1)} {
 			got := ckernel.Seenness(age, half)
 			var want float64
-			if age <= 0 {
+			switch {
+			case age <= 0:
 				want = 1
-			} else {
+			case math.IsNaN(half) || half <= 0:
+				want = 0
+			default:
 				want = math.Exp(-age / half)
 			}
 			if !near(got, want) {
@@ -97,6 +100,19 @@ func TestKernelMatchesGoReference(t *testing.T) {
 				t.Fatalf("Novelty(%v) mismatch", got)
 			}
 		}
+	}
+	// Sign/scale edge cases through the full kernel surface must match the Go
+	// reference too (negative dt/rates/amounts clamp to the same boundaries).
+	for _, v := range []float64{-math.Inf(1), -1, -0.5, 0, 0.5, 1, 2, math.Inf(1)} {
+		if !near(ckernel.Clamp01(v), refClamp01(v)) {
+			t.Fatalf("Clamp01(%v)=%v", v, ckernel.Clamp01(v))
+		}
+	}
+	if e, c := ckernel.StepAwake(0.4, 0.4, -10, 1, 1, 10); !near(e, 0) || !near(c, 0) {
+		t.Fatalf("negative dt should clamp to 0, got %v %v", e, c)
+	}
+	if got := ckernel.SatisfyCuriosity(0.4, -0.3); !near(got, 0.7) {
+		t.Fatalf("negative satisfy amount = %v", got)
 	}
 	if got := ckernel.Clamp01(math.NaN()); got != 0 {
 		t.Fatalf("Clamp01(NaN)=%v want 0", got)

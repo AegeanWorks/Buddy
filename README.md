@@ -131,7 +131,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–43):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–45):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -180,7 +180,12 @@ Buddy/
   message text/preview is never logged; Run 42), and broader persistent state
   (`Remembered`/`Forgotten` events + bounded `State.Memories` cap 32, `buddy memory`,
   recall source `memory`, self/narrative surfaces, forgetting archived in the log;
-  Run 43).
+  Run 43), plus the free-model swarm audit hardening (verified fixes across core/config/
+  health/ckernel/corpsecheck/perceive/effect/lease/runner/store/CLI/selfmodel/narrative/
+  safety/hierarchy, new invariant/confinement tests, and project guidelines G-001–G-015;
+  Run 44), plus verification follow-ups (unsupported snapshot versions refused without
+  quarantine, compare-and-remove lock release, lease-only recovery discovery, broader
+  purity/fuzz/perf gates; Run 45).
 - **Deferred by trigger (per plan):** LLM `think` (needs a model; excluded by request)
   and the documented max-halt watchdog deviation are not triggered yet.
 
@@ -206,9 +211,11 @@ Buddy/
 ## Design notes
 
 - New lines are LF; `.gitattributes` pins `* text=auto eol=lf`, so checkout stays LF on every OS.
-- No LLM, no C, no async effects in v1 (Tier A). Prediction accountability (forecast the next
-  action, verify it, report calibration) is done; the commitment organ and the async effect
-  protocol are Tier B, per the plan.
+- **No LLM in v1 (and LLM `think` stays out of scope by request).** The Tier-A baseline
+  started with no C/async effects, but the current tree includes the Tier-B/C hardening:
+  a cgo C scalar kernel with `CGO_ENABLED=0` parity fallback, async effect delivery with
+  leases/reconciliation, social channel, persistent memories, hierarchical stages,
+  dreaming, commitment slot, prediction accountability, narrative and self-model.
 
 <!-- aegean:brand-assets:start -->
 ## 🎨 Brand Assets

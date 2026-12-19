@@ -1,6 +1,10 @@
 #ifndef BUDDY_KERNEL_H
 #define BUDDY_KERNEL_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Pure, allocation-free scalar math kernel for Buddy's drives/attention.
  * Mirrors the Go formulas exactly; NaN clamps to 0 like clamp01. */
 
@@ -16,5 +20,9 @@ double buddy_mismatch(double energy, double energy_setpoint,
                       double curiosity, double curiosity_setpoint);
 double buddy_seenness(double age_seconds, double half_life);
 double buddy_novelty(double seenness);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

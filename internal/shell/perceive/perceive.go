@@ -48,6 +48,10 @@ var errTooLarge = errors.New("file exceeds max bytes per file")
 // and scanning the file: confined, quarantined and halted like any caps breach.
 var errParseBudget = errors.New("file exceeds parse_ms budget")
 
+// errSwapped marks a path/descriptor identity change between confinement and
+// open (a TOCTOU swap); treated like a refused entry (retry, never read).
+var errSwapped = errors.New("file changed identity after confinement")
+
 func New(world string, cfg config.Config) *Perceiver {
 	return newChannel(world, cfg, "inbox", "inbox", false)
 }
@@ -105,27 +109,25 @@ func (p *Perceiver) Sense() []core.Event {
 		return nil
 	}
 	if p.root == "" {
-		if !p.optional {
-			// Inbox missing or a link/junction (refused by New): fail closed with a
-			// visible halt instead of silently ticking blind.
+		// Resolve lazily so a channel created after startup (e.g. inbox missing at
+		// boot, then recreated before Resume) recovers without a process restart.
+		// Missing (non-optional), linked/non-dir, and unexpected stat errors all
+		// fail closed with a visible halt.
+		li, err := os.Lstat(inbox)
+		if err != nil {
+			if p.optional && os.IsNotExist(err) {
+				return nil
+			}
 			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
 		}
-		// Optional channel: missing directory is quiet; a link/non-directory that
-		// exists is refused (fail closed) rather than silently read.
-		if li, err := os.Lstat(inbox); err == nil {
-			if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
-				return []core.Event{core.Halted{Reason: core.HaltPerceive}}
-			}
-			r := resolveChannelRoot(p.world, inbox)
-			if r == "" {
-				return []core.Event{core.Halted{Reason: core.HaltPerceive}}
-			}
-			p.root = r
-		} else if os.IsNotExist(err) {
-			return nil
-		} else {
-			return nil // transient I/O error: retry next tick
+		if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
+			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
 		}
+		r := resolveChannelRoot(p.world, inbox)
+		if r == "" {
+			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
+		}
+		p.root = r
 	}
 	entries, err := os.ReadDir(inbox)
 	if err != nil {
@@ -181,6 +183,7 @@ func (p *Perceiver) Sense() []core.Event {
 		if err != nil {
 			// transient failure: drop cached state so a later tick retries
 			delete(p.sig, name)
+			delete(p.lastHash, name)
 			continue
 		}
 		if info.Size() > p.cfg.MaxBytesPerFile {
@@ -208,11 +211,13 @@ func (p *Perceiver) Sense() []core.Event {
 		full, ok := p.confine(inbox, name)
 		if !ok {
 			delete(p.sig, name)
+			delete(p.lastHash, name)
 			continue
 		}
 		h, preview, sensitive, err := p.hashFile(full)
 		if err != nil {
 			delete(p.sig, name)
+			delete(p.lastHash, name)
 			if errors.Is(err, errTooLarge) || errors.Is(err, errParseBudget) {
 				// Grew past the cap between stat and read, or exceeded the ParseMs
 				// budget while ingesting: same caps path as a stat-detected oversize
@@ -400,11 +405,25 @@ func (p *Perceiver) confine(root, name string) (string, bool) {
 // memory-only preview (capped + control chars stripped) for ingest redaction.
 // The preview never enters the event log; only the classification label does.
 func (p *Perceiver) hashFile(path string) (hash string, preview string, sensitive bool, err error) {
+	pre, err := os.Lstat(path)
+	if err != nil {
+		return "", "", false, err
+	}
+	if pre.Mode()&os.ModeSymlink != 0 || !pre.Mode().IsRegular() || hasMultipleLinks(path) {
+		return "", "", false, errSwapped
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", "", false, err
 	}
 	defer f.Close()
+	post, err := f.Stat()
+	if err != nil {
+		return "", "", false, err
+	}
+	if !post.Mode().IsRegular() || !os.SameFile(pre, post) {
+		return "", "", false, errSwapped
+	}
 	start := time.Now()
 	budget := time.Duration(p.cfg.ParseMs) * time.Millisecond
 	h := sha256.New()

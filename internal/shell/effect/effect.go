@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -199,12 +200,32 @@ func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body s
 		if fl.Mode()&os.ModeSymlink != 0 || !fl.Mode().IsRegular() || hasMultipleLinks(plan.Path) {
 			return Result{OK: false, Path: plan.Path, Denied: true, Reason: "effect path is a link, not a plain file"}
 		}
-		existing, rerr := os.ReadFile(plan.Path)
-		if rerr != nil {
-			return Result{OK: false, Path: plan.Path, Reason: "read existing: " + rerr.Error()}
+		// Open, then re-validate the opened descriptor against the Lstat snapshot so
+		// a name swap to a symlink/other file in the gap cannot be read; compare only
+		// bytes of the expected body length (never slurp an attacker-sized file).
+		f, oerr := os.Open(plan.Path)
+		if oerr != nil {
+			return Result{OK: false, Path: plan.Path, Reason: "open existing: " + oerr.Error()}
 		}
-		sum := sha256.Sum256(existing)
-		if hex.EncodeToString(sum[:]) == plan.ContentHash {
+		post, serr := f.Stat()
+		if serr != nil {
+			_ = f.Close()
+			return Result{OK: false, Path: plan.Path, Reason: "stat existing: " + serr.Error()}
+		}
+		if !post.Mode().IsRegular() || !os.SameFile(fl, post) || post.Size() != int64(len(body)) {
+			_ = f.Close()
+			return Result{OK: false, Path: plan.Path, Denied: true, Reason: "effect conflict: existing content differs"}
+		}
+		h := sha256.New()
+		_, herr := io.Copy(h, f)
+		cerr := f.Close()
+		if herr == nil {
+			herr = cerr
+		}
+		if herr != nil {
+			return Result{OK: false, Path: plan.Path, Reason: "read existing: " + herr.Error()}
+		}
+		if hex.EncodeToString(h.Sum(nil)) == plan.ContentHash {
 			return Result{OK: true, Path: plan.Path, Hash: plan.ContentHash}
 		}
 		// Existing content differs: never silently overwrite another artifact.
@@ -228,9 +249,26 @@ func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body s
 		_ = os.Remove(tmp)
 		return Result{OK: false, Path: plan.Path, Reason: "write-tmp: " + err.Error()}
 	}
-	if err := os.Rename(tmp, plan.Path); err != nil {
+	// Commit without clobber: hard-link the fsynced temp name into place (atomic
+	// EEXIST on POSIX and NTFS). Only if hard links are unsupported, fall back to a
+	// checked rename.
+	if lerr := os.Link(tmp, plan.Path); lerr == nil {
 		_ = os.Remove(tmp)
-		return Result{OK: false, Path: plan.Path, Reason: "rename: " + err.Error()}
+	} else if os.IsExist(lerr) {
+		_ = os.Remove(tmp)
+		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "effect conflict: target appeared"}
+	} else {
+		if _, serr := os.Lstat(plan.Path); serr == nil {
+			_ = os.Remove(tmp)
+			return Result{OK: false, Path: plan.Path, Denied: true, Reason: "effect conflict: target appeared"}
+		} else if !errors.Is(serr, os.ErrNotExist) {
+			_ = os.Remove(tmp)
+			return Result{OK: false, Path: plan.Path, Reason: "stat target: " + serr.Error()}
+		}
+		if err := os.Rename(tmp, plan.Path); err != nil {
+			_ = os.Remove(tmp)
+			return Result{OK: false, Path: plan.Path, Reason: "rename: " + err.Error()}
+		}
 	}
 	// Sync the directory so the rename itself is durable (best effort: Windows
 	// does not support directory handles the same way).

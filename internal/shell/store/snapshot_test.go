@@ -116,6 +116,49 @@ func TestSnapshotRoundTripAndChecksum(t *testing.T) {
 	}
 }
 
+func TestUnsupportedSnapshotVersionRefusedWithoutQuarantine(t *testing.T) {
+	stateDir, _, _ := buildRotated(t)
+	raw, err := os.ReadFile(store.SnapshotPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["version"] = store.SnapshotVersion + 1
+	next, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.SnapshotPath(stateDir), next, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadSnapshot(stateDir); !errors.Is(err, store.ErrSnapshotUnsupported) {
+		t.Fatalf("LoadSnapshot unsupported version err = %v", err)
+	}
+	if _, err := store.LoadRead(stateDir); !errors.Is(err, store.ErrSnapshotUnsupported) {
+		t.Fatalf("LoadRead unsupported version err = %v", err)
+	}
+	if _, _, err := store.LoadWrite(stateDir); !errors.Is(err, store.ErrSnapshotUnsupported) {
+		t.Fatalf("LoadWrite unsupported version err = %v", err)
+	}
+	if _, err := store.ReadAllSequenced(stateDir); !errors.Is(err, store.ErrSnapshotUnsupported) {
+		t.Fatalf("ReadAllSequenced unsupported version err = %v", err)
+	}
+	after, err := os.ReadFile(store.SnapshotPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, next) {
+		t.Fatal("unsupported-version snapshot was modified")
+	}
+	matches, err := filepath.Glob(store.SnapshotPath(stateDir) + ".corrupt-*")
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("unsupported-version snapshot must not be quarantined: %v (err=%v)", matches, err)
+	}
+}
+
 func TestRotateSnapshotLoadAndAppend(t *testing.T) {
 	stateDir, cfg, want := buildRotated(t)
 	archs, err := store.ListArchives(stateDir)

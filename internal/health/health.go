@@ -7,6 +7,7 @@
 package health
 
 import (
+	"math"
 	"time"
 
 	"buddy/internal/config"
@@ -51,6 +52,7 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	r := Report{}
 	var lastMeaningfulMs int64
 	var latestTickMs int64
+	lastMeaningfulDated := false
 	for _, rec := range recs {
 		// Track the latest tick timestamp so a journal without its own ts still gets
 		// a real age (the tick it was produced on).
@@ -67,10 +69,14 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 			// before any Tick must not read as age 0 (fresh) forever.
 			if latestTickMs > 0 {
 				lastMeaningfulMs = latestTickMs
+				lastMeaningfulDated = true
+			} else {
+				lastMeaningfulDated = false
 			}
 		}
 	}
-	if lastMeaningfulMs > 0 {
+	undatedMeaningful := r.Meaningful > 0 && !lastMeaningfulDated
+	if lastMeaningfulDated && lastMeaningfulMs > 0 {
 		r.LastActionAgeS = float64(nowMs-lastMeaningfulMs) / 1000.0
 		if r.LastActionAgeS < 0 {
 			r.LastActionAgeS = 0
@@ -105,7 +111,7 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 		if latestTickMs > 0 {
 			silenceS := float64(nowMs-latestTickMs) / 1000.0
 			eta := r.NextExpectedS
-			if eta < 0 || eta > 1e9 {
+			if math.IsNaN(eta) || math.IsInf(eta, 0) || eta < 0 || eta >= 1e9 {
 				eta = 0
 			}
 			limit := 2*eta + 300
@@ -124,6 +130,11 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	if latestTickMs > 0 && nowMs+1000 < latestTickMs {
 		r.Verdict = STALE
 		r.Reason = "clock jumped; tick timestamps are in the future"
+		return r
+	}
+	if undatedMeaningful {
+		r.Verdict = STALE
+		r.Reason = "meaningful action has no tick timestamp"
 		return r
 	}
 
@@ -174,11 +185,11 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 
 // HumanDuration renders seconds compactly.
 func HumanDuration(s float64) string {
-	if s <= 0 {
+	if math.IsNaN(s) || s <= 0 {
 		return "now"
 	}
-	if s >= 1e9 {
+	if math.IsInf(s, 0) || s >= 1e9 {
 		return "unknown"
 	}
-	return (time.Duration(s) * time.Second).Round(time.Second).String()
+	return time.Duration(s * float64(time.Second)).Round(time.Second).String()
 }

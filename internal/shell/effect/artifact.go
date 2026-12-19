@@ -86,7 +86,7 @@ func ArtifactCheck(world, path, contentHash string) (matched, denied bool) {
 		if !strings.EqualFold(filepath.Dir(fReal), realDir) {
 			return false, true
 		}
-		return ArtifactMatches(clean, contentHash), false
+		return artifactMatchesChecked(clean, fl, contentHash)
 	}
 	// A missing allowed directory with a path under its lexical location is an
 	// ordinary orphan (the artifact cannot exist yet), matching the pre-social
@@ -100,6 +100,31 @@ func ArtifactCheck(world, path, contentHash string) (matched, denied bool) {
 		}
 	}
 	return false, true
+}
+
+// artifactMatchesChecked hashes an opened descriptor and re-validates that it is
+// the same regular file observed by the pre-open Lstat, closing the swap window.
+func artifactMatchesChecked(path string, pre os.FileInfo, contentHash string) (matched, denied bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, false
+		}
+		return false, true
+	}
+	defer f.Close()
+	post, err := f.Stat()
+	if err != nil {
+		return false, true
+	}
+	if !post.Mode().IsRegular() || pre == nil || !os.SameFile(pre, post) || hasMultipleLinks(path) {
+		return false, true
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false, true
+	}
+	return hex.EncodeToString(h.Sum(nil)) == contentHash, false
 }
 
 // artifactDir validates a confined directory chain ("journal" or

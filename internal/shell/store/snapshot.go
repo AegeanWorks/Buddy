@@ -24,6 +24,10 @@ const SnapshotVersion = 1
 // validation. Callers may fall back to full segment replay (or quarantine it).
 var ErrSnapshotCorrupt = errors.New("snapshot corrupt")
 
+// ErrSnapshotUnsupported marks a well-formed snapshot from an incompatible
+// format version: loaders must refuse it without modifying or quarantining it.
+var ErrSnapshotUnsupported = errors.New("snapshot unsupported version")
+
 // Snapshot is a derived checkpoint of the folded state at Seq with chain head
 // Hash and the immutable ConfigHash of the organism. It is a cache over the
 // append-only archives, never an authority: a missing/corrupt snapshot falls
@@ -86,7 +90,7 @@ func validChainHash(h string) bool {
 // Validate verifies the snapshot envelope and checksum.
 func (s Snapshot) Validate() error {
 	if s.Version != SnapshotVersion {
-		return fmt.Errorf("%w: unsupported version %d", ErrSnapshotCorrupt, s.Version)
+		return fmt.Errorf("%w: unsupported version %d", ErrSnapshotUnsupported, s.Version)
 	}
 	if s.Seq == 0 || !validChainHash(s.Hash) || !validChainHash(s.ConfigHash) {
 		return fmt.Errorf("%w: incomplete snapshot envelope", ErrSnapshotCorrupt)
@@ -159,7 +163,9 @@ func WriteSnapshot(stateDir string, snap Snapshot) error {
 }
 
 // LoadSnapshot reads and validates the snapshot. A missing snapshot is not an
-// error (nil, nil); a malformed/corrupt one wraps ErrSnapshotCorrupt.
+// error (nil, nil); a malformed/corrupt snapshot wraps ErrSnapshotCorrupt, while
+// an unsupported format version wraps ErrSnapshotUnsupported (callers must
+// refuse it without modifying or quarantining the file).
 func LoadSnapshot(stateDir string) (*Snapshot, error) {
 	b, err := os.ReadFile(SnapshotPath(stateDir))
 	if err != nil {
@@ -229,6 +235,24 @@ func archiveBase(path string) (Base, error) {
 	return base, nil
 }
 
+// OldestArchiveBase returns the chain base before the oldest retained archive
+// segment (ok=false when no archives exist). Used when refreshing a snapshot
+// after crash recovery so retention-pruned archives keep a correct anchor.
+func OldestArchiveBase(stateDir string) (Base, bool, error) {
+	archives, err := ListArchives(stateDir)
+	if err != nil {
+		return Base{}, false, err
+	}
+	if len(archives) == 0 {
+		return Base{}, false, nil
+	}
+	base, err := archiveBase(archives[0].Path)
+	if err != nil {
+		return Base{}, false, err
+	}
+	return base, true, nil
+}
+
 // Rotate archives the active segment and starts a fresh active log that
 // continues from snap. The caller must have appended every final record
 // (including SegmentArchived) before calling Rotate.
@@ -241,7 +265,16 @@ func archiveBase(path string) (Base, error) {
 // it; the loader replays those post-snapshot archive records. A crash before
 // the new active file is created is recovered by LoadWrite recreating it at the
 // snapshot head.
-func (s *Store) Rotate(snap Snapshot, archiveKeep int) error {
+func (s *Store) Rotate(snap Snapshot, archiveKeep int) (err error) {
+	closed := false
+	rotated := false
+	defer func() {
+		if closed && !rotated {
+			// A failure after closing/renaming leaves the Store half-mutated:
+			// poison it so no caller can append to the archived inode.
+			s.poisoned = true
+		}
+	}()
 	if s.poisoned {
 		return fmt.Errorf("store poisoned: refusing to rotate")
 	}
@@ -282,11 +315,16 @@ func (s *Store) Rotate(snap Snapshot, archiveKeep int) error {
 	if err := s.file.Close(); err != nil {
 		return err
 	}
+	closed = true
 	if err := os.Rename(s.path, dest); err != nil {
 		return err
 	}
-	_ = syncDir(archiveDir)
-	_ = syncDir(stateDir)
+	if err := syncDir(archiveDir); err != nil {
+		return err
+	}
+	if err := syncDir(stateDir); err != nil {
+		return err
+	}
 
 	archives, err := ListArchives(stateDir)
 	if err != nil {
@@ -323,10 +361,16 @@ func (s *Store) Rotate(snap Snapshot, archiveKeep int) error {
 		}
 	}
 	if len(drop) > 0 {
-		_ = syncDir(archiveDir)
+		if err := syncDir(archiveDir); err != nil {
+			return err
+		}
 	}
 	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
+		return err
+	}
+	if err := syncDir(stateDir); err != nil {
+		_ = f.Close()
 		return err
 	}
 	s.file = f
@@ -335,5 +379,6 @@ func (s *Store) Rotate(snap Snapshot, archiveKeep int) error {
 	s.bytes = 0
 	s.truncated = 0
 	s.poisoned = false
+	rotated = true
 	return nil
 }

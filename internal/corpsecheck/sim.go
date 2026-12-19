@@ -286,8 +286,11 @@ func FromLogWithStats(recs []store.Sequenced) (samples []Sample, durationSeconds
 		stats.NoticeCount++
 	}
 	// Duration is derived from Tick timestamps only; a log without ticks yields 0
-	// (Evaluate reports an indeterminate window).
+	// (Evaluate reports an indeterminate window). Out-of-order ticks clamp to 0.
 	durationSeconds = float64(lastTs-firstTs) / 1000.0
+	if durationSeconds < 0 {
+		durationSeconds = 0
+	}
 	return samples, durationSeconds, stats
 }
 

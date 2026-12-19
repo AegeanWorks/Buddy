@@ -44,6 +44,9 @@ func New(spec Spec) (*Machine, error) {
 		states:   map[string]bool{spec.Root: true},
 	}
 	for st, p := range spec.Parent {
+		if st == "" {
+			return nil, fmt.Errorf("hierarchy: state name must not be empty")
+		}
 		if st == spec.Root {
 			return nil, fmt.Errorf("hierarchy: root %q must not have a parent", spec.Root)
 		}
@@ -136,7 +139,11 @@ func (m *Machine) Root() string { return m.root }
 func (m *Machine) Has(state string) bool { return m.states[state] }
 
 // Entry resolves state to a leaf by descending declared initial children.
+// Unknown states resolve to "" (consistent with Path's nil).
 func (m *Machine) Entry(state string) string {
+	if !m.states[state] {
+		return ""
+	}
 	cur := state
 	for m.children[cur] > 0 {
 		next := m.initial[cur]
@@ -179,9 +186,13 @@ func (m *Machine) IsA(state, ancestor string) bool {
 	return m.isDescendant(state, ancestor)
 }
 
-// Exited returns states left when moving from -> to, deepest first.
+// Exited returns states left when moving from -> to, deepest first. Unknown
+// endpoints yield nil.
 func (m *Machine) Exited(from, to string) []string {
 	fp, tp := m.Path(from), m.Path(to)
+	if fp == nil || tp == nil {
+		return nil
+	}
 	common := 0
 	for common < len(fp) && common < len(tp) && fp[common] == tp[common] {
 		common++
@@ -194,8 +205,12 @@ func (m *Machine) Exited(from, to string) []string {
 }
 
 // Entered returns states entered when moving from -> to, shallowest first.
+// Unknown endpoints yield nil.
 func (m *Machine) Entered(from, to string) []string {
 	fp, tp := m.Path(from), m.Path(to)
+	if fp == nil || tp == nil {
+		return nil
+	}
 	common := 0
 	for common < len(fp) && common < len(tp) && fp[common] == tp[common] {
 		common++

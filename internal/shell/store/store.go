@@ -72,10 +72,12 @@ func OpenAt(path string, base Base) (*Store, []core.Event, error) {
 		return nil, nil, err
 	}
 	data, err := os.ReadFile(path)
+	created := false
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return nil, nil, err
 		}
+		created = true
 		data = nil
 	}
 	recs, lastSeq, lastHash, torn, err := scanLogFrom(data, base.Seq, base.Hash)
@@ -115,6 +117,14 @@ func OpenAt(path string, base Base) (*Store, []core.Event, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, nil, err
+	}
+	if created {
+		// Make the new file's directory entry durable (best effort on Windows
+		// where directory handles are unsupported; syncDir returns nil there).
+		if serr := syncDir(filepath.Dir(path)); serr != nil {
+			_ = f.Close()
+			return nil, nil, serr
+		}
 	}
 	var size int64
 	if torn > 0 {
@@ -343,7 +353,12 @@ func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
 	s.lastSeq = seq
 	s.lastHash = lastHash
 	if fsync {
-		return s.file.Sync()
+		if err := s.file.Sync(); err != nil {
+			// The bytes may be on disk but not durable; refuse further appends from
+			// this handle so the caller cannot chain from an unconfirmed head.
+			s.poisoned = true
+			return err
+		}
 	}
 	return nil
 }

@@ -7,6 +7,31 @@ import (
 	"buddy/internal/core"
 )
 
+func TestRecoverLeaseOnlyWithoutPlanIsUnknown(t *testing.T) {
+	rec := boot.RecoverOrphansWithLeases(nil, func(string, string) (bool, bool) { return false, false }, nil, []string{"e-00000000000000bb"})
+	if !rec.Unknown || len(rec.Events) != 1 {
+		t.Fatalf("lease-only effect must surface unknown: %+v", rec)
+	}
+	u, ok := rec.Events[0].(core.OutcomeUnknown)
+	if !ok || u.ID != "e-00000000000000bb" || u.Reason != "missing-plan" {
+		t.Fatalf("unexpected recovery event: %+v", rec.Events[0])
+	}
+}
+
+func TestRecoverStartedWithoutPlanIsUnknown(t *testing.T) {
+	events := []core.Event{
+		core.EffectStarted{ID: "e-00000000000000aa"},
+	}
+	rec := boot.RecoverOrphansEx(events, func(string, string) (bool, bool) { return false, false }, nil)
+	if !rec.Unknown || len(rec.Events) != 1 {
+		t.Fatalf("started without plan must surface unknown: %+v", rec)
+	}
+	u, ok := rec.Events[0].(core.OutcomeUnknown)
+	if !ok || u.ID != "e-00000000000000aa" || u.Reason != "missing-plan" {
+		t.Fatalf("unexpected recovery event: %+v", rec.Events[0])
+	}
+}
+
 // Recovered/orphaned completed effects carry their Type/To through boot
 // reconciliation so a write-message reply folds as a social send, not a journal.
 func TestRecoverOrphansCarriesEffectTypeAndTo(t *testing.T) {

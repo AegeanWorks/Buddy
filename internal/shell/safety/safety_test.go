@@ -56,6 +56,39 @@ func TestGovernorBackwardClockResetsWindow(t *testing.T) {
 
 // The kill-file poll signals once when the file appears and stops promptly on
 // context cancellation (the doRun cleanup waits on it before releasing the lock).
+func TestGovernorDeliveryMatrixAndIDValidation(t *testing.T) {
+	cfg := config.Default()
+	now := time.Unix(1000, 0)
+	msg := core.EffectRequested{ID: "e-0123456789abcdef", Type: "write-message", KindName: "reply", To: "peer-a"}
+	// write-message is inline-trusted only.
+	g := safety.New(cfg, now)
+	if err := g.Allow(msg, now); err != nil {
+		t.Fatalf("inline write-message should be allowed: %v", err)
+	}
+	for _, d := range []core.DeliveryClass{core.DeliveryAsync, core.DeliveryEgress} {
+		bad := msg
+		bad.Delivery = d
+		if err := safety.New(cfg, now).Allow(bad, now); err == nil {
+			t.Errorf("write-message delivery %d must be vetoed", d)
+		}
+	}
+	// Invalid IDs, bad targets and To on write-journal are vetoed.
+	for _, bad := range []core.EffectRequested{
+		{ID: "bad-id", Type: "write-journal"},
+		{ID: "e-0123456789abcdef", Type: "write-journal", To: "peer-a"},
+		{ID: "e-0123456789abcdef", Type: "write-message", To: "Bad Peer"},
+	} {
+		if err := safety.New(cfg, now).Allow(bad, now); err == nil {
+			t.Errorf("request should be vetoed: %+v", bad)
+		}
+	}
+	// write-journal async remains allowed.
+	jr := core.EffectRequested{ID: "e-0123456789abcdef", Type: "write-journal", Delivery: core.DeliveryAsync}
+	if err := safety.New(cfg, now).Allow(jr, now); err != nil {
+		t.Fatalf("async journal should remain allowed: %v", err)
+	}
+}
+
 func TestPollKillFileSignalsAndCancels(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "kill")

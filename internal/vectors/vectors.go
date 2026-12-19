@@ -34,10 +34,12 @@ func tokenize(text string) []string {
 	}
 	for _, r := range text {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(unicode.ToLower(r))
+			// Stop before starting a token past the cap so a partially accumulated
+			// trailing token is never silently written.
 			if len(out) >= maxTokens {
 				break
 			}
+			b.WriteRune(unicode.ToLower(r))
 		} else {
 			flush()
 		}

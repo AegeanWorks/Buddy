@@ -85,20 +85,37 @@ func TestHierarchyPathsAndExitEntrySets(t *testing.T) {
 	if got := m.Entered("awake.idle", "awake.busy"); !reflect.DeepEqual(got, []string{"awake.busy"}) {
 		t.Fatalf("sibling Entered = %v", got)
 	}
+	// Unknown states are rejected consistently across the query API.
+	if got := m.Entry("ghost"); got != "" {
+		t.Fatalf("Entry(unknown) = %q, want empty", got)
+	}
+	if got := m.Exited("awake.idle", "ghost"); got != nil {
+		t.Fatalf("Exited(known, unknown) = %v, want nil", got)
+	}
+	if got := m.Entered("ghost", "awake.idle"); got != nil {
+		t.Fatalf("Entered(unknown, known) = %v, want nil", got)
+	}
+	if m.Root() != "organism" || !m.Has("awake") || m.Has("ghost") {
+		t.Fatal("Root/Has introspection wrong")
+	}
+	if got := m.Entry("awake"); got != "awake.idle" {
+		t.Fatalf("Entry(composite) = %q, want awake.idle", got)
+	}
 }
 
 func TestHierarchyValidationRejectsBadSpecs(t *testing.T) {
 	cases := map[string]Spec{
-		"empty root":      {Root: ""},
-		"missing parent":  {Root: "r", Parent: map[string]string{"a": "ghost"}},
-		"cycle":           {Root: "r", Parent: map[string]string{"a": "b", "b": "a"}},
-		"root parent":     {Root: "r", Parent: map[string]string{"r": "x", "x": "r"}},
-		"missing initial": {Root: "r", Parent: map[string]string{"a": "r"}},
-		"initial leaf":    {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"a": "a"}},
-		"bad rule from":   {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"r": "a"}, Rules: []Rule{{From: "ghost", Event: "e", To: "a"}}},
-		"bad rule to":     {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"r": "a"}, Rules: []Rule{{From: "r", Event: "e", To: "ghost"}}},
-		"empty event":     {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"r": "a"}, Rules: []Rule{{From: "r", Event: "", To: "a"}}},
-		"duplicate rule":  {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"r": "a"}, Rules: []Rule{{From: "r", Event: "e", To: "a"}, {From: "r", Event: "e", To: "a"}}},
+		"empty root":       {Root: ""},
+		"empty state name": {Root: "r", Parent: map[string]string{"": "r"}},
+		"missing parent":   {Root: "r", Parent: map[string]string{"a": "ghost"}},
+		"cycle":            {Root: "r", Parent: map[string]string{"a": "b", "b": "a"}},
+		"root parent":      {Root: "r", Parent: map[string]string{"r": "x", "x": "r"}},
+		"missing initial":  {Root: "r", Parent: map[string]string{"a": "r"}},
+		"initial leaf":     {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"a": "a"}},
+		"bad rule from":    {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"r": "a"}, Rules: []Rule{{From: "ghost", Event: "e", To: "a"}}},
+		"bad rule to":      {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"r": "a"}, Rules: []Rule{{From: "r", Event: "e", To: "ghost"}}},
+		"empty event":      {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"r": "a"}, Rules: []Rule{{From: "r", Event: "", To: "a"}}},
+		"duplicate rule":   {Root: "r", Parent: map[string]string{"a": "r"}, Initial: map[string]string{"r": "a"}, Rules: []Rule{{From: "r", Event: "e", To: "a"}, {From: "r", Event: "e", To: "a"}}},
 	}
 	for name, spec := range cases {
 		if _, err := New(spec); err == nil {
