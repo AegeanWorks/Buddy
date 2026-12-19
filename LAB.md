@@ -1441,3 +1441,24 @@ Closed actionable findings from the second four-agent read-only review pass.
 - **Verification:** full suite/vet and 5/5 gates green; guidelines remain under
   the 7.5k budget.
 - **Still tracked:** max-halt watchdog only (documented v1 deviation).
+
+## Run 54 - Third guideline review: async guard, dream integrity, perf evidence
+
+Closed actionable findings from the third free-model read-only review pass.
+
+- **Single in-flight async guard:** `startAsync` now rejects a second in-flight
+  async effect with `HaltEffects` before reserving a lease, keeping the cancel
+  slot and completion channel single-flight by construction.
+- **Dream integrity:** `Dreamed` filters empty-hash refs and folds as a no-op
+  when none remain; added `TestEmptyDreamedIsNoOp`.
+- **Purity gate:** banned set now includes `crypto/rand`, `math/rand/v2`,
+  `sync`, and `sync/atomic` to match G-001's RNG/goroutine purity wording.
+- **Cold-ingest gate:** asserts p50 ≤100 ms alongside worst ≤300 ms, matching
+  the PERF budget row.
+- **Docs/evidence:** corrected PERF summary tables to default cgo numbers and
+  annotated Run 35 as historical; clarified effect-tick wall as a recorded PERF
+  gap; tightened G-006 wording (steady-state wall p50) and G-007 migration
+  wording; clarified README max-sleep vs max-halt wording.
+- **Verification:** focused and full suite/vet pass; 5/5 gates green; guidelines
+  7,467 chars under the 7.5k budget.
+- **Still tracked:** max-halt watchdog only (documented v1 deviation).

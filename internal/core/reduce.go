@@ -526,12 +526,21 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Dreamed:
+			var refs []Ref
+			for _, ref := range e.Refs {
+				if ref.Hash == "" {
+					continue
+				}
+				refs = append(refs, ref)
+				if len(refs) == 3 {
+					break
+				}
+			}
+			if len(refs) == 0 {
+				break // empty/phantom dream is a state no-op
+			}
 			ensureClone()
 			s.Dreams++
-			refs := e.Refs
-			if len(refs) > 3 {
-				refs = refs[:3]
-			}
 			s.LastDreamRefs = append([]Ref(nil), refs...)
 
 		case ParamTuned:

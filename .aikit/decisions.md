@@ -16,7 +16,7 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-32 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+33 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
@@ -25,10 +25,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **ledger** (1): 8
 - **other** (12): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22, 29
 - **projects** (3): 18, 23, 25
-- **reforge** (2): 31, 32
+- **reforge** (3): 31, 32, 33
 - **security** (2): 4, 26
 - **state** (6): 1, 2, 9, 12, 19, 28
-- **ui** (5): 23, 24, 25, 31, 32
+- **ui** (6): 23, 24, 25, 31, 32, 33
 
 <!-- adr-index:end -->
 
@@ -258,3 +258,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: A second read-only review pass (four free-model agents) found fold guards weaker than the CLI's operator text/ID contract, a missing provenance guard on retire/forget, log-only events still running stage reconciliation, a fail-open required-inbox ReadDir error, incomplete effect-sink defense-in-depth, a retention crash window in snapshot-anchor verification, an off-by-one cold-scan threshold, and missing PERF evidence for Run 47 detectors
 - **Decision**: centralize operator ID/text validation in `core.ValidOperatorID`/`CleanGoalText`/`CleanMemoryText` and apply it at fold for GoalSet/Remembered; add optional `Provenance` to GoalRetired/Forgotten (non-operator rejected, empty accepted for legacy) and emit operator provenance from CLI; skip `advanceStage` for log-only events; make required/optional-present inbox ReadDir errors fail closed with HaltPerceive; mirror governor delivery/To rules in `effect.checkRequest`; make `verifySnapshotAnchor` accept any retained archive base matching the snapshot anchor (superseded older archives tolerated after a crash); change coldScanTrip to strict `> budget`; add focused regression tests (invalid replacement/retire, log-only populated/inconsistent stage, ReadDir error, sink delivery rules, retention crash recovery, fallback rename, equality boundary); update PERF.md with Run 47 detector measurements, cold-scan tier budget row, and perf-test isolation
 - **Consequences**: G-002/G-004/G-006/G-014/G-015 are enforced more strictly at their boundaries; operator CLI and fold validation share one contract; retention crash recovery no longer misclassifies a valid snapshot; perf evidence matches current code; full suite/vet and 5/5 gates remain green
+
+### ADR-033: Third guideline review pass — async guard, dream integrity, perf evidence corrections
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: A third read-only review pass (free-model agents) found: multiple async completions were assumed possible (no shell-level single-flight guard), Dreamed accepted empty/hashless refs and mutated state, the purity gate did not ban additional RNG/concurrency imports, the cold-ingest p50 was logged but not gated, PERF tables mixed pre-cgo/pure numbers with default cgo evidence, and G-006/G-007 wording overstated effect-tick gating and migrations
+- **Decision**: reject a second in-flight async effect in `startAsync` with HaltEffects; make Dreamed fold filter empty-hash refs and no-op when none remain (with no-alias/no-op tests); add crypto/rand, math/rand/v2, sync, sync/atomic to the purity banned-import gate; assert cold-ingest p50 ≤100 ms alongside worst ≤300 ms; reword G-006 (steady-state wall p50; effect-tick wall recorded in PERF) and G-007 (migrations must be explicit); correct PERF summary tables to default cgo numbers, annotate Run 35 historical result, and clarify effect-tick known gap and README max-sleep/max-halt wording
+- **Consequences**: shell enforces at most one in-flight async effect; phantom dreams are state no-ops; purity and cold-ingest gates match their guideline claims; docs/PERF evidence no longer conflate cgo/pure or implication of effect-tick gating; full suite/vet and 5/5 gates remain green

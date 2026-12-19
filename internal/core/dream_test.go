@@ -106,6 +106,22 @@ func TestDreamingDisabledAndEmptyMemory(t *testing.T) {
 	}
 }
 
+func TestEmptyDreamedIsNoOp(t *testing.T) {
+	cfg := config.Default()
+	base, _, _ := core.Reduce(cfg, core.NewState(), []core.Event{
+		core.Dreamed{Ts: 1, Refs: []core.Ref{{Hash: "h1", Seq: 2}}},
+	})
+	for _, ev := range []core.Dreamed{
+		{Ts: 2},
+		{Ts: 3, Refs: []core.Ref{{Hash: "", Seq: 4}}},
+	} {
+		out, _, _ := core.Reduce(cfg, base, []core.Event{ev})
+		if !reflect.DeepEqual(out, base) {
+			t.Fatalf("empty/phantom Dreamed must be a no-op: %+v -> %+v", base, out)
+		}
+	}
+}
+
 func TestDreamFoldIsValueSafe(t *testing.T) {
 	cfg := config.Default()
 	refs := []core.Ref{{Hash: "a", Seq: 1}, {Hash: "b", Seq: 2}}

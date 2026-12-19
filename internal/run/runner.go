@@ -298,6 +298,9 @@ func (r *Runner) processRequest(req core.EffectRequested, now time.Time) error {
 // goroutine whose result is delivered to Tick via drainAsync. A slow effect
 // therefore cannot wedge the tick loop.
 func (r *Runner) startAsync(req core.EffectRequested, plan core.EffectPlanned, body string, now time.Time) error {
+	if r.asyncCancel != nil {
+		return r.halt(core.HaltEffects, "async effect already in flight", now)
+	}
 	stateDir := r.store.Dir()
 	if err := effect.ReserveLease(stateDir, req.ID, now, asyncLeaseTTL); err != nil {
 		return r.halt(core.HaltVeto, "reserve effect lease: "+err.Error(), now)

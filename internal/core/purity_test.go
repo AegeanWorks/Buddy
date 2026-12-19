@@ -11,7 +11,8 @@ import (
 )
 
 var banned = map[string]bool{
-	"os": true, "net": true, "time": true, "math/rand": true,
+	"os": true, "net": true, "time": true, "math/rand": true, "math/rand/v2": true,
+	"crypto/rand": true, "sync": true, "sync/atomic": true,
 	"os/exec": true, "syscall": true, "net/http": true, "os/signal": true,
 }
 

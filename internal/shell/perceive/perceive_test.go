@@ -517,6 +517,9 @@ func TestSenseColdIngestBudgetGate(t *testing.T) {
 	sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
 	p50 := durs[len(durs)/2]
 	worst := durs[len(durs)-1]
+	if p50 > 100*time.Millisecond {
+		t.Fatalf("cold ingest p50 %s exceeds 100 ms budget (worst %s)", p50, worst)
+	}
 	if worst > 300*time.Millisecond {
 		t.Fatalf("cold ingest worst %s exceeds 300 ms budget (p50 %s)", worst, p50)
 	}

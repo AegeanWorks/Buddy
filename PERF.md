@@ -126,10 +126,11 @@ credentialed DB/broker URL, Bearer token) with their own byte preconditions
 | **Sense cold before** | 8,353,262 / 8,042,322 / 8,256,908 | ~16–17K | 96 |
 | **Sense cold after** | 1,021,342 / 1,046,204 / 1,028,168 | ~16K | 96 |
 
-**Result:** ~15× faster hash path (~0.47–0.51 ms/64 KiB), Sense cold path
+**Result (Run 35, before cgo/Run 47 detectors):** ~15× faster hash path (~0.47–0.51 ms/64 KiB), Sense cold path
 ~1.0 ms/64 KiB; `TestSenseColdIngestBudgetGate` (10×64 KiB changed): p50
 ~9.8 ms, worst ~12.2 ms (budget ≤300 ms). `ParseMs` is now enforced in
 `hashFile` (over-budget ingest is confined, quarantined and `Halted{caps}`).
+Run 47 re-measured the expanded detectors below.
 
 ### Broader secret/PII detectors (Run 47)
 
@@ -176,10 +177,10 @@ host/filesystem load rather than the byte preconditions.
 
 | Component | Budget | Current evidence |
 |---|---|---|
-| tick compute (reduce) | median < 1 ms | ~72 ns/op idle, 0 allocs; median gate in `TestReduceTickMedianBudget` |
+| tick compute (reduce) | median < 1 ms | ~0.28–0.35 µs/op idle, 2 allocs (cgo default); ~0.07 µs/op, 0 allocs pure Go; median gate in `TestReduceTickMedianBudget` |
 | perceive steady-state Sense | ≤ 2 ms | ~0.1–0.2 ms @ 200 files × 16 KiB (bench above) |
 | perceive cold scan | ≤100 ms p50 / ≤300 ms p99 | 10×64 KiB changed p50 ~19–21 ms, worst ~24–29 ms after Run 47 detectors (gate ≤300 ms); cold Sense >100 ms logs BudgetTrip tier |
-| tick wall (incl. fsync only on effect ticks) | p50 < 20 ms | `TestPerceiveSteadyStateBudgetGate` asserts p50 <20 ms plus p99/worst <100 ms (p50 0 s, p99 ~0.6–1.5 ms, worst ~0.6–1.5 ms, stalls 0, steady trips 0) |
+| tick wall (steady-state non-effect; effect-tick fsync wall in Known gaps) | p50 < 20 ms | `TestPerceiveSteadyStateBudgetGate` asserts p50 <20 ms plus p99/worst <100 ms (p50 0 s, p99 ~0.6–1.5 ms, worst ~0.6–1.5 ms, stalls 0, steady trips 0) |
 | fsync (AppendGroup) | p50 ≤5 ms | ~1.3–2.0 ms mean on temp SSD (bench; p99 not separately sampled) |
 | boot replay | < 2 s | gateway <2 s read+verify+decode+fold (~14 ms) at ~4k events; snapshot+tail bounds live boot |
 
@@ -188,10 +189,10 @@ host/filesystem load rather than the byte preconditions.
 | Gate | Test | Budget | Measured |
 |---|---|---|---|
 | steady-state tick (200 unchanged files × 16 KiB) | `TestPerceiveSteadyStateBudgetGate` | p50 <20 ms; p99 **and worst** non-effect tick <100 ms; zero stalls/steady trips | p50 0 s, p99 ~0.6–1.5 ms, worst ~0.6–1.5 ms over 50 ticks |
-| cold ingest (10 changed 64 KiB files) | `TestSenseColdIngestBudgetGate` | worst ≤300 ms | p50 ~19–21 ms, worst ~24–29 ms |
+| cold ingest (10 changed 64 KiB files) | `TestSenseColdIngestBudgetGate` | p50 ≤100 ms; worst ≤300 ms | p50 ~19–21 ms, worst ~24–29 ms |
 | boot read+replay (~4k generated events) | `TestReplayBootBudgetGate` | < 2 s (read+verify+decode+fold) | ~14 ms |
-| idle Reduce median (1000 ticks) | `TestReduceTickMedianBudget` | < 1 ms | sub-µs (~micro, 0 allocs) |
-| 24h virtual soak (172,800 ticks) | `TestSoak24hVirtualDay` | < 2 s, bounded state | ~15.6 ms |
+| idle Reduce median (1000 ticks) | `TestReduceTickMedianBudget` | < 1 ms | ~0.3 µs/op cgo (2 allocs) / ~0.07 µs pure (0 allocs) |
+| 24h virtual soak (172,800 ticks) | `TestSoak24hVirtualDay` | < 2 s, bounded state | ~63 ms cgo / ~15.6 ms pure |
 | perceive steady-state Sense | `BenchmarkSenseUnchangedInbox` (benchmark only) | ≤ 2 ms | ~0.1–0.2 ms |
 | full hash path / full tick / fsync / FromLog | `BenchmarkHashFileCold`, `BenchmarkReduceIdleTick`, `BenchmarkAppendGroupFsync`, `BenchmarkFromLog`, `BenchmarkEvaluate` | benchmark evidence | table above |
 
@@ -219,8 +220,8 @@ host/filesystem load rather than the byte preconditions.
   not listing cost.
 - A successful effect tick does three sequential `Sync`s (main group, plan, done) plus
   the journal file fsync and a journal-dir fsync; effect-tick wall time is unmeasured
-  (the p95<100 ms gate measures fsync-free idle ticks, while the ledger target is
-  p50<20 ms).
+  (the p50<20 ms / p99<100 ms gate measures steady-state non-effect ticks; G-006
+  records the effect-tick wall here).
 - `Seen` LRU re-sight promotion is a linear scan over up to `SeenLRUCap` entries
   (default 256) per novel re-sight — O(cap), bounded and not a hot path; no map index
   is kept.
