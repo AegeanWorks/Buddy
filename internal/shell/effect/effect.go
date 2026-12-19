@@ -62,9 +62,20 @@ func IsDenied(err error) bool {
 func checkRequest(req core.EffectRequested) error {
 	switch req.Type {
 	case "write-journal":
+		if req.To != "" {
+			return deny("write-journal must not carry a message target")
+		}
+		switch req.Delivery {
+		case core.DeliveryInlineTrusted, core.DeliveryAsync:
+		default:
+			return deny(fmt.Sprintf("delivery class %d not permitted for write-journal", req.Delivery))
+		}
 	case "write-message":
 		if !core.ValidPeerID(req.To) {
 			return deny(fmt.Sprintf("invalid message target %q", req.To))
+		}
+		if req.Delivery != core.DeliveryInlineTrusted {
+			return deny(fmt.Sprintf("delivery class %d not permitted for write-message", req.Delivery))
 		}
 	default:
 		return deny(fmt.Sprintf("effect type %q not allowlisted", req.Type))

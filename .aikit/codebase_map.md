@@ -2,6 +2,7 @@
 
 > **AUTO-GENERATED & VERIFIED BY `aikit update-kb`**
 > This document catalogues source modules, types, and exported functions. See Map Coverage for any stack it does not index.
+<!-- codebase-map-format: 1 -->
 
 ---
 
@@ -14,7 +15,7 @@
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`0` module(s))
-- **Not indexed by this map**: cpp (`2` file(s)), go (`154` file(s))
+- **Not indexed by this map**: cpp (`2` file(s)), go (`156` file(s))
 
 > Only the languages listed under Indexed are catalogued. A language above is reported as not indexed, never as verified by this map.
 

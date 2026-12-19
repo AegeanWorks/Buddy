@@ -39,6 +39,20 @@ func TestSinkRejectsBadTypeAndID(t *testing.T) {
 	}
 }
 
+func TestSinkMirrorsDeliveryRules(t *testing.T) {
+	_, eff := newWorld(t)
+	for _, req := range []core.EffectRequested{
+		{ID: "e-0123456789abcdef", Type: "write-journal", KindName: "reply", To: "peer-a"},
+		{ID: "e-0123456789abcdef", Type: "write-journal", Delivery: core.DeliveryEgress},
+		{ID: "e-0123456789abcdef", Type: "write-message", KindName: "reply", To: "peer-a", Delivery: core.DeliveryAsync},
+		{ID: "e-0123456789abcdef", Type: "write-message", KindName: "reply", To: "../bad"},
+	} {
+		if _, err := eff.Plan(req, "body"); err == nil {
+			t.Errorf("Plan should reject %+v", req)
+		}
+	}
+}
+
 // Run is idempotent: a second run with the same body/hash is a success and does
 // not rewrite the file.
 func TestRunIsIdempotent(t *testing.T) {

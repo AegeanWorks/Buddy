@@ -40,4 +40,7 @@ func TestPureBackendParityGate(t *testing.T) {
 	if !strings.Contains(string(out), "ok") && !strings.Contains(string(out), "PASS") {
 		t.Fatalf("unexpected pure parity output: %s", out)
 	}
+	if strings.Contains(string(out), "FAIL") {
+		t.Fatalf("pure parity output reports failure: %s", out)
+	}
 }

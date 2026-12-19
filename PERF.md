@@ -112,6 +112,9 @@ ordinary 64 KiB text paid ~7.5 ms and a full 1 MiB file would exceed the 50 ms
 `ParseMs` budget. Added cheap byte precondition checks (`AKIA`, `PRIVATE KEY`,
 `gh*_`, `sk-`, `=`/`:`, `github_pat_`, `ASIA`, `@`) before running each regex —
 the regexes still validate full spans and the 256-byte chunk overlap is kept.
+Run 47 later added six extra secret rules (Slack, JWT, Google API, Stripe,
+credentialed DB/broker URL, Bearer token) with their own byte preconditions
+(`xox`, `eyJ`, `AIza`, `sk_`, `://`, `earer`/`EARER`).
 
 `BenchmarkHashFileCold` (isolated open+SHA-256+scan+sanitize, 64 KiB) and
 `BenchmarkSenseColdIngest` (forced mtime bump + full Sense, 64 KiB):
@@ -127,6 +130,37 @@ the regexes still validate full spans and the 256-byte chunk overlap is kept.
 ~1.0 ms/64 KiB; `TestSenseColdIngestBudgetGate` (10×64 KiB changed): p50
 ~9.8 ms, worst ~12.2 ms (budget ≤300 ms). `ParseMs` is now enforced in
 `hashFile` (over-budget ingest is confined, quarantined and `Halted{caps}`).
+
+### Broader secret/PII detectors (Run 47)
+
+The six added detector rules keep byte preconditions, so ordinary text only
+pays extra `bytes.Contains` checks. Re-measured after adding them (same
+benchmark commands, same host):
+
+| | ns/op (3 runs) | B/op | allocs/op |
+|---|---|---|---|
+| **hashFile after Run 47** | 1,065,477 / 1,050,344 / 1,157,248 | ~9,822 | 14 |
+| **Sense cold after Run 47** | 2,391,414 / 2,410,465 / 2,060,352 | ~17K | 101 |
+
+`TestSenseColdIngestBudgetGate` (3 runs, `ParseMs` isolated to 0): p50
+18.9–21.4 ms, worst 23.7–29.0 ms (budget ≤300 ms). The expanded detectors
+remain well within the cold budget; the run-to-run variance is dominated by
+host/filesystem load rather than the byte preconditions.
+
+### Cold-scan BudgetTrip tier and perf-test isolation (Runs 48/52)
+
+- `Runner.coldScanBudget` (`100 ms`) logs a distinct `BudgetTrip` when a cold
+  Sense of inbox+social exceeds the threshold; the trip is prepended to the same
+  fsynced tick group and never counted as a stall. No steady-state hot-path cost
+  was added (two clock reads around Sensing only).
+- `TestPerceiveSteadyStateBudgetGate` compares BudgetTrips against the post-warm
+  baseline so a legitimate warm cold scan can log the cold tier while steady
+  ticks must add zero trips; both steady-state and cold-ingest perf gates set
+  `ParseMs=0` to avoid timing-dependent parse-quarantine flukes under full-suite
+  load (`ParseMs` enforcement is covered by `TestSenseParseBudgetQuarantines`).
+- Run 49/50/52 changes (no-clobber move helper, in-Tick async cancellation on
+  halt, operator-provenance fold checks, tail `-n` cap) are outside the steady
+  tick path; the existing idle/steady/perf gates remain unchanged.
 
 ## FromLog / corpsecheck (Run 35)
 
@@ -144,8 +178,8 @@ the regexes still validate full spans and the 256-byte chunk overlap is kept.
 |---|---|---|
 | tick compute (reduce) | median < 1 ms | ~72 ns/op idle, 0 allocs; median gate in `TestReduceTickMedianBudget` |
 | perceive steady-state Sense | ≤ 2 ms | ~0.1–0.2 ms @ 200 files × 16 KiB (bench above) |
-| perceive cold scan | ≤100 ms p50 / ≤300 ms p99 | 10×64 KiB changed p50 ~9.8 ms, worst ~12.2 ms (gate) |
-| tick wall (incl. fsync only on effect ticks) | p50 < 20 ms | `TestPerceiveSteadyStateBudgetGate` p99 gate <100 ms (p99 ~0.63 ms, worst ~0.63 ms, stalls 0, budget trips 0) |
+| perceive cold scan | ≤100 ms p50 / ≤300 ms p99 | 10×64 KiB changed p50 ~19–21 ms, worst ~24–29 ms after Run 47 detectors (gate ≤300 ms); cold Sense >100 ms logs BudgetTrip tier |
+| tick wall (incl. fsync only on effect ticks) | p50 < 20 ms | `TestPerceiveSteadyStateBudgetGate` asserts p50 <20 ms plus p99/worst <100 ms (p50 0 s, p99 ~0.6–1.5 ms, worst ~0.6–1.5 ms, stalls 0, steady trips 0) |
 | fsync (AppendGroup) | p50 ≤5 ms | ~1.3–2.0 ms mean on temp SSD (bench; p99 not separately sampled) |
 | boot replay | < 2 s | gateway <2 s read+verify+decode+fold (~14 ms) at ~4k events; snapshot+tail bounds live boot |
 
@@ -153,8 +187,8 @@ the regexes still validate full spans and the 256-byte chunk overlap is kept.
 
 | Gate | Test | Budget | Measured |
 |---|---|---|---|
-| steady-state tick (200 unchanged files × 16 KiB) | `TestPerceiveSteadyStateBudgetGate` | p99 **and worst** non-effect tick <100 ms | p99 ~0.63 ms, worst ~0.63 ms over 50 ticks (stalls 0, trips 0) |
-| cold ingest (10 changed 64 KiB files) | `TestSenseColdIngestBudgetGate` | worst ≤300 ms | p50 ~9.8 ms, worst ~12.2 ms |
+| steady-state tick (200 unchanged files × 16 KiB) | `TestPerceiveSteadyStateBudgetGate` | p50 <20 ms; p99 **and worst** non-effect tick <100 ms; zero stalls/steady trips | p50 0 s, p99 ~0.6–1.5 ms, worst ~0.6–1.5 ms over 50 ticks |
+| cold ingest (10 changed 64 KiB files) | `TestSenseColdIngestBudgetGate` | worst ≤300 ms | p50 ~19–21 ms, worst ~24–29 ms |
 | boot read+replay (~4k generated events) | `TestReplayBootBudgetGate` | < 2 s (read+verify+decode+fold) | ~14 ms |
 | idle Reduce median (1000 ticks) | `TestReduceTickMedianBudget` | < 1 ms | sub-µs (~micro, 0 allocs) |
 | 24h virtual soak (172,800 ticks) | `TestSoak24hVirtualDay` | < 2 s, bounded state | ~15.6 ms |

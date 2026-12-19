@@ -132,14 +132,13 @@ func (p *Perceiver) Sense() []core.Event {
 	}
 	entries, err := os.ReadDir(inbox)
 	if err != nil {
-		if os.IsNotExist(err) {
-			if p.optional {
-				p.root = ""
-				return nil
-			}
-			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
+		if os.IsNotExist(err) && p.optional {
+			p.root = ""
+			return nil
 		}
-		return nil // transient I/O error: retry next tick
+		// A required inbox (or a present channel that cannot be listed) must fail
+		// closed: ticking blind is worse than a visible HaltPerceive.
+		return []core.Event{core.Halted{Reason: core.HaltPerceive}}
 	}
 	var out []core.Event
 	examined := 0

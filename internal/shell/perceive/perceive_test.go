@@ -24,6 +24,25 @@ func world(t *testing.T) string {
 	return w
 }
 
+func TestSenseReadDirErrorFailsClosed(t *testing.T) {
+	w := world(t)
+	p := perceive.New(w, config.Default()) // resolves the inbox root at construction
+	inbox := filepath.Join(w, "inbox")
+	if err := os.RemoveAll(inbox); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inbox, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evs := p.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("expected one HaltPerceive, got %v", evs)
+	}
+	if h, ok := evs[0].(core.Halted); !ok || h.Reason != core.HaltPerceive {
+		t.Fatalf("expected Halted{HaltPerceive}, got %+v", evs[0])
+	}
+}
+
 func TestSenseRegularFile(t *testing.T) {
 	w := world(t)
 	if err := os.WriteFile(filepath.Join(w, "inbox", "a.txt"), []byte("hi"), 0o644); err != nil {

@@ -1412,3 +1412,32 @@ Closed the actionable findings from the four read-only guideline review agents.
 - **Verification:** full suite/vet and 5/5 gates green; guidelines remain under
   the 7.5k budget.
 - **Still tracked:** max-halt watchdog only (documented v1 deviation).
+
+## Run 53 - Second guideline review: fail-closed and trust-boundary hardening
+
+Closed actionable findings from the second four-agent read-only review pass.
+
+- **Operator validation at fold:** centralized ID/text rules in
+  `core.ValidOperatorID`, `CleanGoalText`, `CleanMemoryText`; GoalSet/Remembered
+  fold guards now mirror CLI limits and control-character/trim checks. Added
+  optional `Provenance` to GoalRetired/Forgotten (non-operator rejected; empty
+  accepted for legacy v1 records) and CLI writes set operator provenance.
+- **Log-only invariance:** log-only events skip `advanceStage`, so they remain
+  state no-ops even for populated/inconsistent Stage fixtures.
+- **Fail-closed sensing:** non-missing `ReadDir` errors on a required/present
+  channel now emit `HaltPerceive` instead of ticking blind.
+- **Effect sink defense-in-depth:** `checkRequest` mirrors the governor's
+  write-journal `To`/delivery and write-message inline-delivery rules.
+- **Retention crash window:** `verifySnapshotAnchor` accepts the snapshot anchor
+  matching any retained archive base, tolerating superseded older archives left
+  by a crash between snapshot write and prune.
+- **Cold-scan boundary:** `coldScanTrip` now trips strictly above budget
+  (`>`), matching G-006; equality test added.
+- **Tests/docs:** expanded provenance replacement/retire tests; added ReadDir
+  fail-closed, effect delivery-rule, retention crash-recovery, fallback rename,
+  and populated/inconsistent log-only tests; documented Run 47 detector
+  benchmarks, cold-scan BudgetTrip budget row, and ParseMs=0 perf isolation in
+  PERF.md; recorded ADR-032.
+- **Verification:** full suite/vet and 5/5 gates green; guidelines remain under
+  the 7.5k budget.
+- **Still tracked:** max-halt watchdog only (documented v1 deviation).

@@ -183,6 +183,50 @@ func TestSnapshotArchiveAnchorMismatchIsCorrupt(t *testing.T) {
 	}
 }
 
+func TestSnapshotAnchorToleratesSupersededOldArchive(t *testing.T) {
+	stateDir, cfg, _ := buildRotated(t)
+	archives, err := store.ListArchives(stateDir)
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("buildRotated archives: %+v err=%v", archives, err)
+	}
+	oldPath := archives[0].Path
+	oldBytes, err := os.ReadFile(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, s, err := store.LoadWrite(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tick := core.Tick{Ts: 3000, Dt: int64(500e6)}
+	appendRecs(t, s, tick)
+	st, _, _ := core.Reduce(cfg, loaded.Snapshot.State, append(append([]core.Event{}, loaded.Events...), tick))
+	snap := store.Snapshot{
+		Version:    store.SnapshotVersion,
+		Seq:        s.LastSeq(),
+		Hash:       s.LastHash(),
+		ConfigHash: cfgHash(t, cfg),
+		State:      st,
+	}
+	if err := s.Rotate(snap, 1); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash between snapshot write and pruning the superseded archive.
+	if err := os.WriteFile(oldPath, oldBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.LoadRead(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Snapshot == nil || got.Snapshot.ArchiveBaseSeq != 4 {
+		t.Fatalf("expected anchored snapshot tolerated with extra old archive, got %+v", got.Snapshot)
+	}
+}
+
 func TestRotateSnapshotLoadAndAppend(t *testing.T) {
 	stateDir, cfg, want := buildRotated(t)
 	archs, err := store.ListArchives(stateDir)

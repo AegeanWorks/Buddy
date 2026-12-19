@@ -1005,33 +1005,20 @@ func doCorpseCheck(args []string) error {
 }
 
 func validateGoalText(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
+	if cleaned, ok := core.CleanGoalText(s); ok {
+		return cleaned, nil
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
 		return "", fmt.Errorf("goal text must not be empty")
 	}
-	if len([]rune(s)) > 200 {
-		return "", fmt.Errorf("goal text too long (max 200 runes)")
+	if len([]rune(trimmed)) > core.GoalTextMaxRunes {
+		return "", fmt.Errorf("goal text too long (max %d runes)", core.GoalTextMaxRunes)
 	}
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
-			return "", fmt.Errorf("goal text must not contain control characters")
-		}
-	}
-	return s, nil
+	return "", fmt.Errorf("goal text must not contain control characters")
 }
 
-func validGoalID(id string) bool {
-	if len(id) < 1 || len(id) > 64 {
-		return false
-	}
-	for _, r := range id {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			continue
-		}
-		return false
-	}
-	return true
-}
+func validGoalID(id string) bool { return core.ValidOperatorID(id) }
 
 func newGoalID() (string, error) {
 	var b [4]byte
@@ -1177,7 +1164,7 @@ func doGoal(args []string) error {
 		return fmt.Errorf("no such goal %q; run `buddy goal -dir %s` to list", *retire, p.dir)
 	}
 	sess := session.New(cfg, st)
-	ev := core.GoalRetired{ID: *retire}
+	ev := core.GoalRetired{ID: *retire, Provenance: core.ProvenanceOperator}
 	nextSt, em, _ := sess.Preview([]core.Event{ev})
 	if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
 		return err
@@ -1307,19 +1294,17 @@ func doSocial(args []string) error {
 }
 
 func validateMemoryText(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
+	if cleaned, ok := core.CleanMemoryText(s); ok {
+		return cleaned, nil
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
 		return "", fmt.Errorf("memory text must not be empty")
 	}
-	if len([]rune(s)) > 500 {
-		return "", fmt.Errorf("memory text too long (max 500 runes)")
+	if len([]rune(trimmed)) > core.MemoryTextMaxRunes {
+		return "", fmt.Errorf("memory text too long (max %d runes)", core.MemoryTextMaxRunes)
 	}
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
-			return "", fmt.Errorf("memory text must not contain control characters")
-		}
-	}
-	return s, nil
+	return "", fmt.Errorf("memory text must not contain control characters")
 }
 
 func newMemoryID() (string, error) {
@@ -1443,7 +1428,7 @@ func doMemory(args []string) error {
 		return fmt.Errorf("no such memory %q; run `buddy memory -dir %s` to list", *forget, p.dir)
 	}
 	sess := session.New(cfg, st)
-	ev := core.Forgotten{ID: *forget}
+	ev := core.Forgotten{ID: *forget, Provenance: core.ProvenanceOperator}
 	nextSt, em, _ := sess.Preview([]core.Event{ev})
 	if err := s.AppendGroup([]core.Event{ev}, em, true); err != nil {
 		return err

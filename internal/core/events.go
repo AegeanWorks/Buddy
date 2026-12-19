@@ -128,9 +128,11 @@ type GoalSet struct {
 	Ts         int64  `json:"ts,omitempty"`
 }
 
-// GoalRetired removes a persistent goal by id.
+// GoalRetired removes a persistent goal by id. Provenance is optional for
+// legacy records; new operator CLI writes set Provenance=operator.
 type GoalRetired struct {
-	ID string `json:"id"`
+	ID         string `json:"id"`
+	Provenance string `json:"provenance,omitempty"`
 }
 
 // Remembered adds or replaces a persistent operator memory note (C-tier broader
@@ -144,8 +146,10 @@ type Remembered struct {
 }
 
 // Forgotten removes a persistent memory by id from active state (archived in log).
+// Provenance is optional for legacy records; new operator CLI writes set it.
 type Forgotten struct {
-	ID string `json:"id"`
+	ID         string `json:"id"`
+	Provenance string `json:"provenance,omitempty"`
 }
 
 // Dreamed records one deterministic sleep-time memory recombination episode

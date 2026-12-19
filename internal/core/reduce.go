@@ -21,6 +21,10 @@ const (
 	curiositySatisfyAmt = 0.3
 )
 
+func isLogOnlyKind(kind string) bool {
+	return kind == "EffectRequested" || kind == "PredictionChecked"
+}
+
 // modeNext routes every Mode transition through the explicit ordered table in
 // internal/machine, the single source of truth for mode changes.
 func modeNext(from Mode, trig machine.Trigger) Mode {
@@ -445,7 +449,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case GoalSet:
-			if e.Provenance != ProvenanceOperator || e.ID == "" || e.Text == "" ||
+			if e.Provenance != ProvenanceOperator || !ValidOperatorID(e.ID) || !ValidGoalText(e.Text) ||
 				(e.Mutability != GoalMutabilityFixed && e.Mutability != GoalMutabilityAdjustable) {
 				break // operator-only goal writes; invalid/corrupt records are state no-ops
 			}
@@ -471,6 +475,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case GoalRetired:
+			// Empty provenance is accepted for legacy records; non-operator
+			// provenance is rejected like GoalSet.
+			if (e.Provenance != "" && e.Provenance != ProvenanceOperator) || !ValidOperatorID(e.ID) {
+				break
+			}
 			for i := range s.Goals {
 				if s.Goals[i].ID == e.ID {
 					ensureClone()
@@ -480,7 +489,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Remembered:
-			if e.Provenance != ProvenanceOperator || e.ID == "" || e.Text == "" {
+			if e.Provenance != ProvenanceOperator || !ValidOperatorID(e.ID) || !ValidMemoryText(e.Text) {
 				break // operator-only memory writes; non-operator/corrupt records are no-ops
 			}
 			ensureClone()
@@ -505,6 +514,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case Forgotten:
+			if (e.Provenance != "" && e.Provenance != ProvenanceOperator) || !ValidOperatorID(e.ID) {
+				break
+			}
 			for i := range s.Memories {
 				if s.Memories[i].ID == e.ID {
 					ensureClone()
@@ -605,8 +617,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.RecoveredCount++
 		}
 		// Fold the event through the hierarchical life-stage machine after the
-		// flat state transition, then reconcile Mode/Dead consistency.
-		s.advanceStage(ev.Kind())
+		// flat state transition, then reconcile Mode/Dead consistency. Log-only
+		// events are state no-ops and must not mutate Stage either.
+		if !isLogOnlyKind(ev.Kind()) {
+			s.advanceStage(ev.Kind())
+		}
 	}
 	// A batch that ends without a Tick (e.g. a lone Perceived event) still
 	// resolves its topItem candidate immediately.

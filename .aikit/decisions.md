@@ -16,7 +16,7 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-31 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+32 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
@@ -25,10 +25,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **ledger** (1): 8
 - **other** (12): 3, 6, 7, 10, 13, 14, 16, 17, 20, 21, 22, 29
 - **projects** (3): 18, 23, 25
-- **reforge** (1): 31
+- **reforge** (2): 31, 32
 - **security** (2): 4, 26
 - **state** (6): 1, 2, 9, 12, 19, 28
-- **ui** (4): 23, 24, 25, 31
+- **ui** (5): 23, 24, 25, 31, 32
 
 <!-- adr-index:end -->
 
@@ -251,3 +251,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Four read-only review agents re-audited G-001..G-015 at commit 9ba15f3; they flagged reducer acceptance of non-operator GoalSet/Remembered records, missing direct tests for the tail cap/log-only no-op behavior/cgo mode selection/the reserved-sibling confinement claim, and stale deferred-gap notes in historical ADRs/LAB
 - **Decision**: enforce operator provenance, non-empty ID/text and valid goal mutability (fixed|adjustable) in the GoalSet/Remembered fold; use `core.ProvenanceOperator` in CLI writes; add regression tests for operator-only folding, log-only no-op folding, tail `-n` cap, cgo/pure Backend assertions, and confinement refusal of links to sibling state/.git/config/secret paths; clarify G-004 (scan caps vs size/parse caps; world-channel containment) and G-015; add superseding cross-references to ADR-006/024/025 and LAB Run 19
 - **Consequences**: non-operator/invalid goal/memory records are rejected at fold as state no-ops; stale deferred-gap claims are cross-referenced to their closing ADRs; the max-halt watchdog remains the only tracked guideline deviation; full gates remain green
+
+### ADR-032: Second guideline review pass — fail-closed and trust-boundary hardening
+- **Date**: 2026-12-19
+- **Status**: Accepted
+- **Context**: A second read-only review pass (four free-model agents) found fold guards weaker than the CLI's operator text/ID contract, a missing provenance guard on retire/forget, log-only events still running stage reconciliation, a fail-open required-inbox ReadDir error, incomplete effect-sink defense-in-depth, a retention crash window in snapshot-anchor verification, an off-by-one cold-scan threshold, and missing PERF evidence for Run 47 detectors
+- **Decision**: centralize operator ID/text validation in `core.ValidOperatorID`/`CleanGoalText`/`CleanMemoryText` and apply it at fold for GoalSet/Remembered; add optional `Provenance` to GoalRetired/Forgotten (non-operator rejected, empty accepted for legacy) and emit operator provenance from CLI; skip `advanceStage` for log-only events; make required/optional-present inbox ReadDir errors fail closed with HaltPerceive; mirror governor delivery/To rules in `effect.checkRequest`; make `verifySnapshotAnchor` accept any retained archive base matching the snapshot anchor (superseded older archives tolerated after a crash); change coldScanTrip to strict `> budget`; add focused regression tests (invalid replacement/retire, log-only populated/inconsistent stage, ReadDir error, sink delivery rules, retention crash recovery, fallback rename, equality boundary); update PERF.md with Run 47 detector measurements, cold-scan tier budget row, and perf-test isolation
+- **Consequences**: G-002/G-004/G-006/G-014/G-015 are enforced more strictly at their boundaries; operator CLI and fold validation share one contract; retention crash recovery no longer misclassifies a valid snapshot; perf evidence matches current code; full suite/vet and 5/5 gates remain green

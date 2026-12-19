@@ -70,15 +70,32 @@ func verifySnapshotAnchor(stateDir string, snap *Snapshot) error {
 		}
 		return nil
 	}
-	base, err := archiveBase(archives[0].Path)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrSnapshotCorrupt, err)
+	if snap.ArchiveBaseSeq == 0 && snap.ArchiveBaseHash == "" {
+		base, err := archiveBase(archives[0].Path)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrSnapshotCorrupt, err)
+		}
+		if base.Seq == 0 && base.Hash == "" {
+			return nil
+		}
+		return fmt.Errorf("%w: archive anchor (0,) mismatches oldest archive base (%d,%s)",
+			ErrSnapshotCorrupt, base.Seq, base.Hash)
 	}
-	if snap.ArchiveBaseSeq != base.Seq || snap.ArchiveBaseHash != base.Hash {
-		return fmt.Errorf("%w: archive anchor (%d,%s) mismatches oldest archive base (%d,%s)",
-			ErrSnapshotCorrupt, snap.ArchiveBaseSeq, snap.ArchiveBaseHash, base.Seq, base.Hash)
+	// Retention may have crashed after writing the new snapshot but before
+	// removing superseded archives. Accept the snapshot anchor if it matches any
+	// retained archive's base (normally the oldest; older extras are skipped by
+	// the retention-aware readers).
+	for _, a := range archives {
+		base, err := archiveBase(a.Path)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrSnapshotCorrupt, err)
+		}
+		if snap.ArchiveBaseSeq == base.Seq && snap.ArchiveBaseHash == base.Hash {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("%w: archive anchor (%d,%s) matches no retained archive base",
+		ErrSnapshotCorrupt, snap.ArchiveBaseSeq, snap.ArchiveBaseHash)
 }
 
 // LoadRead loads the folded state basis for read-only commands. It never writes

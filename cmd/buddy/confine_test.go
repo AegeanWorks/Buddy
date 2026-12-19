@@ -89,6 +89,16 @@ func TestConfinementRefusesLinksToReservedSiblingPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Traversal/name shape checks hold even when link creation is unavailable.
+	if _, _, err := confinedFile(notes, "../state/events.log"); err == nil {
+		t.Fatal("confinedFile accepted traversal into sibling state dir")
+	}
+	if _, err := confinedDir(world, ".."); err == nil {
+		t.Fatal("confinedDir accepted parent traversal")
+	}
+	if underRoot(world, filepath.Join(root, "state", "events.log")) {
+		t.Fatal("sibling state events.log must be outside world root")
+	}
 	created := 0
 	for name, target := range targets {
 		link := filepath.Join(notes, "link-"+name)
@@ -104,7 +114,8 @@ func TestConfinementRefusesLinksToReservedSiblingPaths(t *testing.T) {
 		}
 	}
 	if created == 0 {
-		t.Skip("symlink and hardlink unsupported on this platform")
+		t.Log("symlink and hardlink unsupported on this platform; traversal checks passed")
+		return
 	}
 	docs, err := readWorldDocs(world, "notes", "notes")
 	if err != nil {

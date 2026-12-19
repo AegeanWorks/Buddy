@@ -659,7 +659,7 @@ func coldScanTrip(d, budget time.Duration) (core.BudgetTrip, bool) {
 	if budget <= 0 {
 		budget = 100 * time.Millisecond
 	}
-	if d < budget {
+	if d <= budget {
 		return core.BudgetTrip{}, false
 	}
 	return core.BudgetTrip{WorkMs: d.Milliseconds(), BudgetMs: budget.Milliseconds()}, true

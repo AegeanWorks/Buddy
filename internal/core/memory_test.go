@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"fmt"
 	"testing"
 
 	"buddy/internal/config"
@@ -24,7 +25,7 @@ func TestMemoryRememberUpsertForgetCapAndCOW(t *testing.T) {
 	}
 	// Cap evicts oldest deterministically.
 	for i := 0; i < core.MemoryCap+4; i++ {
-		id := "m-" + string(rune('a'+i))
+		id := fmt.Sprintf("m-%d", i)
 		st, _, _ = core.Reduce(cfg, st, []core.Event{
 			core.Remembered{ID: id, Text: "note", Provenance: "operator"},
 		})
