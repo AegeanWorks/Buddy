@@ -100,6 +100,7 @@ Buddy/
 │   ├── corpsecheck/
 │   ├── drives/
 │   ├── health/
+│   ├── hierarchy/
 │   ├── machine/
 │   ├── narrative/
 │   ├── retrieval/
@@ -127,7 +128,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–39):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–40):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -165,10 +166,12 @@ Buddy/
   memory slice: persistent operator goals (`GoalSet`/`GoalRetired`, `buddy goal`), deterministic
   hashed vectors, and recency+substring+vector retrieval (`buddy recall`; Run 38),
   plus C-tier dreaming (`Dreamed` asleep-time memory recombination, `dream_every_s`
-  cadence, narrative/self surfaces; Run 39).
+  cadence, narrative/self surfaces; Run 39), and hierarchical states (generic HSM in
+  `internal/hierarchy` + folded `State.Stage` life-stage tree: awake exploring/attending,
+  asleep resting/dreaming, halted waiting, dead; Run 40).
 - **Deferred by trigger (per plan):** LLM `think` (needs a model); remaining C-tier measured-need
-  items (C kernel, hierarchical states, social, broader persistent state) and the
-  documented max-halt watchdog deviation are not triggered yet.
+  items (C kernel, social, broader persistent state) and the documented max-halt watchdog
+  deviation are not triggered yet.
 
 ## Invariants (tested)
 

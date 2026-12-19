@@ -106,6 +106,9 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 	if math.IsNaN(st.NextDreamS) || math.IsInf(st.NextDreamS, 0) || st.NextDreamS < 0 {
 		t.Fatalf("next dream threshold invalid: %v", st.NextDreamS)
 	}
+	if !core.StageValid(st.Stage) {
+		t.Fatalf("invalid hierarchical stage %q", st.Stage)
+	}
 }
 
 // Property: arbitrary event streams never panic, stay bounded/clamped, and

@@ -241,7 +241,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			if s.Mode == ModeHalt {
 				// Halted in this same batch (e.g. a sensed Halted{HaltCaps}): a
 				// trailing Tick must not advance counts or arm work after the halt.
-				continue
+				break
 			}
 			s.TickCount++
 			dt := e.Dt
@@ -529,6 +529,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 			s.RecoveredCount++
 		}
+		// Fold the event through the hierarchical life-stage machine after the
+		// flat state transition, then reconcile Mode/Dead consistency.
+		s.advanceStage(ev.Kind())
 	}
 	// A batch that ends without a Tick (e.g. a lone Perceived event) still
 	// resolves its topItem candidate immediately.

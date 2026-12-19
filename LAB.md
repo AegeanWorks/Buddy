@@ -1062,3 +1062,41 @@ without exposing trusted control to remembered data.
 - **C-tier remaining:** hierarchical states, social, broader persistent-state
   semantics, and the C kernel (needs a C toolchain and measured need). LLM
   `think` remains deferred by request.
+
+## Run 40 - C-tier hierarchical states (generic HSM + life-stage hierarchy)
+
+Third C-tier slice: explicit hierarchical states replace the flat-only view of
+mode with a composite/leaf life-stage tree folded into state.
+
+- **Generic HSM (`internal/hierarchy`):** pure ordered-first-match machine with
+  parent/child trees, nearest-ancestor bubbling (`Next` walks leaf -> parents,
+  first matching rule at the nearest ancestor wins), composite-target entry
+  resolves down initial children (`Entry`/`Init`), deterministic `Path`/`IsA`/
+  `Exited` (deepest-first)/`Entered` (shallowest-first). `New` validates: unique
+  root without parent, no parent cycles, every state reaches root, every
+  composite declares a descendant initial, known rule endpoints, non-empty event,
+  and no duplicate `(From,Event)` rules. Tests cover bubbling, child-over-parent
+  precedence, initial entry, exit/entry paths, and every validation rejection.
+- **Buddy hierarchy (`internal/core/stage.go`):** root `organism` with
+  `alive -> awake -> {exploring, attending}`, `alive -> asleep -> {resting,
+  dreaming}`, `halted -> waiting`, and terminal `dead`; `State.Stage` holds the
+  current leaf (NewState starts at `awake.exploring`; persisted in snapshots/log
+  replay). Rules: root `Dead/Halted/OutcomeUnknown` -> dead/halted;
+  `halted+Resume -> awake`; `awake+Committed -> awake.attending`;
+  `awake.attending+EffectDone -> awake.exploring`; `awake+Slept -> asleep`;
+  `asleep+Wake -> awake`; `asleep+Dreamed -> asleep.dreaming`;
+  `asleep.dreaming+Tick -> asleep.resting`.
+- **Reconciliation:** every folded event advances the stage via the HSM, then
+  reconciles with flat Mode/Dead truth (Degraded rung-4 halt, failed effect,
+  sensed caps halt, direct sleep/wake ticks land in the right composite initial
+  leaf); `State.Stage` stays valid across arbitrary event streams (fuzz
+  invariant `StageValid`).
+- **Surfaces:** `buddy self` renders `stage: awake.exploring` (etc.); status
+  JSON carries `stage` via folded state.
+- **Tests:** generic HSM suite; core lifecycle exploring->attending->exploring,
+  sleep->dreaming->resting->wake, halt->waiting->resume->awake, dead terminal;
+  fuzz StageValid; all existing replay/delta/snapshot/liveness tests green.
+  ConfigHash unchanged (no config fields).
+- **C-tier remaining:** social, broader persistent-state semantics, and the C
+  kernel (needs a C toolchain and measured need). LLM `think` remains deferred
+  by request.

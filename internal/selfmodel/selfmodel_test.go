@@ -83,6 +83,16 @@ func TestRenderDreams(t *testing.T) {
 	}
 }
 
+func TestRenderStage(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-s"
+	out := selfmodel.Render(selfmodel.Describe(cfg, st, 3), cfg)
+	if !strings.Contains(out, "stage: awake.exploring") {
+		t.Fatalf("stage line missing:\n%s", out)
+	}
+}
+
 func TestForecastAsleep(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

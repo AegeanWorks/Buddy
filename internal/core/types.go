@@ -186,12 +186,17 @@ type State struct {
 	LastDreamRefs []Ref   `json:"last_dream_refs,omitempty"`
 	NextDreamS    float64 `json:"next_dream_s"`
 
+	// C-tier hierarchical life stage (see stage.go): a leaf path such as
+	// "awake.exploring", "asleep.dreaming", "halted.waiting", "dead".
+	Stage string `json:"stage,omitempty"`
+
 	Dead bool `json:"dead"`
 }
 
 func NewState() State {
 	return State{
-		Mode: ModeAwake,
+		Stage: initialStage(),
+		Mode:  ModeAwake,
 		// A newborn is maximally curious: curiosity starts at 1.0 so novelty is
 		// salient from the first moment, and drops as things are noticed.
 		Curiosity:    Drive{Deficit: 1.0},

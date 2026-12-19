@@ -56,6 +56,8 @@ type Facts struct {
 
 	Dreams        uint64
 	LastDreamRefs []core.Ref
+
+	Stage string
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -112,6 +114,8 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 
 		Dreams:        st.Dreams,
 		LastDreamRefs: append([]core.Ref(nil), st.LastDreamRefs...),
+
+		Stage: st.Stage,
 	}
 	return f
 }
@@ -124,6 +128,9 @@ func Render(f Facts, cfg config.Config) string {
 	fmt.Fprintf(&b, "  lived: %d ticks (~%s), %d sleeps, %d journals kept, %d novelties ignored\n",
 		f.TicksLived, fmtDur(f.LivedSeconds), f.Sleeps, f.Journals, f.IgnoredNovel)
 	fmt.Fprintf(&b, "  now:   mode=%s energy_deficit=%.2f curiosity_deficit=%.2f\n", f.Mode, f.Energy, f.Curiosity)
+	if f.Stage != "" {
+		fmt.Fprintf(&b, "  stage: %s\n", f.Stage)
+	}
 	fmt.Fprintf(&b, "  like:  sleeps at energy_deficit>%.2f, notices at salience>=%.2f, time_scale=%.0f\n",
 		cfg.EnergySleepAt, f.NoticeThrNow, cfg.TimeScale)
 	fmt.Fprintf(&b, "  next:  %s in %s (%s)\n", f.NextAction, eta(f.NextETASeconds), f.NextReason)
