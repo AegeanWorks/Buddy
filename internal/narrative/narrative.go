@@ -78,7 +78,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 
 	// History — folded facts, citing the records that produced them.
 	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
-	var commitSeqs, keptSeqs, brokenSeqs, unknownOutSeqs, goalSeqs []uint64
+	var commitSeqs, keptSeqs, brokenSeqs, unknownOutSeqs, goalSeqs, dreamSeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
 	const appliedJournalCap = 256
@@ -121,6 +121,8 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			unknownOutSeqs = append(unknownOutSeqs, r.Seq)
 		case core.GoalSet, core.GoalRetired:
 			goalSeqs = append(goalSeqs, r.Seq)
+		case core.Dreamed:
+			dreamSeqs = append(dreamSeqs, r.Seq)
 		}
 	}
 
@@ -181,6 +183,21 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	if len(unknownOutSeqs) > 0 {
 		add(fmt.Sprintf("I surfaced %d unknown effect outcome(s) rather than guessing; the latest is logged at seq %d.",
 			len(unknownOutSeqs), unknownOutSeqs[len(unknownOutSeqs)-1]), unknownOutSeqs...)
+	}
+	if len(dreamSeqs) > 0 || st.Dreams > 0 {
+		latest := uint64(0)
+		if len(dreamSeqs) > 0 {
+			latest = dreamSeqs[len(dreamSeqs)-1]
+		} else if len(recs) > 0 {
+			latest = recs[len(recs)-1].Seq
+		}
+		count := st.Dreams
+		if count == 0 {
+			count = uint64(len(dreamSeqs))
+		}
+		if latest > 0 && count > 0 {
+			add(fmt.Sprintf("I dreamed %d time(s) while asleep; the latest dream is logged at seq %d.", count, latest), latest)
+		}
 	}
 	if anchor > 0 || len(goalSeqs) > 0 {
 		latest := uint64(0)

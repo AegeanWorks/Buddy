@@ -118,6 +118,14 @@ type GoalRetired struct {
 	ID string `json:"id"`
 }
 
+// Dreamed records one deterministic sleep-time memory recombination episode
+// (C-tier dreaming): up to three referenced Seen/Journal memories (hashes only,
+// no free text or perception preview).
+type Dreamed struct {
+	Ts   int64 `json:"ts,omitempty"`
+	Refs []Ref `json:"refs,omitempty"`
+}
+
 // ParamTuned is logged self-improvement (P8: growth is logged evolution). The
 // organism adjusted one of its own behavioural parameters, within operator-set
 // bounds; the event records from/to, why, and the measurement that justified it,
@@ -226,6 +234,7 @@ func (CommitmentKept) Kind() string    { return "CommitmentKept" }
 func (CommitmentBroken) Kind() string  { return "CommitmentBroken" }
 func (GoalSet) Kind() string           { return "GoalSet" }
 func (GoalRetired) Kind() string       { return "GoalRetired" }
+func (Dreamed) Kind() string           { return "Dreamed" }
 func (ParamTuned) Kind() string        { return "ParamTuned" }
 func (Resume) Kind() string            { return "Resume" }
 func (Halted) Kind() string            { return "Halted" }

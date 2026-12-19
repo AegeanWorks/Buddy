@@ -16,7 +16,7 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-17 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+18 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
@@ -24,6 +24,7 @@ Entries are listed under every subject their title names, so a number can appear
 - **git** (2): 5, 12
 - **ledger** (1): 8
 - **other** (8): 3, 6, 7, 10, 13, 14, 16, 17
+- **projects** (1): 18
 - **security** (1): 4
 - **state** (4): 1, 2, 9, 12
 
@@ -147,3 +148,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Plan C lists vectors/persistent state and §4 B/C names goals `{text,provenance,mutability}` and retrieval `recency + substring`; goals were reserved in the Genesis schema but never implemented, and there was no memory retrieval surface
 - **Decision**: add bounded `State.Goals` (GoalCap 16, COW-cloned) folded from operator-only `GoalSet`/`GoalRetired` events with `buddy goal [-add|-retire|-id|-mutability]` under lock; add deterministic 256-dim signed-FNV token vectors (`internal/vectors`) and `internal/retrieval.Rank` scoring recency (24h half-life .2) + substring (.5) + vector cosine (.3) with deterministic tie-breaks; add `buddy recall` over journal/notes/goals and surface goals in narrative/self
 - **Consequences**: goals persist across replay/snapshots and cannot come from perceived input; recall is reproducible with no model/dependency; narrative cites goal changes; remaining C-tier items (hierarchical states, dreaming, social, broader persistent state, C kernel) stay measured-need/deferred; ConfigHash unchanged
+
+### ADR-018: Deterministic asleep-time dreaming (Dreamed memory recombination)
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: Plan C lists dreaming as a measured-need extension; the organism had sleep/wake physiology but no offline consolidation and no way to surface remembered material without free text or LLM
+- **Decision**: add `dream_every_s` (default 2.0 asleep seconds, 0 disables) and `Dreamed{Ts,Refs}` events; entering sleep arms `NextDreamS`, and while Asleep crossing the cadence advances the threshold and emits at most one Dreamed per tick with up to 3 refs (recent journal refs then SeenOrder tail, deduped, hashes/seq only, no preview/free text); fold increments `State.Dreams`, copies `LastDreamRefs` COW, wakes reset `NextDreamS`; narrative cites dream count/latest seq and `buddy self` shows the dream line
+- **Consequences**: dreaming is replay-stable and bounded with no control surface; ConfigHash changes (new `dream_every_s`), so pre-Run-39 logs need fresh init (no released organisms); Dreamed is not a meaningful liveness action so existing bands/goldens stay green; remaining C-tier (hierarchical states, social, broader persistent state, C kernel) and LLM think stay deferred

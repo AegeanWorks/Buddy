@@ -179,6 +179,13 @@ type State struct {
 	// cloned copy-on-write with the other collections.
 	Goals []Goal `json:"goals,omitempty"`
 
+	// C-tier dreaming: asleep-time memory recombination. Dreams counts Dreamed
+	// events, LastDreamRefs holds the most recent dream's (<=3) references, and
+	// NextDreamS is the asleep-seconds threshold for the next dream episode.
+	Dreams        uint64  `json:"dreams"`
+	LastDreamRefs []Ref   `json:"last_dream_refs,omitempty"`
+	NextDreamS    float64 `json:"next_dream_s"`
+
 	Dead bool `json:"dead"`
 }
 
@@ -220,6 +227,9 @@ func (s State) Clone() State {
 	}
 	if s.Goals != nil {
 		c.Goals = append([]Goal(nil), s.Goals...)
+	}
+	if s.LastDreamRefs != nil {
+		c.LastDreamRefs = append([]Ref(nil), s.LastDreamRefs...)
 	}
 	return c
 }

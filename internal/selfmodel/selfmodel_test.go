@@ -71,6 +71,18 @@ func TestRenderGoals(t *testing.T) {
 	}
 }
 
+func TestRenderDreams(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-d"
+	st.Dreams = 2
+	st.LastDreamRefs = []core.Ref{{Hash: "a", Seq: 1}, {Hash: "b", Seq: 2}}
+	out := selfmodel.Render(selfmodel.Describe(cfg, st, 5), cfg)
+	if !strings.Contains(out, "2 dream episode(s) while asleep; last recombined 2 memory ref(s)") {
+		t.Fatalf("dream line missing:\n%s", out)
+	}
+}
+
 func TestForecastAsleep(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

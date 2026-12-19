@@ -49,6 +49,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		s.AppliedIDs, s.AppliedOrder = c.AppliedIDs, c.AppliedOrder
 		s.JournalRefs = c.JournalRefs
 		s.Goals = c.Goals
+		s.LastDreamRefs = c.LastDreamRefs
 		cloned = true
 	}
 	var emitted []Event
@@ -291,6 +292,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					s.Mode = modeNext(s.Mode, machine.TrigEnergyHigh)
 					s.AsleepSeconds = 0
 					s.SleepCount++
+					s.NextDreamS = cfg.DreamEveryS
 					s.LastAction = ActionSleep
 					meaningful = ActionSleep
 					didMeaningful = true
@@ -308,7 +310,18 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					}
 					s.Mode = modeNext(s.Mode, trig)
 					s.AsleepSeconds = 0
+					s.NextDreamS = 0
 					emit(Wake{Cause: CauseScheduled})
+				}
+				// C-tier dreaming: deterministic sleep-time memory recombination on
+				// an asleep-seconds cadence (0 disables). One Dreamed event per tick
+				// at most; it references up to 3 Seen/journal hashes, never free text.
+				if s.Mode == ModeAsleep && cfg.DreamEveryS > 0 &&
+					(s.NextDreamS <= 0 || s.AsleepSeconds >= s.NextDreamS) {
+					s.NextDreamS = s.AsleepSeconds + cfg.DreamEveryS
+					if refs := dreamRefs(s); len(refs) > 0 {
+						emit(Dreamed{Ts: e.Ts, Refs: refs})
+					}
 				}
 			}
 
@@ -423,6 +436,15 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					break
 				}
 			}
+
+		case Dreamed:
+			ensureClone()
+			s.Dreams++
+			refs := e.Refs
+			if len(refs) > 3 {
+				refs = refs[:3]
+			}
+			s.LastDreamRefs = append([]Ref(nil), refs...)
 
 		case ParamTuned:
 			// Replay-stable: the tuning itself was applied inline on the Tick that
@@ -661,6 +683,31 @@ func (s *State) effectID(nowMs int64, salt string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|%d|%d|%s", s.OrganismID, s.TickCount, nowMs, salt)
 	return fmt.Sprintf("e-%x", h.Sum(nil)[:8])
+}
+
+// dreamRefs picks up to three memories for a dream episode: the most recent
+// journal refs first, then recent Seen hashes (most-recent-first, deduplicated
+// by hash). Hashes only — no preview or free text can enter a dream record.
+func dreamRefs(s State) []Ref {
+	out := make([]Ref, 0, 3)
+	seen := map[string]bool{}
+	for i := len(s.JournalRefs) - 1; i >= 0 && len(out) < 3; i-- {
+		r := s.JournalRefs[i]
+		if r.Hash == "" || seen[r.Hash] {
+			continue
+		}
+		seen[r.Hash] = true
+		out = append(out, r)
+	}
+	for i := len(s.SeenOrder) - 1; i >= 0 && len(out) < 3; i-- {
+		h := s.SeenOrder[i]
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		out = append(out, Ref{Hash: h, Seq: s.Seen[h]})
+	}
+	return out
 }
 
 func commitTimeoutSeconds(cfg config.Config) float64 {

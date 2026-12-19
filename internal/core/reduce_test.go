@@ -68,6 +68,7 @@ func TestReducerDelta(t *testing.T) {
 		{"LogTruncated", nil, core.LogTruncated{BytesRemoved: 12, ResumedAtSeq: 5}},
 		{"GoalSet", nil, core.GoalSet{ID: "g1", Text: "rest", Provenance: "operator", Mutability: core.GoalMutabilityFixed}},
 		{"GoalRetired", []core.Event{core.GoalSet{ID: "g1", Text: "rest", Provenance: "operator", Mutability: core.GoalMutabilityFixed}}, core.GoalRetired{ID: "g1"}},
+		{"Dreamed", nil, core.Dreamed{Ts: 1, Refs: []core.Ref{{Hash: "h", Seq: 1}}}},
 		{"SegmentArchived", nil, core.SegmentArchived{Segment: "seg-1-9.log", FirstSeq: 1, LastSeq: 9, Records: 9}},
 		{"BudgetTrip", nil, core.BudgetTrip{WorkMs: 900, BudgetMs: 500}},
 		{"Degraded", nil, core.Degraded{Level: 1, Reason: "over-budget"}},

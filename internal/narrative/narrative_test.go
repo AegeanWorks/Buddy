@@ -178,6 +178,31 @@ func TestNarrativeMentionsCommitments(t *testing.T) {
 	}
 }
 
+// Dreams are surfaced as a cited claim.
+func TestNarrativeMentionsDreams(t *testing.T) {
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "Dreamed", Event: core.Dreamed{Ts: 10, Refs: []core.Ref{{Hash: "h", Seq: 1}}}},
+	}
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	st.Dreams = 1
+	n := narrative.Build(cfg, rs, st)
+	found := false
+	for _, c := range n.Claims {
+		if contains(c.Text, "dreamed 1 time(s)") {
+			found = true
+			if len(c.Cites) != 1 || c.Cites[0] != 2 {
+				t.Fatalf("dream claim cites = %v, want [2]", c.Cites)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing dream claim:\n%s", narrative.Render(n))
+	}
+}
+
 // Persistent goals are reported with the latest goal-change citation.
 func TestNarrativeMentionsGoals(t *testing.T) {
 	rs := []store.Sequenced{

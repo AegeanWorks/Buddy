@@ -127,7 +127,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–38):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–39):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -163,9 +163,11 @@ Buddy/
   delivery protocol (delivery classes, EffectStarted/OutcomeUnknown, reserve leases with
   boot reconcile, in-flight guard, crash-in-flight golden; Run 37), and the first C-tier
   memory slice: persistent operator goals (`GoalSet`/`GoalRetired`, `buddy goal`), deterministic
-  hashed vectors, and recency+substring+vector retrieval (`buddy recall`; Run 38).
+  hashed vectors, and recency+substring+vector retrieval (`buddy recall`; Run 38),
+  plus C-tier dreaming (`Dreamed` asleep-time memory recombination, `dream_every_s`
+  cadence, narrative/self surfaces; Run 39).
 - **Deferred by trigger (per plan):** LLM `think` (needs a model); remaining C-tier measured-need
-  items (C kernel, hierarchical states, dreaming, social, broader persistent state) and the
+  items (C kernel, hierarchical states, social, broader persistent state) and the
   documented max-halt watchdog deviation are not triggered yet.
 
 ## Invariants (tested)

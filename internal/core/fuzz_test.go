@@ -20,7 +20,7 @@ func fuzzEvents(data []byte) []core.Event {
 		b := data[i+2]
 		c := data[i+3]
 		id := fmt.Sprintf("e-%016x", b&0x7f)
-		switch data[i] % 18 {
+		switch data[i] % 19 {
 		case 0:
 			evs = append(evs, core.Genesis{OrganismID: fmt.Sprintf("g%d", a%10), SoftIdentity: "fuzz"})
 		case 1:
@@ -61,6 +61,8 @@ func fuzzEvents(data []byte) []core.Event {
 			evs = append(evs, core.GoalSet{ID: fmt.Sprintf("g-%d", a%8), Text: "goal", Provenance: "operator", Mutability: core.GoalMutabilityFixed})
 		case 17:
 			evs = append(evs, core.GoalRetired{ID: fmt.Sprintf("g-%d", a%8)})
+		case 18:
+			evs = append(evs, core.Dreamed{Ts: a, Refs: []core.Ref{{Hash: fmt.Sprintf("h%d", a%8), Seq: uint64(b)}}})
 		}
 	}
 	return evs
@@ -97,6 +99,12 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 	}
 	if len(st.Goals) > core.GoalCap {
 		t.Fatalf("goals unbounded: %d > %d", len(st.Goals), core.GoalCap)
+	}
+	if len(st.LastDreamRefs) > 3 {
+		t.Fatalf("last dream refs unbounded: %d", len(st.LastDreamRefs))
+	}
+	if math.IsNaN(st.NextDreamS) || math.IsInf(st.NextDreamS, 0) || st.NextDreamS < 0 {
+		t.Fatalf("next dream threshold invalid: %v", st.NextDreamS)
 	}
 }
 

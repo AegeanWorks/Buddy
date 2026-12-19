@@ -1031,3 +1031,34 @@ provenance, mutability}`; `retrieval = recency + substring`) plus the C-tier
 - **C-tier remaining:** hierarchical states, dreaming, social, broader
   persistent-state semantics, and the C kernel (needs a C toolchain and measured
   need). LLM `think` remains deferred by request.
+
+## Run 39 - C-tier dreaming: deterministic asleep-time memory recombination
+
+Second C-tier slice: the organism now dreams while asleep, deterministically and
+without exposing trusted control to remembered data.
+
+- **Config:** `dream_every_s` (default 2.0 asleep-seconds cadence; 0 disables;
+  finite and >= 0, negative zero rejected). Adding the field changes ConfigHash,
+  so pre-Run-39 logs need a fresh `init` (same policy as Runs 22/30/33).
+- **State/event:** `State.Dreams`, `State.LastDreamRefs` (<=3 refs, cloned
+  copy-on-write with the other collections), `State.NextDreamS`; new `Dreamed{Ts,
+  Refs}` event (codec round-trip, reducer-delta, fuzz stream/invariants). Folding
+  increments Dreams and copies the refs (no slice aliasing with the event).
+- **Reducer cadence:** entering sleep arms `NextDreamS = dream_every_s`; while
+  Asleep, when `AsleepSeconds >= NextDreamS` the threshold advances to
+  `AsleepSeconds + dream_every_s` and (if any memory exists) one `Dreamed` event
+  is emitted with up to three refs — most recent journal refs first, then the
+  most recent Seen hashes (deduped, most-recent-first, hashes/seq only; no preview
+  or free text). One event per tick max; waking resets `NextDreamS=0`; disabled
+  cadence emits nothing; empty memory advances the threshold without an event.
+- **Surfaces:** narrative adds a cited claim "I dreamed N time(s) while asleep;
+  the latest dream is logged at seq X"; `buddy self` renders `dream: N dream
+  episode(s) while asleep; last recombined M memory ref(s)`; status JSON carries
+  the folded fields.
+- **Tests:** deterministic refs `[j1,h3,h2]` and cadence/wake reset; disabled
+  cadence; empty-memory no-event threshold; refs copy value-safety; narrative and
+  self render; full suite green (existing liveness/golden/rotation tests see
+  Dreamed events during sleeps and remain passing).
+- **C-tier remaining:** hierarchical states, social, broader persistent-state
+  semantics, and the C kernel (needs a C toolchain and measured need). LLM
+  `think` remains deferred by request.

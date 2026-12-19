@@ -47,6 +47,8 @@ func TestValidateRejectsIncoherentConfig(t *testing.T) {
 		{"negative max log bytes", func(c *config.Config) { c.MaxLogBytes = -1 }},
 		{"negative snapshot records", func(c *config.Config) { c.SnapshotRecords = -1 }},
 		{"negative archive keep", func(c *config.Config) { c.ArchiveKeep = -1 }},
+		{"negative dream cadence", func(c *config.Config) { c.DreamEveryS = -0.5 }},
+		{"NaN dream cadence", func(c *config.Config) { c.DreamEveryS = math.NaN() }},
 		{"idle span overflow", func(c *config.Config) { c.IdleAfterMinS, c.IdleAfterMaxS = 1, int64(math.MaxUint32)+2 }},
 		{"negative max line len", func(c *config.Config) { c.MaxLineLen = -1 }},
 	}

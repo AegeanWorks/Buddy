@@ -50,6 +50,9 @@ type Config struct {
 	// ArchiveKeep bounds retained archive segments after rotation: >0 keeps the
 	// newest N (older ones are pruned after the snapshot is durable); 0 keeps all.
 	ArchiveKeep int `json:"archive_keep"`
+	// DreamEveryS is the asleep-seconds cadence for deterministic dream
+	// consolidation events (C-tier dreaming); 0 disables dreaming.
+	DreamEveryS float64 `json:"dream_every_s"`
 
 	DtCapNs int64 `json:"dt_cap_ns"`
 	// SeedNotes is the number of first-run notes init writes into world/notes/
@@ -94,6 +97,7 @@ func Default() Config {
 		MaxLogBytes:          64 << 20,
 		SnapshotRecords:      200000,
 		ArchiveKeep:          0,
+		DreamEveryS:          2.0,
 		DtCapNs:              30 * 60 * 1e9,
 		SeedNotes:            3,
 
@@ -200,6 +204,10 @@ func (c Config) Validate() error {
 	}
 	if c.ArchiveKeep < 0 {
 		return fmt.Errorf("archive_keep must be >= 0 (0 keeps all archives), got %d", c.ArchiveKeep)
+	}
+	if c.DreamEveryS < 0 || math.IsInf(c.DreamEveryS, 0) || math.IsNaN(c.DreamEveryS) ||
+		(c.DreamEveryS == 0 && math.Signbit(c.DreamEveryS)) {
+		return fmt.Errorf("dream_every_s must be finite and >= 0 (0 disables), got %v", c.DreamEveryS)
 	}
 	if c.ParseMs < 0 || c.EffectsPerMin < 1 || c.TickCapPerSec < 1 || c.SeedNotes < 0 {
 		return fmt.Errorf("limits invalid: parse_ms=%d effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",

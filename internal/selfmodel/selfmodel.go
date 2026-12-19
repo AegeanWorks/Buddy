@@ -53,6 +53,9 @@ type Facts struct {
 	OutcomesUnknown uint64
 
 	Goals []core.Goal
+
+	Dreams        uint64
+	LastDreamRefs []core.Ref
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -106,6 +109,9 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		OutcomesUnknown: st.OutcomesUnknown,
 
 		Goals: append([]core.Goal(nil), st.Goals...),
+
+		Dreams:        st.Dreams,
+		LastDreamRefs: append([]core.Ref(nil), st.LastDreamRefs...),
 	}
 	return f
 }
@@ -158,6 +164,10 @@ func Render(f Facts, cfg config.Config) string {
 	}
 	for _, g := range f.Goals {
 		fmt.Fprintf(&b, "  goal:  %s (%s/%s)\n", selfOneLine(g.Text, 80), g.Provenance, g.Mutability)
+	}
+	if f.Dreams > 0 {
+		fmt.Fprintf(&b, "  dream: %d dream episode(s) while asleep; last recombined %d memory ref(s)\n",
+			f.Dreams, len(f.LastDreamRefs))
 	}
 	return b.String()
 }
