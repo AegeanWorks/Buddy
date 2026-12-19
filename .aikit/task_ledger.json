@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797661609.54478,
-    "completed_head": "4d383756c529185ac2e83945f07236899b47cbf0",
-    "completed_tree": "29c4cf8f3d0df93a43c2dd915c9236ea183ebe46",
+    "completed_at": 1797662161.65784,
+    "completed_head": "b1d19d19155482e9242a6cf869e612c9310b34d8",
+    "completed_tree": "8500447ad49eabbc129f2bf2dc066228233531ee",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797668782.14899,
+    "lease_until": 1797669350.45259,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
     "status": "completed",
-    "task_id": "buddy-c-tier-goals-retrieval-2026-12-18",
-    "updated_at": 1797661582.14899,
+    "task_id": "buddy-c-tier-dreaming-2026-12-18",
+    "updated_at": 1797662150.45259,
     "workspaces": [
       {
         "name": "buddy",
@@ -20,82 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:governance",
-      "description": "[1/1] Kill-file poll, SIGTERM/Windows console handler, Dead reasons, 75% log-cap warning",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "state/kill cleanly seals the organism and releases the lock; SIGTERM (Unix) and Windows console close/logoff/shutdown get graceful sealed shutdown with Dead reason; cap warns at 75% before halting at 100%.",
-        "mitigation": "PollKillFile checks immediately and on 500ms grid; defer LIFO guarantees cancel/Wait before lock.Release; tests for poller signal/cancel, CLI kill seal/lock release/sealed rerun, stderr warning; Windows handler best-effort",
-        "risks": "contract: state/kill path, Dead.Reason set to HaltSignal/HaltKillSwitch, platform signal files; dependency: stdlib syscall only; concurrency: watcher goroutine ctx-cancelled/WaitGroup-waited before lock release; state: one-shot warning flag resets on rotation, extra stderr only.",
-        "why": "Plan §3 requires signal+file+poll kill switch with ctx-cancelled/wg-waited poller before unlock, Windows Tier-B console handler, and 75% maxLogBytes warning; implementation only caught foreground os.Interrupt."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "7a9246674f069843161fb1292365d12a7742957e89f5ca573e3dc5e253c3ccfa",
-      "status": "in_progress",
-      "task_id": "buddy-governance-kill-switch-2026-12-18",
-      "timestamp": 1797638566.6829,
-      "timestamp_str": "2026-12-19 03:02:46",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:governance",
-      "description": "[1/1] Implemented kill-file poll, signal helpers (Unix SIGTERM/Windows SetConsoleCtrlHandler), shutdown reasons, 75% warning, tests, LAB Run 34, README, ADR-014",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-governance-kill-switch-2026-12-18",
-      "timestamp": 1797638566.88386,
-      "timestamp_str": "2026-12-19 03:02:46",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:governance",
-      "checklists": "passed",
-      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-governance-kill-switch-2026-12-18",
-      "timestamp": 1797638576.77758,
-      "timestamp_str": "2026-12-19 03:02:56",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:governance",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-governance-kill-switch-2026-12-18' completed successfully.",
-      "head": "e018a4678d7eac25529ea8278dd25960cd3f9b03",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-governance-kill-switch-2026-12-18",
-      "timestamp": 1797638585.17753,
-      "timestamp_str": "2026-12-19 03:03:05"
-    },
     {
       "agent": "t3:perf",
       "description": "[1/1] ParseMs enforcement, cold-ingest regex prefilter, perf benchmarks/gates and PERF.md evidence",
@@ -399,6 +323,82 @@
       "task_id": "buddy-c-tier-goals-retrieval-2026-12-18",
       "timestamp": 1797661609.54478,
       "timestamp_str": "2026-12-19 09:26:49"
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] C-tier dreaming: deterministic Dreamed sleep-time memory recombination + dream_every_s + narrative/self",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Asleep cadence emits bounded deterministic Dreamed events recombining recent journal/Seen hashes; dreams are cited in narrative and shown in self; disabled/empty-memory cases are safe.",
+        "mitigation": "Disabled=0 path, empty memory advances threshold without event, one Dreamed/tick max, wake resets; reducer-delta/codec/fuzz/value-safety/dream lifecycle tests; full suite re-run",
+        "risks": "contract: Config gains dream_every_s (ConfigHash changes), State adds Dreams/LastDreamRefs/NextDreamS, new Dreamed event; dependency: none; concurrency: none (pure reducer); state: refs COW-cloned, <=3, hashes only.",
+        "why": "Plan C lists dreaming; the organism had sleep/wake physiology but no offline consolidation or surfaced remembered material."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "eb096f824be949e0a4d620f5f3e21e6dd376c1fb77afdaa907c310bd61638902",
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-dreaming-2026-12-18",
+      "timestamp": 1797662094.20063,
+      "timestamp_str": "2026-12-19 09:34:54",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Implemented dreaming event/state/cadence, narrative/self surfaces, tests, LAB Run 39/README/ADR-018",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-dreaming-2026-12-18",
+      "timestamp": 1797662094.96815,
+      "timestamp_str": "2026-12-19 09:34:54",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-dreaming-2026-12-18",
+      "timestamp": 1797662150.45259,
+      "timestamp_str": "2026-12-19 09:35:50",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-c-tier-dreaming-2026-12-18' completed successfully.",
+      "head": "b1d19d19155482e9242a6cf869e612c9310b34d8",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-c-tier-dreaming-2026-12-18",
+      "timestamp": 1797662161.65784,
+      "timestamp_str": "2026-12-19 09:36:01"
     }
   ],
   "version": 1
