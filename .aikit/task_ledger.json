@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797638585.17753,
-    "completed_head": "e018a4678d7eac25529ea8278dd25960cd3f9b03",
-    "completed_tree": "c4c9234bee62ae6c152c8cbab0e9da1780842522",
+    "completed_at": 1797638978.09145,
+    "completed_head": "4268904c3be0b104783a502bad09ec32d5eae906",
+    "completed_tree": "287f143fddcbe3f41f5637ff281ab291a419a520",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797645776.77758,
-    "owner": "t3:governance",
-    "started_by": "t3:governance",
+    "lease_until": 1797646156.80437,
+    "owner": "t3:perf",
+    "started_by": "t3:perf",
     "status": "completed",
-    "task_id": "buddy-governance-kill-switch-2026-12-18",
-    "updated_at": 1797638576.77758,
+    "task_id": "buddy-perf-parsems-2026-12-18",
+    "updated_at": 1797638956.80437,
     "workspaces": [
       {
         "name": "buddy",
@@ -20,82 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:snapshot",
-      "description": "[1/3] Snapshot + log segment archival milestone: SegmentArchived event, atomic checksummed snapshot, base-aware store/loader, runner rotation, CLI paths",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Active log stays bounded via archival rotation; boot loads snapshot + active tail; full history preserved as immutable archives with logged SegmentArchived evolution.",
-        "mitigation": "Atomic temp+fsync+rename snapshot with checksum; archive range names verified; corrupt snapshot quarantined and full replay fallback; tests cover rotate, crash windows, replay equality, cap rotation",
-        "risks": "contract: new SegmentArchived event + State.ArchivedSegments, snapshot.json format, config snapshot_records; dependency: none; concurrency: rotation runs in the single owning runner under lock; state: crash windows between archive and snapshot handled by loader fallback.",
-        "why": "The 64 MiB log cap halts long-running organisms and resume re-halts; PERF.md requires compaction/checkpoint before unattended runs (plan B snapshot trigger ~60d/200k records)."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "3acc8b6a3737e722a40c985c80773593152825a6258f1c1ab028bca83fc57cc9",
-      "status": "in_progress",
-      "task_id": "buddy-snapshot-compaction-2026-12-18",
-      "timestamp": 1797635750.91703,
-      "timestamp_str": "2026-12-19 02:15:50",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:snapshot",
-      "description": "[1/3] Implemented snapshot + segment archival: SegmentArchived event/count, checksummed snapshot.json, base-aware store + Rotate, snapshot/archive loaders with crash fallbacks, runner rotation + cap handling, CLI read/write/init paths, store/runner/CLI tests, LAB Run 30 / PERF / README / ADR-010",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-snapshot-compaction-2026-12-18",
-      "timestamp": 1797636388.16241,
-      "timestamp_str": "2026-12-19 02:26:28",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:snapshot",
-      "checklists": "passed",
-      "description": "[1/3] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet); go test ./... all green",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-snapshot-compaction-2026-12-18",
-      "timestamp": 1797636388.3373,
-      "timestamp_str": "2026-12-19 02:26:28",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:snapshot",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'buddy-snapshot-compaction-2026-12-18' completed successfully.",
-      "head": "4d94701c8672de58aa81dbb8cf37b1af8f4d482f",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "buddy-snapshot-compaction-2026-12-18",
-      "timestamp": 1797636401.80886,
-      "timestamp_str": "2026-12-19 02:26:41"
-    },
     {
       "agent": "t3:periodic",
       "description": "[1/1] Periodicity/coma detectors, log-derived notice latency and 5-min rolling awake window",
@@ -399,6 +323,82 @@
       "task_id": "buddy-governance-kill-switch-2026-12-18",
       "timestamp": 1797638585.17753,
       "timestamp_str": "2026-12-19 03:03:05"
+    },
+    {
+      "agent": "t3:perf",
+      "description": "[1/1] ParseMs enforcement, cold-ingest regex prefilter, perf benchmarks/gates and PERF.md evidence",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Over-budget ingest quarantines/halts visibly; cold ingest ~15x faster; idle Reduce/24h soak/fsync/cold/FromLog benchmarks and stricter p99+worst gates cover the plan budgets.",
+        "mitigation": "Prefilter keeps full regex validation + 256B overlap; all secret/PII and boundary tests retained; gates calibrated with margins (p99 ~0.6ms vs 100ms, cold ~12ms vs 300ms, soak ~16ms vs 2s); benchmarks logged in PERF.md",
+        "risks": "contract: errParseBudget caps path, sensitiveContent preconditions must keep exact pattern coverage; dependency: none; concurrency: none; state: no format change; thresholds could be flaky if overly strict.",
+        "why": "PERF.md recorded ParseMs inert and four unbenchmarked paths, the steady gate only checked p95, and cold scanning was ~8ms/64KiB making 50ms ParseMs incompatible with 1MiB files."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "1a9d5ebece1f345468a1d1c7dd8e9086c0724558a84767d41ddde68d1fa1b09e",
+      "status": "in_progress",
+      "task_id": "buddy-perf-parsems-2026-12-18",
+      "timestamp": 1797638945.99206,
+      "timestamp_str": "2026-12-19 03:09:05",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:perf",
+      "description": "[1/1] Implemented ParseMs budget + prefilter + benchmarks/gates + PERF.md/LAB Run 35/README/ADR-015",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-perf-parsems-2026-12-18",
+      "timestamp": 1797638946.24665,
+      "timestamp_str": "2026-12-19 03:09:06",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:perf",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-perf-parsems-2026-12-18",
+      "timestamp": 1797638956.80437,
+      "timestamp_str": "2026-12-19 03:09:16",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:perf",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-perf-parsems-2026-12-18' completed successfully.",
+      "head": "4268904c3be0b104783a502bad09ec32d5eae906",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-perf-parsems-2026-12-18",
+      "timestamp": 1797638978.09145,
+      "timestamp_str": "2026-12-19 03:09:38"
     }
   ],
   "version": 1
