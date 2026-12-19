@@ -174,12 +174,29 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		case EffectPlanned:
 			s.Planned++
 
+		case EffectStarted:
+			s.EffectsStarted++
+			s.ActiveEffectID = e.ID
+
+		case OutcomeUnknown:
+			s.OutcomesUnknown++
+			if s.ActiveEffectID == e.ID {
+				s.ActiveEffectID = ""
+			}
+			if s.CommitmentActive {
+				emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: "outcome-unknown"})
+			}
+			s.enterHalt()
+
 		case EffectDone:
 			// Idempotent per effect ID: a duplicate EffectDone (e.g. from a
 			// duplicated/corrupt log tail) must not double-count the journal,
 			// re-satisfy curiosity or reset idle again.
 			if s.AppliedIDs[e.ID] {
 				break // duplicate (read-only check before cloning)
+			}
+			if s.ActiveEffectID == e.ID {
+				s.ActiveEffectID = ""
 			}
 			ensureClone()
 			if s.AppliedIDs == nil {
@@ -302,16 +319,21 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				}
 				s.IdleTicks++
 				s.IdleSeconds += dtSec
-				act, req := s.deliberate(cfg, e.Ts)
-				s.LastAction = act
-				if req != nil {
-					effects = append(effects, *req)
-					emit(*req)
-					if act == ActionSelf {
-						emit(Committed{Action: ActionSelf, Target: "self", DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
+				// An async effect already in flight blocks a second deliberate
+				// effect ("slow effect cannot wedge the tick": tick/sense/physiology
+				// continue, but no overlapping action is launched).
+				if s.ActiveEffectID == "" {
+					act, req := s.deliberate(cfg, e.Ts)
+					s.LastAction = act
+					if req != nil {
+						effects = append(effects, *req)
+						emit(*req)
+						if act == ActionSelf {
+							emit(Committed{Action: ActionSelf, Target: "self", DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
+						}
+						meaningful = act
+						didMeaningful = true
 					}
-					meaningful = act
-					didMeaningful = true
 				}
 			}
 

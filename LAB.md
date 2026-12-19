@@ -944,3 +944,51 @@ Closes the plan's B-tier "Property/fuzz, chaos" testing gap.
 - **No production changes** this run; all existing gates stay green.
 - **Still open:** async delivery protocol (B1, untriggered), LLM `think`
   (deferred by request).
+
+## Run 37 - async delivery protocol, reserve-lease reconcile, crash-in-flight golden
+
+Implements the B1 async effect lifecycle infrastructure (no new production
+action; `write-journal` stays InlineTrusted by default, ready for the first async
+effect):
+
+- **Delivery classes:** `EffectRequested.Delivery` (`DeliveryInlineTrusted`=default
+  0, `DeliveryAsync`, reserved `DeliveryEgress`). Old payloads decode as inline;
+  `safety.Allow` permits inline+async for write-journal and vetoes unknown/egress
+  classes until an egress redaction boundary exists.
+- **Events/state:** `EffectStarted{ID}` increments `EffectsStarted` and sets
+  `ActiveEffectID`; `EffectDone` (deduped) clears it; `OutcomeUnknown{ID,Path,
+  Reason}` increments `OutcomesUnknown`, clears the active id, emits
+  `CommitmentBroken{reason:"outcome-unknown"}` if a commitment was open, and
+  enters Halt; `HaltReason` gains `HaltUnknown` (mapped to "unknown"). While
+  `ActiveEffectID` is non-empty, Tick keeps sensing/physiology/idle clock but
+  `deliberate` is suppressed (no overlapping effect); rotation is also deferred
+  while an async effect is in flight so its Planned/Started records never split
+  across a snapshot boundary.
+- **Reserve lease:** `effect.ReserveLease(stateDir,id,now,ttl)` atomically creates
+  `state/leases/<id>.lease` (O_EXCL, id validated, pid+expiry content); duplicate
+  reserve is refused; `ReleaseLease` is idempotent; `LeaseExists`/`ClearLeases`
+  support boot reconciliation. `Store.Dir()` exposes the state directory.
+- **Runner async path:** `processRequest` (shared by inline/async) does govern ->
+  render -> Plan log; async then reserves the lease, logs `EffectStarted`, and
+  runs `Effector.Run` in a goroutine delivering to `asyncCh`. `Tick` drains
+  completions at the start: EffectDone OK is logged and the lease released; a
+  failed async effect logs EffectDone{OK:false}+Halted together (veto/append) and
+  halts; lease conflict halts with HaltVeto before EffectStarted. A slow effect
+  cannot wedge the tick.
+- **Boot reconcile:** `boot.RecoverOrphansEx` treats a planned effect with an
+  unverified artifact as `OutcomeUnknown` when it was Started or still holds a
+  lease, still recovers matching artifacts first, and keeps classic orphaned
+  failures for never-started effects. `bootrec.Reconcile` reports `Unknown`,
+  halts with `HaltUnknown`, clears stale leases after the reconciliation group,
+  and the CLI boot-halt message distinguishes unknown-outcome effects.
+- **Surfaces:** narrative adds a cited claim per OutcomeUnknown; `buddy self`
+  prints the in-flight async effect and unverified-outcome count.
+- **Tests:** core lifecycle/OutcomeUnknown+commitment break/active-effect guard;
+  leases reserve/release/dup/clear; boot started/lease unknown vs match
+  recovered; bootrec `TestAsyncCrashInFlightGolden` (missing artifact ->
+  OutcomeUnknown + HaltedUnknown + lease cleared + replay equality; matching
+  artifact -> recovered EffectDone); runner async lifecycle/replay, failed async
+  halt+replay, lease-conflict veto; narrative/self render.
+- **Still open:** LLM `think` (deferred by request); C-tier measured-need items
+  (C kernel, vectors, hierarchical states, persistent state, dreaming, social)
+  and the documented max-halt watchdog deviation are not triggered.

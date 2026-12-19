@@ -178,6 +178,32 @@ func TestNarrativeMentionsCommitments(t *testing.T) {
 	}
 }
 
+// Unknown-outcome events are surfaced as cited claims, never dropped.
+func TestNarrativeMentionsUnknownOutcome(t *testing.T) {
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "EffectPlanned", Event: core.EffectPlanned{ID: "e1", Path: "p", ContentHash: "h"}},
+		{Seq: 3, Kind: "OutcomeUnknown", Event: core.OutcomeUnknown{ID: "e1", Path: "p", Reason: "outcome-unknown"}},
+	}
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	st.OutcomesUnknown = 1
+	n := narrative.Build(cfg, rs, st)
+	found := false
+	for _, c := range n.Claims {
+		if contains(c.Text, "1 unknown effect outcome(s)") {
+			found = true
+			if len(c.Cites) != 1 || c.Cites[0] != 3 {
+				t.Fatalf("unknown outcome claim cites = %v, want [3]", c.Cites)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing unknown-outcome claim:\n%s", narrative.Render(n))
+	}
+}
+
 // A failed EffectDone marks its ID applied, mirroring the reducer: a later
 // duplicate OK record for the same ID must not be counted/cited as a journal.
 func TestNarrativeSkipsDuplicateOKAfterFailed(t *testing.T) {

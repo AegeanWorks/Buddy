@@ -16,52 +16,78 @@ import (
 // stays testable.
 type ArtifactChecker func(path, contentHash string) (matched, denied bool)
 
-// RecoverOrphans returns the EffectDone events needed to resolve effects that were
-// planned but have no terminal record, plus whether any path was DENIED by
-// confinement (so the caller can pick the veto halt reason). Pure given check.
+// Recovery is the result of boot orphan reconciliation.
+type Recovery struct {
+	Events  []core.Event
+	Denied  bool
+	Unknown bool // at least one started/leased effect had an unverifiable artifact
+}
+
+// RecoverOrphansEx reconciles planned effects without a terminal record:
 //
-//	planned + artifact matches hash  -> EffectDone{OK:true,  reason:"recovered"}
-//	planned + artifact missing/mismatch -> EffectDone{OK:false, reason:"orphaned"}
-func RecoverOrphans(events []core.Event, check ArtifactChecker) ([]core.Event, bool) {
+//	planned + artifact matches hash -> EffectDone{OK:true, reason:"recovered"}
+//	planned + artifact missing/mismatch:
+//	  - if the effect was started or still holds a reserve lease -> OutcomeUnknown
+//	    (surfaced, never guessed)
+//	  - otherwise -> EffectDone{OK:false, reason:"orphaned"}
+//
+// Recovery is pure given check and leaseExists.
+func RecoverOrphansEx(events []core.Event, check ArtifactChecker, leaseExists func(id string) bool) Recovery {
 	planned := map[string]core.EffectPlanned{}
-	done := map[string]bool{}
+	settled := map[string]bool{} // EffectDone or OutcomeUnknown already resolves it
+	started := map[string]bool{}
 	for _, e := range events {
 		switch v := e.(type) {
 		case core.EffectPlanned:
 			planned[v.ID] = v
+		case core.EffectStarted:
+			started[v.ID] = true
 		case core.EffectDone:
-			done[v.ID] = true
+			settled[v.ID] = true
+		case core.OutcomeUnknown:
+			settled[v.ID] = true
 		}
 	}
 	var ids []string
 	for id := range planned {
-		if !done[id] {
+		if !settled[id] {
 			ids = append(ids, id)
 		}
 	}
 	// Deterministic order: map iteration order must not decide the seq positions
 	// of recovery records (replay has to be identical across runs).
 	sort.Strings(ids)
-	// Recovered (OK) done records come BEFORE orphaned failures: a failed
-	// EffectDone is terminal in the fold, so a recovered journal must be applied
-	// before any orphan halts the organism. Order stays deterministic (sorted ids
-	// within each group, OK group first).
-	var okOut, failOut []core.Event
-	deniedAny := false
+	// Recovered (OK) done records come BEFORE unknown/failed records: recovered
+	// journals apply before any unknown-outcome or orphan halt. Order stays
+	// deterministic (sorted ids within each group, OK -> unknown -> failed).
+	var okOut, unkOut, failOut []core.Event
+	deniedAny, unknownAny := false, false
 	for _, id := range ids {
 		p := planned[id]
 		matched, denied := false, false
 		if check != nil {
 			matched, denied = check(p.Path, p.ContentHash)
 		}
+		if denied {
+			deniedAny = true
+		}
 		if matched {
 			okOut = append(okOut, core.EffectDone{ID: id, OK: true, Path: p.Path, Hash: p.ContentHash, Reason: "recovered"})
+		} else if started[id] || (leaseExists != nil && leaseExists(id)) {
+			unknownAny = true
+			unkOut = append(unkOut, core.OutcomeUnknown{ID: id, Path: p.Path, Reason: "outcome-unknown"})
 		} else {
-			if denied {
-				deniedAny = true
-			}
 			failOut = append(failOut, core.EffectDone{ID: id, OK: false, Path: p.Path, Reason: core.EffectReasonOrphaned})
 		}
 	}
-	return append(okOut, failOut...), deniedAny
+	evs := append(append(okOut, unkOut...), failOut...)
+	return Recovery{Events: evs, Denied: deniedAny, Unknown: unknownAny}
+}
+
+// RecoverOrphans returns the classic v1 recovery events (no lease/started
+// awareness): planned + match -> recovered EffectDone; planned + missing ->
+// orphaned failed EffectDone. It wraps RecoverOrphansEx for compatibility.
+func RecoverOrphans(events []core.Event, check ArtifactChecker) ([]core.Event, bool) {
+	r := RecoverOrphansEx(events, check, nil)
+	return r.Events, r.Denied
 }

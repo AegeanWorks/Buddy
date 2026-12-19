@@ -16,14 +16,14 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-15 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+16 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (2): 11, 15
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (6): 3, 6, 7, 10, 13, 14
+- **other** (7): 3, 6, 7, 10, 13, 14, 16
 - **security** (1): 4
 - **state** (4): 1, 2, 9, 12
 
@@ -133,3 +133,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: PERF.md recorded ParseMs as declared-but-inert and four unbenchmarked paths (Reduce tick, AppendGroup+fsync, FromLog/corpsecheck, cold ingest); the steady-state gate only checked p95 instead of the plan's hard "no non-effect tick >100 ms" and p99; a 64 KiB cold scan took ~8 ms because all regexes ran on every chunk, making the 50 ms ParseMs budget incompatible with allowed 1 MiB files
 - **Decision**: `hashFile` enforces `ParseMs` (over-budget -> confine/quarantine/HaltCaps via `errParseBudget`); `sensitiveContent` uses cheap byte preconditions before each regex while keeping full pattern validation and chunk overlap; added benchmarks (`BenchmarkReduceIdleTick`, `BenchmarkAppendGroupFsync`, `BenchmarkHashFileCold`, `BenchmarkSenseColdIngest`, `BenchmarkFromLog`, `BenchmarkEvaluate`), gates (`TestReduceTickMedianBudget`, `TestSoak24hVirtualDay`, `TestSenseColdIngestBudgetGate`) and tightened the steady-state gate to p99+worst <=100 ms with stalls/trips logged; PERF.md records before/after and budgets
 - **Consequences**: ParseMs is real and 1 MiB ingest now fits 50 ms (~0.5 ms/64 KiB hash path, ~1.0 ms Sense cold); overflowing ingest halts visibly like caps; perf regressions in idle Reduce, 24h soak, cold ingest, steady tick p99/worst and boot replay fail CI; remaining gaps are recorded (GC/fsync p99 sampling, effect-tick wall, streaming/capped listing)
+
+### ADR-016: Async delivery protocol with reserve-lease reconciliation
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: Plan B1 reserved the async effect lifecycle (delivery classes, EffectStarted, OutcomeUnknown, reserve-lease-reconcile, crash-in-flight golden) pending the first async effect; the runner only supported inline write-journal, while unknown outcomes must be surfaced never guessed
+- **Decision**: EffectRequested gains Delivery classes (InlineTrusted default, Async, reserved Egress vetoed by safety); EffectStarted sets State.ActiveEffectID and blocks deliberate overlap/rotation while in flight; OutcomeUnknown clears the active effect, breaks any open commitment, increments OutcomesUnknown and folds to Halt (HaltUnknown); async requests reserve an O_EXCL state/leases/<id>.lease, log EffectStarted, run in a goroutine and deliver EffectDone (or failed+halt) on a later Tick, releasing the lease; boot.RecoverOrphansEx surfaces OutcomeUnknown for started/leased planned effects with unverified artifacts (matching artifacts still recover), and bootrec clears stale leases and reports Unknown/HaltUnknown
+- **Consequences**: async infrastructure and crash-in-flight golden are tested end-to-end while production write-journal stays inline by default; a slow effect cannot wedge the tick because completions are drained on later ticks; double execution is refused by lease conflict (HaltVeto); egress delivery stays closed until a redaction boundary exists; narrative/self surface in-flight and unknown outcomes

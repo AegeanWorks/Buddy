@@ -78,7 +78,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 
 	// History — folded facts, citing the records that produced them.
 	var journalSeqs, sleepSeqs, wakeSeqs, ignoredSeqs, tunedSeqs, truncSeqs []uint64
-	var commitSeqs, keptSeqs, brokenSeqs []uint64
+	var commitSeqs, keptSeqs, brokenSeqs, unknownOutSeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
 	const appliedJournalCap = 256
@@ -117,6 +117,8 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			keptSeqs = append(keptSeqs, r.Seq)
 		case core.CommitmentBroken:
 			brokenSeqs = append(brokenSeqs, r.Seq)
+		case core.OutcomeUnknown:
+			unknownOutSeqs = append(unknownOutSeqs, r.Seq)
 		}
 	}
 
@@ -173,6 +175,10 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		latest := commitAll[len(commitAll)-1]
 		add(fmt.Sprintf("I have made %d commitment(s): kept %d, broke %d; the latest is logged at seq %d.",
 			made, kept, broken, latest), latest)
+	}
+	if len(unknownOutSeqs) > 0 {
+		add(fmt.Sprintf("I surfaced %d unknown effect outcome(s) rather than guessing; the latest is logged at seq %d.",
+			len(unknownOutSeqs), unknownOutSeqs[len(unknownOutSeqs)-1]), unknownOutSeqs...)
 	}
 
 	// Present + forecast — from state, cited to the latest record.

@@ -123,7 +123,7 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12–36):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
+- **Hardening done (Runs 12–37):** max-sleep watchdog + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -155,9 +155,12 @@ Buddy/
   plus ParseMs enforcement (quarantine/HaltCaps), cold-ingest regex prefilter (~15x faster),
   and perf gates/benchmarks for Reduce/soak/fsync/cold-ingest/FromLog (Run 35; PERF.md),
   plus fuzz/property targets (reducer events, codec, store bytes, inbox bytes, corpsecheck
-  samples) and deterministic rotation/torn-tail chaos coverage (Run 36).
-- **Deferred by trigger (per plan):** async effect protocol (not triggered — only one inline
-  idempotent effect exists), LLM `think` (needs a model).
+  samples) and deterministic rotation/torn-tail chaos coverage (Run 36), and the B1 async
+  delivery protocol (delivery classes, EffectStarted/OutcomeUnknown, reserve leases with
+  boot reconcile, in-flight guard, crash-in-flight golden; Run 37).
+- **Deferred by trigger (per plan):** LLM `think` (needs a model); C-tier measured-need
+  items (C kernel, vectors, hierarchical states, persistent state, dreaming, social) and the
+  documented max-halt watchdog deviation are not triggered.
 
 ## Invariants (tested)
 

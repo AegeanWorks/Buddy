@@ -18,6 +18,14 @@ import (
 	"buddy/internal/shell/store"
 )
 
+type asyncCompletion struct {
+	req  core.EffectRequested
+	plan core.EffectPlanned
+	res  effect.Result
+}
+
+const asyncLeaseTTL = 2 * time.Minute
+
 type Runner struct {
 	cfg      config.Config
 	sess     *session.Session
@@ -29,6 +37,7 @@ type Runner struct {
 	last     time.Time
 	interval time.Duration
 	stalls   uint64
+	asyncCh  chan asyncCompletion
 
 	// Degradation ladder (shell-level, logged via BudgetTrip/Degraded/Recovered).
 	workBudget   time.Duration // 0 => use interval
@@ -49,6 +58,7 @@ func New(cfg config.Config, sess *session.Session, st *store.Store, world string
 		clk:      clk,
 		last:     now,
 		interval: 500 * time.Millisecond,
+		asyncCh:  make(chan asyncCompletion, 4),
 
 		// Restore the ladder rung from folded state so shell behavior and the
 		// reducer agree after a restart/resume (no split brain). Recovery timing
@@ -107,6 +117,11 @@ func (r *Runner) Tick(now time.Time) error {
 	r.degradeLevel = int(r.sess.St.DegLevel)
 	if r.sess.St.Mode == core.ModeHalt {
 		return fmt.Errorf("halted: waiting for resume")
+	}
+	// Deliver any completed async effect before the rest of the tick so its
+	// EffectDone (or failed+Halt) is folded as soon as it lands.
+	if err := r.drainAsync(now); err != nil {
+		return err
 	}
 	// Rotation first: archive the active segment and snapshot before the log cap
 	// check so a full segment is compacted instead of halting the organism.
@@ -190,50 +205,128 @@ func (r *Runner) Tick(now time.Time) error {
 		return r.halt(core.HaltEffects, "too many effects in one tick", now)
 	}
 	for _, req := range reqs {
-		if err := r.gov.Allow(req, now); err != nil {
-			return r.halt(core.HaltVeto, err.Error(), now)
+		if err := r.processRequest(req, now); err != nil {
+			return err
 		}
-		body := r.render(req, now)
-		plan, err := r.eff.Plan(req, body)
-		if err != nil {
-			reason := core.HaltAppend
-			if effect.IsDenied(err) {
-				reason = core.HaltVeto
-			}
-			return r.halt(reason, err.Error(), now)
-		}
-		// Log the plan BEFORE running (crash-safe recovery by hash).
-		planSt, planEm, _ := r.sess.Preview([]core.Event{plan})
-		if err := r.store.AppendGroup([]core.Event{plan}, planEm, true); err != nil {
-			return fmt.Errorf("append plan: %w", err)
-		}
-		r.sess.Commit(planSt)
-		res := r.eff.Run(req, plan, body)
-		done := core.EffectDone{ID: req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason}
-		if !res.OK {
-			// P2: a denied/failed live effect halts, never continues silently. The
-			// failure and the Halt are appended as ONE fsynced group so a crash
-			// between them cannot leave a failed organism awake. Policy/confinement
-			// denials are logged as HaltVeto; I/O failures as HaltAppend.
-			reason := core.HaltAppend
-			if res.Denied {
-				reason = core.HaltVeto
-			}
-			halt := core.Halted{Reason: reason}
-			nextSt, em2, _ := r.sess.Preview([]core.Event{done, halt})
-			if err := r.store.AppendGroup([]core.Event{done, halt}, em2, true); err != nil {
-				return fmt.Errorf("append failed effect + halt: %w", err)
-			}
-			r.sess.Commit(nextSt)
-			return fmt.Errorf("halted: effect failed (%s)", res.Reason)
-		}
-		nextSt, em2, _ := r.sess.Preview([]core.Event{done})
-		if err := r.store.AppendGroup([]core.Event{done}, em2, true); err != nil {
-			return fmt.Errorf("append done (effect ran): %w", err)
-		}
-		r.sess.Commit(nextSt)
 	}
 	return r.observeBudget(r.clk.Now().Sub(start), now)
+}
+
+// processRequest governs, plans, and executes one requested effect: inline
+// (trusted write-journal) or async (plan -> reserve lease -> EffectStarted ->
+// background run; the completion is drained on a later Tick).
+func (r *Runner) processRequest(req core.EffectRequested, now time.Time) error {
+	if err := r.gov.Allow(req, now); err != nil {
+		return r.halt(core.HaltVeto, err.Error(), now)
+	}
+	body := r.render(req, now)
+	plan, err := r.eff.Plan(req, body)
+	if err != nil {
+		reason := core.HaltAppend
+		if effect.IsDenied(err) {
+			reason = core.HaltVeto
+		}
+		return r.halt(reason, err.Error(), now)
+	}
+	// Log the plan BEFORE running (crash-safe recovery by hash).
+	planSt, planEm, _ := r.sess.Preview([]core.Event{plan})
+	if err := r.store.AppendGroup([]core.Event{plan}, planEm, true); err != nil {
+		return fmt.Errorf("append plan: %w", err)
+	}
+	r.sess.Commit(planSt)
+	if req.Delivery == core.DeliveryAsync {
+		return r.startAsync(req, plan, body, now)
+	}
+	res := r.eff.Run(req, plan, body)
+	done := core.EffectDone{ID: req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason}
+	if !res.OK {
+		// P2: a denied/failed live effect halts, never continues silently. The
+		// failure and the Halt are appended as ONE fsynced group so a crash
+		// between them cannot leave a failed organism awake. Policy/confinement
+		// denials are logged as HaltVeto; I/O failures as HaltAppend.
+		reason := core.HaltAppend
+		if res.Denied {
+			reason = core.HaltVeto
+		}
+		halt := core.Halted{Reason: reason}
+		nextSt, em2, _ := r.sess.Preview([]core.Event{done, halt})
+		if err := r.store.AppendGroup([]core.Event{done, halt}, em2, true); err != nil {
+			return fmt.Errorf("append failed effect + halt: %w", err)
+		}
+		r.sess.Commit(nextSt)
+		return fmt.Errorf("halted: effect failed (%s)", res.Reason)
+	}
+	nextSt, em2, _ := r.sess.Preview([]core.Event{done})
+	if err := r.store.AppendGroup([]core.Event{done}, em2, true); err != nil {
+		return fmt.Errorf("append done (effect ran): %w", err)
+	}
+	r.sess.Commit(nextSt)
+	return nil
+}
+
+// startAsync reserves the lease, logs EffectStarted, then runs the effect in a
+// goroutine whose result is delivered to Tick via drainAsync. A slow effect
+// therefore cannot wedge the tick loop.
+func (r *Runner) startAsync(req core.EffectRequested, plan core.EffectPlanned, body string, now time.Time) error {
+	stateDir := r.store.Dir()
+	if err := effect.ReserveLease(stateDir, req.ID, now, asyncLeaseTTL); err != nil {
+		return r.halt(core.HaltVeto, "reserve effect lease: "+err.Error(), now)
+	}
+	started := core.EffectStarted{ID: req.ID}
+	nextSt, em, _ := r.sess.Preview([]core.Event{started})
+	if err := r.store.AppendGroup([]core.Event{started}, em, true); err != nil {
+		_ = effect.ReleaseLease(stateDir, req.ID)
+		return fmt.Errorf("append effect started: %w", err)
+	}
+	r.sess.Commit(nextSt)
+	go func() {
+		res := r.eff.Run(req, plan, body)
+		r.asyncCh <- asyncCompletion{req: req, plan: plan, res: res}
+	}()
+	return nil
+}
+
+func (r *Runner) drainAsync(now time.Time) error {
+drain:
+	for {
+		select {
+		case c := <-r.asyncCh:
+			if err := r.finishAsync(c, now); err != nil {
+				return err
+			}
+		default:
+			break drain
+		}
+	}
+	return nil
+}
+
+func (r *Runner) finishAsync(c asyncCompletion, now time.Time) error {
+	res := c.res
+	done := core.EffectDone{ID: c.req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason}
+	stateDir := r.store.Dir()
+	if !res.OK {
+		reason := core.HaltAppend
+		if res.Denied {
+			reason = core.HaltVeto
+		}
+		halt := core.Halted{Reason: reason}
+		nextSt, em2, _ := r.sess.Preview([]core.Event{done, halt})
+		if err := r.store.AppendGroup([]core.Event{done, halt}, em2, true); err != nil {
+			return fmt.Errorf("append failed async effect + halt: %w", err)
+		}
+		r.sess.Commit(nextSt)
+		_ = effect.ReleaseLease(stateDir, c.req.ID)
+		return fmt.Errorf("halted: effect failed (%s)", res.Reason)
+	}
+	nextSt, em2, _ := r.sess.Preview([]core.Event{done})
+	if err := r.store.AppendGroup([]core.Event{done}, em2, true); err != nil {
+		return fmt.Errorf("append async done: %w", err)
+	}
+	r.sess.Commit(nextSt)
+	_ = effect.ReleaseLease(stateDir, c.req.ID)
+	_ = now
+	return nil
 }
 
 // maybeRotate archives the active log segment once it reaches the configured
@@ -243,6 +336,11 @@ func (r *Runner) Tick(now time.Time) error {
 // settled tick boundary (before sensing/effects), so no effect plan straddles it.
 func (r *Runner) maybeRotate() error {
 	if r.cfg.SnapshotRecords <= 0 {
+		return nil
+	}
+	// Never split an async effect's Planned/Started records across a snapshot
+	// boundary: rotate only at a settled point with no effect in flight.
+	if r.sess.St.ActiveEffectID != "" {
 		return nil
 	}
 	overRecords := r.store.Records() >= uint64(r.cfg.SnapshotRecords)
@@ -432,6 +530,8 @@ func reasonString(r core.HaltReason) string {
 		return "perceive"
 	case core.HaltEffects:
 		return "effects"
+	case core.HaltUnknown:
+		return "unknown"
 	default:
 		return "unknown"
 	}

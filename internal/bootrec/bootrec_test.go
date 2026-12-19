@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"buddy/internal/bootrec"
 	"buddy/internal/config"
@@ -143,6 +144,126 @@ func TestOrphanedEffectHaltsAndReplaysEqual(t *testing.T) {
 	replayed, _, _ := core.Reduce(cfg, core.NewState(), all)
 	if !reflect.DeepEqual(replayed, sess.St) {
 		t.Fatalf("live state differs from replay\n live=%+v\n replay=%+v", sess.St, replayed)
+	}
+}
+
+// Async crash-in-flight golden: Planned + EffectStarted + reserve lease with a
+// missing artifact must surface OutcomeUnknown + Halted{HaltUnknown}, clear the
+// stale lease, and replay-equal. A matching artifact recovers instead.
+func TestAsyncCrashInFlightGolden(t *testing.T) {
+	root := t.TempDir()
+	world := filepath.Join(root, "world")
+	if err := os.MkdirAll(filepath.Join(world, "journal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	body := "async journal body\n"
+	sum := sha256.Sum256([]byte(body))
+	hash := hex.EncodeToString(sum[:])
+	const id = "e-0000000000000a01"
+	planPath := filepath.Join(world, "journal", id+".md")
+	stPath := filepath.Join(root, "state", "events.log")
+
+	// Case 1: artifact missing, lease held -> OutcomeUnknown + HaltUnknown.
+	s, _, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{
+		core.Genesis{OrganismID: "buddy-async"},
+		core.EffectPlanned{ID: id, Type: "write-journal", Path: planPath, ContentHash: hash},
+		core.EffectStarted{ID: id},
+	}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if err := effect.ReserveLease(filepath.Join(root, "state"), id, time.Unix(1000, 0), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	s2, evs, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ := core.Reduce(cfg, core.NewState(), evs)
+	sess := session.New(cfg, state)
+	res, err := bootrec.Reconcile(sess, s2, evs, func(path, h string) (bool, bool) { return effect.ArtifactCheck(world, path, h) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+	if res.Unknown != 1 || res.Orphaned != 0 || res.Recovered != 0 {
+		t.Fatalf("expected 1 unknown, got recovered=%d orphaned=%d unknown=%d", res.Recovered, res.Orphaned, res.Unknown)
+	}
+	if sess.St.Mode != core.ModeHalt || sess.St.OutcomesUnknown != 1 || sess.St.ActiveEffectID != "" {
+		t.Fatalf("async unknown state: mode=%d outcomes_unknown=%d active=%q", sess.St.Mode, sess.St.OutcomesUnknown, sess.St.ActiveEffectID)
+	}
+	if effect.LeaseExists(filepath.Join(root, "state"), id) {
+		t.Fatal("stale lease must be cleared at boot reconciliation")
+	}
+	recs, err := store.ReadSequenced(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := make([]core.Event, 0, len(recs))
+	sawUnknown, sawHaltUnknown := false, false
+	for _, r := range recs {
+		all = append(all, r.Event)
+		if _, ok := r.Event.(core.OutcomeUnknown); ok {
+			sawUnknown = true
+		}
+		if h, ok := r.Event.(core.Halted); ok && h.Reason == core.HaltUnknown {
+			sawHaltUnknown = true
+		}
+	}
+	if !sawUnknown || !sawHaltUnknown {
+		t.Fatalf("log missing OutcomeUnknown (%v) or Halted{HaltUnknown} (%v)", sawUnknown, sawHaltUnknown)
+	}
+	replayed, _, _ := core.Reduce(cfg, core.NewState(), all)
+	if !reflect.DeepEqual(replayed, sess.St) {
+		t.Fatalf("live state differs from replay after async unknown\n live=%+v\n replay=%+v", sess.St, replayed)
+	}
+
+	// Case 2: artifact matches -> recovered EffectDone, no halt, lease cleared.
+	stateDir2 := filepath.Join(root, "state2")
+	stPath2 := filepath.Join(stateDir2, "events.log")
+	if err := os.WriteFile(planPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s3, _, err := store.Open(stPath2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s3.AppendGroup([]core.Event{
+		core.Genesis{OrganismID: "buddy-async-ok"},
+		core.EffectPlanned{ID: id, Type: "write-journal", Path: planPath, ContentHash: hash},
+		core.EffectStarted{ID: id},
+	}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s3.Close()
+	if err := effect.ReserveLease(stateDir2, id, time.Unix(1000, 0), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	s4, evs4, err := store.Open(stPath2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state4, _, _ := core.Reduce(cfg, core.NewState(), evs4)
+	sess4 := session.New(cfg, state4)
+	res4, err := bootrec.Reconcile(sess4, s4, evs4, func(path, h string) (bool, bool) { return effect.ArtifactCheck(world, path, h) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s4.Close()
+	if res4.Recovered != 1 || res4.Unknown != 0 || res4.Orphaned != 0 {
+		t.Fatalf("expected recovered async effect, got %+v", res4)
+	}
+	if sess4.St.Mode != core.ModeAwake || sess4.St.JournalCount != 1 || sess4.St.ActiveEffectID != "" || sess4.St.OutcomesUnknown != 0 {
+		t.Fatalf("async recovered state unexpected: mode=%d journals=%d active=%q unknown=%d",
+			sess4.St.Mode, sess4.St.JournalCount, sess4.St.ActiveEffectID, sess4.St.OutcomesUnknown)
+	}
+	if effect.LeaseExists(stateDir2, id) {
+		t.Fatal("lease must be cleared after recovered async effect")
 	}
 }
 

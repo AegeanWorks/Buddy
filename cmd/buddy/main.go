@@ -71,6 +71,18 @@ func bootOrphanError(res bootrec.Result) error {
 	if res.Denied {
 		reason = "veto"
 	}
+	n := res.Orphaned
+	label := "orphaned effect(s)"
+	if res.Unknown > 0 {
+		reason = "unknown outcome"
+		if res.Orphaned == 0 {
+			n = res.Unknown
+			label = "effect(s) with unknown outcome"
+		} else {
+			n = res.Orphaned + res.Unknown
+			label = "orphaned/unknown-outcome effect(s)"
+		}
+	}
 	parts := make([]string, 0, len(res.Orphans))
 	for _, o := range res.Orphans {
 		if o.Path != "" {
@@ -80,7 +92,7 @@ func bootOrphanError(res bootrec.Result) error {
 		}
 	}
 	return hinted(
-		fmt.Errorf("boot reconciliation halted the organism: %d orphaned effect(s): %s", res.Orphaned, strings.Join(parts, ", ")),
+		fmt.Errorf("boot reconciliation halted the organism: %d %s: %s", n, label, strings.Join(parts, ", ")),
 		fmt.Sprintf("investigate the missing/conflicting/denied journal artifact(s) first, then run `buddy resume` again (halt reason: %s)", reason),
 	)
 }
@@ -637,7 +649,7 @@ func doSimulate(args []string) error {
 		fmt.Fprintf(os.Stderr, "boot reconciliation recovered %d planned effect(s)\n", bootRes.Recovered)
 	}
 	if st.Mode == core.ModeHalt {
-		if bootRes.Orphaned > 0 {
+		if bootRes.Orphaned > 0 || bootRes.Unknown > 0 {
 			return bootOrphanError(bootRes)
 		}
 		return fmt.Errorf("organism is halted; run `buddy resume` before simulating")
@@ -725,7 +737,7 @@ func doRun(args []string) error {
 		fmt.Fprintf(os.Stderr, "boot reconciliation recovered %d planned effect(s)\n", bootRes.Recovered)
 	}
 	if st.Mode == core.ModeHalt {
-		if bootRes.Orphaned > 0 {
+		if bootRes.Orphaned > 0 || bootRes.Unknown > 0 {
 			return bootOrphanError(bootRes)
 		}
 		return fmt.Errorf("organism is halted; run `buddy resume` before running")
@@ -1005,7 +1017,7 @@ func doResume(args []string) error {
 	if bootRes.Recovered > 0 {
 		fmt.Fprintf(os.Stderr, "boot reconciliation recovered %d planned effect(s)\n", bootRes.Recovered)
 	}
-	if bootRes.Orphaned > 0 {
+	if bootRes.Orphaned > 0 || bootRes.Unknown > 0 {
 		// Boot reconciliation just created this halt in the same command; do not
 		// clear it silently. A second `buddy resume` (after investigating) clears
 		// the persisted halt normally.

@@ -32,6 +32,21 @@ const (
 	// HaltEffects: the reducer proposed more effects in one tick than
 	// maxReqsPerTick allows (a request-throughput cap, not input HaltCaps).
 	HaltEffects
+	// HaltUnknown: an effect was started but its outcome could not be verified
+	// (async/reserve-lease reconciliation); surfaced, never guessed.
+	HaltUnknown
+)
+
+// DeliveryClass names how an EffectRequested is delivered. InlineTrusted is the
+// v1 serial write-journal path; Async uses EffectStarted/OutcomeUnknown and
+// reserve-lease reconciliation; Egress is reserved for external effects (closed
+// and rejected until the egress redaction boundary exists).
+type DeliveryClass uint8
+
+const (
+	DeliveryInlineTrusted DeliveryClass = iota
+	DeliveryAsync
+	DeliveryEgress
 )
 
 // EffectReasonOrphaned marks an EffectDone synthesized by boot reconciliation for
@@ -135,6 +150,12 @@ type State struct {
 	CommitmentDeadlineS float64 `json:"commitment_deadline_s"`
 	CommitmentsKept     uint64  `json:"commitments_kept"`
 	CommitmentsBroken   uint64  `json:"commitments_broken"`
+
+	// Async effect delivery (B1): the one in-flight effect id (empty when no
+	// async effect is running; blocks new deliberate effects) and audit counters.
+	ActiveEffectID  string `json:"active_effect_id,omitempty"`
+	EffectsStarted  uint64 `json:"effects_started"`
+	OutcomesUnknown uint64 `json:"outcomes_unknown"`
 
 	Dead bool `json:"dead"`
 }

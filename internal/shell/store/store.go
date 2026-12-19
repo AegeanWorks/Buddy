@@ -358,6 +358,7 @@ func (s *Store) Close() error {
 }
 func (s *Store) LastSeq() uint64  { return s.lastSeq }
 func (s *Store) LastHash() string { return s.lastHash }
+func (s *Store) Dir() string      { return filepath.Dir(s.path) }
 func (s *Store) BaseSeq() uint64  { return s.baseSeq }
 func (s *Store) BaseHash() string { return s.baseHash }
 

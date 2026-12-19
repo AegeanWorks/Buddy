@@ -46,6 +46,20 @@ func TestRenderCommitments(t *testing.T) {
 	}
 }
 
+func TestRenderAsyncState(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-a"
+	st.ActiveEffectID = "e-0000000000000b01"
+	st.OutcomesUnknown = 1
+	out := selfmodel.Render(selfmodel.Describe(cfg, st, 7), cfg)
+	for _, want := range []string{"async effect e-0000000000000b01 in flight", "1 effect outcome(s) unverified"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestForecastAsleep(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

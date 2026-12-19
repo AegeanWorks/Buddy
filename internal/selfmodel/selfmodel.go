@@ -47,6 +47,10 @@ type Facts struct {
 	CommitmentActive  bool
 	CommitmentAction  core.Action
 	CommitmentTarget  string
+
+	ActiveEffectID  string
+	EffectsStarted  uint64
+	OutcomesUnknown uint64
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -94,6 +98,10 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		CommitmentActive:  st.CommitmentActive,
 		CommitmentAction:  st.CommitmentAction,
 		CommitmentTarget:  st.CommitmentTarget,
+
+		ActiveEffectID:  st.ActiveEffectID,
+		EffectsStarted:  st.EffectsStarted,
+		OutcomesUnknown: st.OutcomesUnknown,
 	}
 	return f
 }
@@ -137,6 +145,12 @@ func Render(f Facts, cfg config.Config) string {
 	if f.CommitmentActive {
 		fmt.Fprintf(&b, "  intent: committed to %s (%s)\n",
 			actionName(f.CommitmentAction), f.CommitmentTarget)
+	}
+	if f.ActiveEffectID != "" {
+		fmt.Fprintf(&b, "  busy:  async effect %s in flight\n", f.ActiveEffectID)
+	}
+	if f.OutcomesUnknown > 0 {
+		fmt.Fprintf(&b, "  unknown: %d effect outcome(s) unverified\n", f.OutcomesUnknown)
 	}
 	return b.String()
 }

@@ -33,9 +33,10 @@ type NovelIgnored struct {
 }
 
 type EffectRequested struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	KindName string `json:"kind"`
+	ID       string        `json:"id"`
+	Type     string        `json:"type"`
+	KindName string        `json:"kind"`
+	Delivery DeliveryClass `json:"delivery,omitempty"`
 }
 
 type EffectPlanned struct {
@@ -50,6 +51,21 @@ type EffectDone struct {
 	OK     bool   `json:"ok"`
 	Path   string `json:"path"`
 	Hash   string `json:"hash"`
+	Reason string `json:"reason"`
+}
+
+// EffectStarted marks the launch of an async effect (delivery class Async)
+// after its EffectPlanned record and reserve lease are durably in place.
+type EffectStarted struct {
+	ID string `json:"id"`
+}
+
+// OutcomeUnknown is surfaced when an async effect started (or held a reserve
+// lease) but boot reconciliation could not verify its artifact: never guessed,
+// folds to Halt like a failed effect.
+type OutcomeUnknown struct {
+	ID     string `json:"id"`
+	Path   string `json:"path,omitempty"`
 	Reason string `json:"reason"`
 }
 
@@ -185,7 +201,9 @@ func (Perceived) Kind() string         { return "Perceived" }
 func (NovelIgnored) Kind() string      { return "NovelIgnored" }
 func (EffectRequested) Kind() string   { return "EffectRequested" }
 func (EffectPlanned) Kind() string     { return "EffectPlanned" }
+func (EffectStarted) Kind() string     { return "EffectStarted" }
 func (EffectDone) Kind() string        { return "EffectDone" }
+func (OutcomeUnknown) Kind() string    { return "OutcomeUnknown" }
 func (Wake) Kind() string              { return "Wake" }
 func (Slept) Kind() string             { return "Slept" }
 func (Committed) Kind() string         { return "Committed" }

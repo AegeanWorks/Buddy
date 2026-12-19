@@ -63,6 +63,43 @@ func TestRecoverOrphansDeterministicOrder(t *testing.T) {
 	}
 }
 
+// A started (or leased) effect whose artifact cannot be verified surfaces as
+// OutcomeUnknown, never as a guessed failure or silent success.
+func TestRecoverStartedOrLeasedMissingIsUnknown(t *testing.T) {
+	events := []core.Event{
+		core.EffectPlanned{ID: "e1", Path: "/j/e1.md", ContentHash: "h1"},
+		core.EffectStarted{ID: "e1"},
+		core.EffectPlanned{ID: "e2", Path: "/j/e2.md", ContentHash: "h2"},
+	}
+	noMatch := func(string, string) (bool, bool) { return false, false }
+	leaseOnly := func(id string) bool { return id == "e2" }
+	r := boot.RecoverOrphansEx(events, noMatch, leaseOnly)
+	if !r.Unknown || len(r.Events) != 2 {
+		t.Fatalf("expected 2 unknown-outcome events, got %+v", r)
+	}
+	for _, e := range r.Events {
+		u, ok := e.(core.OutcomeUnknown)
+		if !ok || u.Reason != "outcome-unknown" {
+			t.Fatalf("expected OutcomeUnknown, got %+v", e)
+		}
+	}
+	if r.Events[0].(core.OutcomeUnknown).ID != "e1" || r.Events[1].(core.OutcomeUnknown).ID != "e2" {
+		t.Fatalf("unknown events not sorted deterministically: %+v", r.Events)
+	}
+
+	// Matching artifact still wins over started/lease: recovered OK.
+	match := func(path, hash string) (bool, bool) { return true, false }
+	okR := boot.RecoverOrphansEx(events, match, leaseOnly)
+	if okR.Unknown {
+		t.Fatalf("matching artifacts must be recovered, not unknown: %+v", okR)
+	}
+	for _, e := range okR.Events {
+		if d, ok := e.(core.EffectDone); !ok || !d.OK || d.Reason != "recovered" {
+			t.Fatalf("expected recovered EffectDone, got %+v", e)
+		}
+	}
+}
+
 // Recovered (OK) orphan records must precede orphaned failures so a recovered
 // journal is applied before a failure halts the organism.
 func TestRecoverOrphansOrdersOKBeforeFailures(t *testing.T) {

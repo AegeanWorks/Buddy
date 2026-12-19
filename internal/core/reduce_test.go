@@ -52,6 +52,8 @@ func TestReducerDelta(t *testing.T) {
 		{"EffectDone", nil, core.EffectDone{ID: "e1", OK: true, Hash: "jh1"}},
 		{"NovelIgnored", nil, core.NovelIgnored{Hash: "h", Salience: 0.1}},
 		{"EffectPlanned", nil, core.EffectPlanned{ID: "e", ContentHash: "c"}},
+		{"EffectStarted", nil, core.EffectStarted{ID: "e"}},
+		{"OutcomeUnknown", nil, core.OutcomeUnknown{ID: "e", Reason: "outcome-unknown"}},
 		{"Halted", nil, core.Halted{Reason: core.HaltVeto}},
 		{"Briefing", nil, core.Briefing{OrganismID: "b1"}},
 		{"ResumeNote", nil, core.ResumeNote{Ts: 1}},
