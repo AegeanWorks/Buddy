@@ -4,44 +4,32 @@
 // trivially testable.
 package drives
 
-import "math"
+import "buddy/internal/ckernel"
 
 // Step advances one awake tick.
 //
 //	energy += energyRate * dtSec * scale
 //	curiosity += curiosityRate * dtSec * scale
 //
-// both clamped to [0,1].
+// both clamped to [0,1]. The scalar math runs through the Tier-C ckernel (C
+// with cgo; pure-Go parity fallback when CGO_ENABLED=0).
 func StepAwake(energy, curiosity, dtSec, energyRate, curiosityRate, scale float64) (float64, float64) {
-	return clamp01(energy + energyRate*dtSec*scale), clamp01(curiosity + curiosityRate*dtSec*scale)
+	return ckernel.StepAwake(energy, curiosity, dtSec, energyRate, curiosityRate, scale)
 }
 
 // RestoreAsleep lowers energy by asleepRestorePerSec while asleep, clamped to [0,1].
 func RestoreAsleep(energy, dtSec, restorePerSec, scale float64) float64 {
-	return clamp01(energy - restorePerSec*dtSec*scale)
+	return ckernel.RestoreAsleep(energy, dtSec, restorePerSec, scale)
 }
 
 // DecayCuriosity applies the idle decay ("no novel item for a while") at a per-minute rate.
 // It is currently unused by the reducer (rise-and-satisfy model only); retained as
 // a pure helper in case decay is reintroduced.
 func DecayCuriosity(curiosity, dtSec, perMin float64) float64 {
-	return clamp01(curiosity - perMin*(dtSec/60.0))
+	return ckernel.DecayCuriosity(curiosity, dtSec, perMin)
 }
 
 // SatisfyCuriosity drops the deficit by amount on a novel item.
 func SatisfyCuriosity(curiosity, amount float64) float64 {
-	return clamp01(curiosity - amount)
-}
-
-func clamp01(v float64) float64 {
-	if math.IsNaN(v) {
-		return 0
-	}
-	if v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
+	return ckernel.SatisfyCuriosity(curiosity, amount)
 }

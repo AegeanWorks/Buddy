@@ -1,17 +1,14 @@
 {
   "active_task": {
-    "active_phase": 5,
-    "completed_at": 1797662714.06721,
-    "completed_head": "9f40a97995182f02d425b836ef5af6ba623cb894",
-    "completed_tree": "0f921e9c3134fb63caad4f9491914310414fb0b9",
+    "active_phase": 4,
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797669901.39601,
+    "lease_until": 1797670514.92371,
     "owner": "t3:ctier",
     "started_by": "t3:ctier",
-    "status": "completed",
-    "task_id": "buddy-c-tier-hierarchy-2026-12-18",
-    "updated_at": 1797662701.39601,
+    "status": "in_progress",
+    "task_id": "buddy-c-tier-ckernel-2026-12-18",
+    "updated_at": 1797663314.92371,
     "workspaces": [
       {
         "name": "buddy",
@@ -20,65 +17,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "t3:fuzz",
-      "description": "[1/1] Go fuzz/property targets and deterministic rotation/torn-tail chaos test (no production changes)",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Arbitrary event streams, codec payloads, log bytes, inbox bytes and samples are all panic/invariant checked; a seeded chaos walk exercises appends/rotations/pruning/torn tails/reopens and asserts exact state recovery and contiguous retained chains.",
-        "mitigation": "Bounded input sizes and caps; deterministic PRNG; validated against existing invariants; full gates re-run",
-        "risks": "contract: tests only; dependency: stdlib math/rand/testing.F; concurrency: none; state: fuzz seeds run normal go test, chaos trimmed to 0.39s within integration budget.",
-        "why": "Plan §6 B-tier required property/fuzz and chaos coverage; the previous suite had deterministic goldens/invariants but no arbitrary-input fuzz or randomized recovery walk."
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "a7ec1e3f6be6131ac86db07fbd9011dacb2f0684cff1b758f9e0f2b281052106",
-      "status": "in_progress",
-      "task_id": "buddy-fuzz-chaos-2026-12-18",
-      "timestamp": 1797639142.58328,
-      "timestamp_str": "2026-12-19 03:12:22",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:fuzz",
-      "description": "[1/1] Implemented 5 fuzz targets + chaos walk + LAB Run 36/README updates",
-      "files_affected": [],
-      "phase": "phase 3",
-      "phase_num": 3,
-      "status": "in_progress",
-      "task_id": "buddy-fuzz-chaos-2026-12-18",
-      "timestamp": 1797639142.79697,
-      "timestamp_str": "2026-12-19 03:12:22",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
-    {
-      "agent": "t3:fuzz",
-      "checklists": "passed",
-      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-fuzz-chaos-2026-12-18",
-      "timestamp": 1797639150.1446,
-      "timestamp_str": "2026-12-19 03:12:30",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
     {
       "agent": "t3:fuzz",
       "delivery": {
@@ -399,6 +337,65 @@
       "task_id": "buddy-c-tier-hierarchy-2026-12-18",
       "timestamp": 1797662714.06721,
       "timestamp_str": "2026-12-19 09:45:14"
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] C-tier C kernel: native scalar math kernel.c with cgo backend + pure-Go parity fallback, wired into drives/attention",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Native C implementation of all scalar math with exact parity fallback; drives/attention now delegate to it; differential 1e-12 parity grid covers NaN/Inf/out-of-range; no config/state/log changes.",
+        "mitigation": "Exact Go reference parity tests under both backends (CGO_ENABLED=1 and 0); purity/no-core helper gates pass; PERF.md before/after recorded; full gates re-run",
+        "risks": "contract: new ckernel package + build-tag split (cgo/!cgo), drives/attention imports; dependency: C compiler when cgo enabled, none for pure fallback; concurrency: pure scalar; state: none; perf: cgo overhead measured and logged (~283-349ns idle tick, ~62.8ms soak, still under budgets).",
+        "why": "Plan C lists a C kernel; drives/attention pure scalar math is a clean candidate and MinGW gcc is available while CGO_ENABLED=0 portability must remain."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "20ed72fac1316ac8519051eae724fd5f25695418ba3bff4cb3512e0c2245f8ee",
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-ckernel-2026-12-18",
+      "timestamp": 1797663288.23776,
+      "timestamp_str": "2026-12-19 09:54:48",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "description": "[1/1] Implemented ckernel C/Go backends, drives/attention delegation, parity tests, PERF/LAB Run 41/README/ADR-020",
+      "files_affected": [],
+      "phase": "phase 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-ckernel-2026-12-18",
+      "timestamp": 1797663288.64263,
+      "timestamp_str": "2026-12-19 09:54:48",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
+    },
+    {
+      "agent": "t3:ctier",
+      "checklists": "passed",
+      "description": "[1/1] Phase 4 gates passed: aikit check buddy --allow-dirty 5/5 (hygiene, guidelines, secrets, test, vet)",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "buddy-c-tier-ckernel-2026-12-18",
+      "timestamp": 1797663314.92371,
+      "timestamp_str": "2026-12-19 09:55:14",
+      "workspaces": [
+        {
+          "name": "buddy",
+          "path": "projects/Buddy"
+        }
+      ]
     }
   ],
   "version": 1

@@ -58,6 +58,23 @@ emitted events and journal effects included): **~15.6 ms**, ticks=172800,
 journals=451, sleeps=696; all bounded collections remain at their caps (gate
 < 2 s).
 
+### C kernel cgo overhead (Run 41)
+
+Drives/attention scalar math now goes through the Tier-C C kernel when cgo is
+enabled (pure-Go fallback with `CGO_ENABLED=0`). At these call rates the cgo
+bridge costs more than the scalar math itself; recorded honestly:
+
+| Metric | Go kernel before (Run 35) | C kernel via cgo (Run 41) |
+|---|---|---|
+| `BenchmarkReduceIdleTick` | 71.7–73.0 ns/op, 0 B/op, 0 allocs/op | 282.5 / 288.8 / 349.2 ns/op, 32 B/op, 2 allocs/op |
+| `TestSoak24hVirtualDay` (172,800 ticks) | ~15.6 ms | ~62.8 ms |
+
+Both remain far inside the budgets (idle compute median gate <1 ms; soak gate
+<2 s). `CGO_ENABLED=0` uses `ckernel_pure.go` (the original Go formulas, same
+parity tests). The C kernel is a Tier-C portability/parity core, not a speed
+win at per-tick call counts; batching would require a tick-level C entrypoint
+(recorded as a future optimization).
+
 ## AppendGroup + fsync (Run 35)
 
 `BenchmarkAppendGroupFsync` (one record per fsynced group, temp SSD):

@@ -1100,3 +1100,31 @@ mode with a composite/leaf life-stage tree folded into state.
 - **C-tier remaining:** social, broader persistent-state semantics, and the C
   kernel (needs a C toolchain and measured need). LLM `think` remains deferred
   by request.
+
+## Run 41 - C-tier C kernel (native scalar math with Go parity fallback)
+
+Fourth C-tier slice: the pure hot math (drives/attention) now has a native C
+implementation, selectable at build time, with exact parity guarantees.
+
+- **C kernel (`internal/ckernel/kernel.c` + `kernel.h`):** allocation-free scalar
+  math mirroring the Go formulas: `buddy_clamp01` (NaN -> 0), `buddy_step_awake`,
+  `buddy_restore_asleep`, `buddy_decay_curiosity`, `buddy_satisfy_curiosity`,
+  `buddy_salience`, `buddy_mismatch` (`fabs`), `buddy_seenness` (`exp`),
+  `buddy_novelty`. No I/O, no state, no allocation.
+- **Go integration:** `ckernel_cgo.go` (`//go:build cgo`) calls the C functions;
+  `ckernel_pure.go` (`//go:build !cgo`) provides the original pure-Go formulas for
+  `CGO_ENABLED=0`; `Backend()` reports `cgo` or `pure`. `drives` and `attention`
+  helpers now delegate to `ckernel` (imports remain one-way and pass the core
+  purity/no-core-helper gates; no config/state/log changes, ConfigHash unchanged).
+- **Differential parity tests:** `TestKernelMatchesGoReference` runs a
+  boundary-heavy grid (negative, zero, 0.2/0.5/0.8, 1, >1, NaN, +/-Inf) across
+  every kernel function and compares against reference Go formulas within 1e-12;
+  verified with cgo backend (`gcc` MinGW 16.2.0) and again with `CGO_ENABLED=0`
+  (backend = pure).
+- **Perf logged (PERF.md):** cgo bridge overhead raises idle Reduce from ~72
+  ns/0 allocs to ~283–349 ns/32 B/2 allocs and 24h virtual soak from ~15.6 ms to
+  ~62.8 ms; both remain far inside budgets. The C kernel is a Tier-C
+  portability/parity kernel, not a per-call speed win; batching is recorded as a
+  future optimization.
+- **C-tier remaining:** social and broader persistent-state semantics. LLM
+  `think` remains deferred by request.

@@ -16,14 +16,14 @@ contract, a dependency, a data format or the architecture; IDs are consecutive a
 
 ## ADR Index (generated)
 
-19 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
+20 decisions by subject; search the register for a number. Regenerate with `aikit update-kb`.
 
 Entries are listed under every subject their title names, so a number can appear more than once.
 
 - **gates** (2): 11, 15
 - **git** (2): 5, 12
 - **ledger** (1): 8
-- **other** (8): 3, 6, 7, 10, 13, 14, 16, 17
+- **other** (9): 3, 6, 7, 10, 13, 14, 16, 17, 20
 - **projects** (1): 18
 - **security** (1): 4
 - **state** (5): 1, 2, 9, 12, 19
@@ -162,3 +162,10 @@ Entries are listed under every subject their title names, so a number can appear
 - **Context**: Plan C lists hierarchical states; the flat Mode machine preserved v1 semantics but had no composite/leaf structure, ancestor-inherited transitions, or entry/exit semantics
 - **Decision**: add pure `internal/hierarchy` (ordered first-match, nearest-ancestor bubbling, composite-target entry to initial leaf, validated parent trees with no cycles/missing initials/duplicate rules, Path/IsA/Exited/Entered); add folded `State.Stage` leaf over `organism -> alive{awake{exploring,attending}, asleep{resting,dreaming}} | halted{waiting} | dead`, advanced per folded event and reconciled with Mode/Dead truth so direct mode changes land in the right composite initial; surface stage in `buddy self` and status JSON
 - **Consequences**: stage is replay-stable/snapshot-safe and cannot diverge from Mode/Dead; existing flat machine tests and liveness/goldens stay unchanged; ConfigHash unchanged; remaining C-tier (social, broader persistent state, C kernel) and LLM think stay deferred
+
+### ADR-020: Native C scalar kernel with pure-Go parity fallback
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: Plan C lists a C kernel; the drives/attention formulas are pure scalar math with no I/O, and the environment has MinGW gcc (CGO_ENABLED=1), while portability without a C compiler is required
+- **Decision**: add `internal/ckernel` with allocation-free `kernel.c`/`kernel.h` implementing clamp/step/restore/decay/satisfy/salience/mismatch/seenness/novelty; `ckernel_cgo.go` (`//go:build cgo`) calls C, `ckernel_pure.go` (`//go:build !cgo`) keeps the Go formulas, `Backend()` reports the choice; drives and attention delegate to ckernel; differential parity test covers NaN/Inf/out-of-range grid against Go reference formulas
+- **Consequences**: cgo builds exercise the native kernel and `CGO_ENABLED=0` builds stay pure Go with identical results; ConfigHash/log/state unchanged; cgo call overhead (~283–349 ns idle tick, ~62.8 ms 24h soak) is recorded honestly in PERF.md and still well under budgets; C-tier social and broader persistent state plus LLM think stay deferred
