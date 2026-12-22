@@ -1,12 +1,15 @@
 {
   "active_task": {
-    "active_phase": 4,
+    "active_phase": 5,
+    "completed_at": 1797928046.572,
+    "completed_head": "b94542ca63876fd4969b28b7ef291b8e4d747af2",
+    "completed_tree": "1a3f535caa231876408e56303825827b7c8430eb",
     "continuations": [],
     "last_phase": "phase 4",
     "lease_until": 1797932085.65916,
     "owner": "commandcode:t3",
     "started_by": "commandcode:t3",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "buddy-llm-action-loop-2026-12-22",
     "updated_at": 1797924885.65916,
     "workspaces": [
@@ -17,100 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "commandcode:t3",
-      "checklists": "passed",
-      "description": "[4/5] Loop 8 subagent review fixes: lock trash embedded-timestamp aging, bounded corrupt-lock replacement wait, deterministic grace tests, corpse-check trailing-Resume marker, health comment clarity, and sandbox suite strengthening (trimpath, inbox oracle, confinement checks, exact recovery, LLM failure/recovery); ADR-048/Run 69; build/vet/test/race/sandbox/gates green; uncommitted.",
-      "files_affected": [
-        ".aikit/codebase_map.md",
-        ".aikit/decisions.md",
-        ".aikit/task_ledger.json",
-        ".aikit/task_ledger_archive.jsonl",
-        "LAB.md",
-        "PERF.md",
-        "README.md",
-        "cmd/buddy/main.go",
-        "internal/attention/attention_test.go",
-        "internal/boot/boot.go",
-        "internal/boot/boot_test.go",
-        "internal/bootrec/bootrec.go",
-        "internal/bootrec/bootrec_test.go",
-        "internal/ckernel/ckernel_ref.go",
-        "internal/ckernel/ckernel_test.go",
-        "internal/ckernel/kernel.c",
-        "internal/ckernel/parity_internal_test.go",
-        "internal/ckernel/pure_gate_test.go",
-        "internal/core/async_test.go",
-        "internal/core/commitment_test.go",
-        "internal/core/operator.go",
-        "internal/core/predict.go",
-        "internal/core/predict_test.go",
-        "internal/core/reduce.go",
-        "internal/corpsecheck/corpsecheck.go",
-        "internal/corpsecheck/corpsecheck_test.go",
-        "internal/corpsecheck/fromlog_test.go",
-        "internal/corpsecheck/periodic.go",
-        "internal/corpsecheck/periodic_test.go",
-        "internal/corpsecheck/sim.go",
-        "internal/corpsecheck/stats_test.go",
-        "internal/drives/drives_test.go",
-        "internal/health/health.go",
-        "internal/health/health_test.go",
-        "internal/narrative/narrative.go",
-        "internal/narrative/narrative_test.go",
-        "internal/retrieval/retrieval_test.go",
-        "internal/run/degradation_test.go",
-        "internal/run/runner.go",
-        "internal/run/think_hardening_internal_test.go",
-        "internal/session/session.go",
-        "internal/shell/nooverwrite/move.go",
-        "internal/shell/perceive/perceive.go",
-        "internal/shell/perceive/redact.go",
-        "internal/shell/store/lock.go",
-        "internal/shell/store/lock_restore_test.go",
-        "internal/shell/store/snapshot.go",
-        "internal/shell/think/client.go",
-        "internal/shell/think/parse.go",
-        "internal/shell/think/prompt.go",
-        "internal/shell/think/think_test.go",
-        "internal/vectors/vectors.go",
-        "internal/vectors/vectors_test.go",
-        "cmd/buddy/cli_unicode_test.go",
-        "internal/core/operator_unicode_test.go",
-        "internal/run/free_review_internal_test.go",
-        "internal/run/stall_internal_test.go",
-        "internal/run/think_retry_internal_test.go",
-        "internal/shell/nooverwrite/move_internal_test.go",
-        "internal/shell/perceive/quarantine_internal_test.go",
-        "internal/shell/perceive/redact_pgp_test.go",
-        "internal/shell/perceive/redact_quote_test.go",
-        "internal/shell/perceive/redact_unicode_test.go",
-        "internal/shell/store/lock_grace_internal_test.go",
-        "internal/shell/think/parse_strict_test.go",
-        "internal/shell/think/prompt_unicode_test.go",
-        "sandbox/sandbox_test.go",
-        "sandbox/"
-      ],
-      "handoff": {
-        "evidence": "go build/vet/test plus targeted race plus sandbox trimpath/race 7/7 plus 5/5 aikit check buddy --allow-dirty passed",
-        "next": "commit and push only when delivery is authorized and run the manual sandbox with go test -tags sandbox ./sandbox -count=1 -v",
-        "open": "commit and push not authorized and lock rename/restore third-contender residual tracked in ADR-048",
-        "state": "working tree uncommitted with loop-7, sandbox, and loop-8 changes"
-      },
-      "head": "038bf76cca19a3817199e598f973275998bf9ee4",
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "buddy-audit-fixes-2026-12-20",
-      "timestamp": 1797789806.70397,
-      "timestamp_str": "2026-12-20 21:03:26",
-      "workspaces": [
-        {
-          "name": "buddy",
-          "path": "projects/Buddy"
-        }
-      ]
-    },
     {
       "agent": "commandcode:t3",
       "description": "Task 'buddy-audit-fixes-2026-12-20' abandoned: Superseded by user-approved opt-in minimal habitat world feature",
@@ -1924,6 +1833,33 @@
           "path": "projects/Buddy"
         }
       ]
+    },
+    {
+      "agent": "commandcode:t3",
+      "delivery": {
+        "forced": false,
+        "ignore_reason": "reviewer-created stray artifacts (empty files, 15.7 MB PE, probe Go file) were inspected, recorded in the checkpoint and intentionally left untracked and uncommitted",
+        "ignored": [
+          "$null",
+          "%TMPBIN%",
+          "0",
+          "0'",
+          "1600",
+          "440",
+          "_tmp_probe.go"
+        ],
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'buddy-llm-action-loop-2026-12-22' completed successfully.",
+      "head": "b94542ca63876fd4969b28b7ef291b8e4d747af2",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "buddy-llm-action-loop-2026-12-22",
+      "timestamp": 1797928046.572,
+      "timestamp_str": "2026-12-22 11:27:26"
     }
   ],
   "version": 1
