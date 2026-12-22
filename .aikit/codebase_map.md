@@ -15,7 +15,7 @@
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`0` module(s))
-- **Not indexed by this map**: cpp (`2` file(s)), go (`229` file(s))
+- **Not indexed by this map**: cpp (`2` file(s)), go (`228` file(s))
 
 > Only the languages listed under Indexed are catalogued. A language above is reported as not indexed, never as verified by this map.
 
