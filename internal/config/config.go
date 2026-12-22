@@ -77,6 +77,20 @@ type Config struct {
 	LLMThinkEveryS float64 `json:"llm_think_every_s,omitempty"` // awake seconds between requests
 	LLMTimeoutMs   int     `json:"llm_timeout_ms,omitempty"`
 	LLMAllowRemote bool    `json:"llm_allow_remote,omitempty"`
+	// LLMActionLoop lets persisted ThinkCompleted advice choose among the closed
+	// action set on a later quiet awake Tick (ADR-059). Requires LLMEnabled;
+	// false keeps the think organ strictly advisory. omitempty preserves the
+	// default ConfigHash.
+	LLMActionLoop bool `json:"llm_action_loop,omitempty"`
+
+	// Optional minimal deterministic habitat world (two places, hunger,
+	// forage/eat loop). omitempty retains the default ConfigHash when disabled.
+	HabitatEnabled bool `json:"habitat_enabled,omitempty"`
+
+	// Optional external world adapter. "" disables it (omitempty retains the
+	// default ConfigHash); "workspace" enables the confined file-backed
+	// workspace protocol under world/workspace/.
+	WorldAdapter string `json:"world_adapter,omitempty"`
 }
 
 const (
@@ -86,6 +100,9 @@ const (
 	maxLLMThinkEveryS     = 86400.0
 	minLLMTimeoutMs       = 100
 	maxLLMTimeoutMs       = 60000
+	// WorldAdapterWorkspace selects the confined file-backed workspace
+	// adapter (world/workspace/{inbox,requests,results,quarantine}).
+	WorldAdapterWorkspace = "workspace"
 )
 
 func Default() Config {
@@ -231,7 +248,13 @@ func (c Config) Validate() error {
 		return fmt.Errorf("limits invalid: parse_ms=%d (0..%d) effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",
 			c.ParseMs, maxParseMs, c.EffectsPerMin, c.TickCapPerSec, c.SeedNotes)
 	}
+	if c.WorldAdapter != "" && c.WorldAdapter != WorldAdapterWorkspace {
+		return fmt.Errorf("world_adapter %q is not supported (supported: %q; empty disables)", c.WorldAdapter, WorldAdapterWorkspace)
+	}
 	if !c.LLMEnabled {
+		if c.LLMActionLoop {
+			return fmt.Errorf("llm_action_loop requires llm_enabled=true")
+		}
 		if c.LLMThinkEveryS != 0 || c.LLMTimeoutMs != 0 || c.LLMAllowRemote {
 			return fmt.Errorf("LLM fields must be zero/false when llm_enabled=false")
 		}

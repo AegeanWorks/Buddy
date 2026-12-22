@@ -9,6 +9,7 @@ import (
 	"buddy/internal/attention"
 	"buddy/internal/config"
 	"buddy/internal/drives"
+	"buddy/internal/habitat"
 	"buddy/internal/machine"
 )
 
@@ -19,10 +20,43 @@ const (
 	curiositySetpoint   = 0.0
 	noveltyHalfLifeS    = 3600.0
 	curiositySatisfyAmt = 0.3
+	// Workspace result feedback: matched success mildly satisfies curiosity,
+	// matched failure mildly frustrates it (raises inspection drive). Both are
+	// bounded and deterministic so replay matches live behavior.
+	worldResultSatisfyAmt = 0.1
+	worldFailureCuriosity = 0.05
 )
+
+func validCommitted(e Committed) bool {
+	if math.IsNaN(e.DeadlineS) || math.IsInf(e.DeadlineS, 0) || e.DeadlineS < 0 {
+		return false
+	}
+	switch e.Action {
+	case ActionNoticed:
+		return e.Target != ""
+	case ActionSelf:
+		return e.Target == "self"
+	default:
+		return false
+	}
+}
 
 func isLogOnlyKind(kind string) bool {
 	return kind == "EffectRequested" || kind == "PredictionChecked"
+}
+
+// validPolicyDecision checks a PolicyDecision record before it may fold into
+// LLMState: closed think id / proposal / action / reason, and consistent
+// applied flags. Invalid records are state no-ops.
+func validPolicyDecision(e PolicyDecision) bool {
+	if !ValidThinkID(e.ThinkID) || !ValidLLMRecommendation(e.Proposal) ||
+		!ValidPolicyAction(e.Action) || !ValidPolicyReason(e.Reason) {
+		return false
+	}
+	if e.Applied {
+		return e.Reason == PolicyReasonOK && e.Action != "" && e.Action != LLMRecommendationAbstain
+	}
+	return e.Action == ""
 }
 
 // modeNext routes every Mode transition through the explicit ordered table in
@@ -45,10 +79,10 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		if cloned {
 			return
 		}
-		// Clone ONLY the aliasable collections from the original state and attach
-		// them to the current s, preserving scalar mutations made earlier in the
-		// batch (Genesis ids, tick counters, planned, ...).
-		c := st.Clone()
+		// Clone ONLY the aliasable collections from the current state and attach
+		// them to s, preserving scalar mutations made earlier in the batch
+		// (Genesis ids, tick counters, planned, ...).
+		c := s.Clone()
 		s.Seen, s.SeenOrder = c.Seen, c.SeenOrder
 		s.AppliedIDs, s.AppliedOrder = c.AppliedIDs, c.AppliedOrder
 		s.JournalRefs = c.JournalRefs
@@ -57,6 +91,8 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		s.Peers = c.Peers
 		s.Memories = c.Memories
 		s.LLM = c.LLM
+		s.Habitat = c.Habitat
+		s.World = c.World
 		cloned = true
 	}
 	ensureLLM := func() *LLMState {
@@ -68,19 +104,33 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 	}
 	var emitted []Event
 	var effects []EffectRequested
-	commitmentResolved := false
-
 	emit := func(e Event) { emitted = append(emitted, e) }
+	commitmentResolved := false
 	resolveCommitment := func(reason string) {
 		if s.CommitmentActive && !commitmentResolved {
-			emit(CommitmentBroken{Action: s.CommitmentAction, Target: s.CommitmentTarget, Reason: reason})
+			action, target := s.CommitmentAction, s.CommitmentTarget
+			s.CommitmentActive = false
+			s.CommitmentAction = ActionIdle
+			s.CommitmentTarget = ""
+			s.CommitmentDeadlineS = 0
+			s.CommitmentsBroken++
 			commitmentResolved = true
+			emit(CommitmentBroken{Action: action, Target: target, Reason: reason})
 		}
 	}
 	halt := func(reason string) {
 		resolveCommitment(reason)
 		if s.LLM != nil && s.LLM.Pending {
 			ensureClone()
+		}
+		if s.PendingSource == WorldSourceWorkspace && s.PendingNotice != "" && ValidTaskHash(s.PendingNotice) {
+			// An undelivered addressed workspace task is re-queued instead of
+			// dropped when the organism halts before deliberating it.
+			ensureClone()
+			if s.World == nil {
+				s.World = &WorldState{}
+			}
+			s.enqueueWorkspaceTask(s.PendingNotice, true)
 		}
 		s.enterHalt()
 	}
@@ -92,12 +142,41 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 	// the batch when no Tick follows). Items that are not picked are emitted as
 	// NovelIgnored (visible, never silently dropped).
 	type noticeCandidate struct {
-		hash string
-		sal  float64
-		from string
+		hash   string
+		sal    float64
+		from   string
+		source string
 	}
 	var noticed []noticeCandidate
+	promoteQueued := func() bool {
+		if s.Mode == ModeHalt || s.Dead || s.PendingNotice != "" || cfg.WorldAdapter != config.WorldAdapterWorkspace {
+			return false
+		}
+		if s.World == nil || len(s.World.Queued) == 0 {
+			return false
+		}
+		ensureClone()
+		hash := s.World.Queued[0]
+		copy(s.World.Queued, s.World.Queued[1:])
+		s.World.Queued = s.World.Queued[:len(s.World.Queued)-1]
+		s.PendingNotice = hash
+		s.PendingFrom = ""
+		s.PendingSource = WorldSourceWorkspace
+		s.LastNoticed = hash
+		supersedeCommitment()
+		emit(Committed{Action: ActionNoticed, Target: hash, DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
+		return true
+	}
 	applyTopNotice := func() {
+		// Addressed workspace tasks get the notice slot first (oldest queued),
+		// so a pending notice or same-batch inbox item cannot silently drop them.
+		if promoteQueued() {
+			for _, c := range noticed {
+				emit(NovelIgnored{Hash: c.hash, Salience: c.sal})
+			}
+			noticed = noticed[:0]
+			return
+		}
 		if len(noticed) == 0 {
 			return
 		}
@@ -115,6 +194,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		if s.PendingNotice == "" {
 			s.PendingNotice = pick.hash
 			s.PendingFrom = pick.from
+			s.PendingSource = pick.source
 			s.LastNoticed = pick.hash
 			for _, c := range noticed[1:] {
 				emit(NovelIgnored{Hash: c.hash, Salience: c.sal})
@@ -134,7 +214,30 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		noticed = noticed[:0]
 	}
 
-	for _, ev := range evs {
+	lastTickIdx := -1
+	for i, ev := range evs {
+		if _, ok := ev.(Tick); ok {
+			lastTickIdx = i
+		}
+	}
+	habitatDecisionIdx := -1
+	policyBodyDeferred := false
+	bodyDecisionRan := false
+	// policyConsumedLocal tracks a think id whose PolicyDecision was emitted
+	// earlier in this batch (folded only in the emitted pass), so multi-Tick
+	// batches cannot consume the same advice twice. LLMState policy counters are
+	// folded from the PolicyDecision event itself, keeping full-log replay
+	// independent of batch boundaries.
+	policyConsumedLocal := ""
+	insertEmitted := func(idx int, ev Event) {
+		if idx < 0 || idx > len(emitted) {
+			idx = len(emitted)
+		}
+		emitted = append(emitted, nil)
+		copy(emitted[idx+1:], emitted[idx:])
+		emitted[idx] = ev
+	}
+	for i, ev := range evs {
 		switch e := ev.(type) {
 		case Genesis:
 			if s.OrganismID == "" {
@@ -143,6 +246,10 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			if s.SoftIdentity == "" {
 				s.SoftIdentity = e.SoftIdentity
 			}
+			if cfg.HabitatEnabled && s.Habitat == nil {
+				h := habitat.New()
+				s.Habitat = &h
+			}
 
 		case Perceived:
 			if s.Mode == ModeHalt {
@@ -150,10 +257,14 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// perceived after a halt can claim a notice or touch counters.
 				break
 			}
+			if e.Hash == "" {
+				break
+			}
 			if e.Classification == "sensitive_unclassified" {
 				s.SensitiveIngest++
 			}
 			from := ""
+			source := ""
 			if e.Source == "social" {
 				// Social interaction record: only sanitized peer metadata and counts
 				// persist; message text/preview never enters the log or state (P9).
@@ -163,6 +274,10 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.LastPeer = from
 				s.LastPeerHash = e.Hash
 				s.recordPeerReceived(from, s.TickCount)
+			} else if e.Source == WorldSourceWorkspace {
+				// Workspace adapter task: addressed stimulus, untrusted content; only
+				// its hash identifies it.
+				source = WorldSourceWorkspace
 			}
 			if e.IsNovel {
 				ensureClone() // Seen/SeenOrder are mutated below based on seenBefore
@@ -206,8 +321,24 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// threshold, and must not overwrite LastNoticed. Salient new items are
 				// candidates for topItem; the argmax novelty (tie -> oldest) is chosen
 				// at the Tick, not the last one seen.
-				if !seenBefore && sal >= s.noticeThreshold(cfg) {
-					noticed = append(noticed, noticeCandidate{hash: e.Hash, sal: sal, from: from})
+				//
+				// Addressed workspace tasks bypass the salience threshold when the
+				// adapter is enabled: a task handed to the organism must be answered
+				// even when its ambient curiosity drive is momentarily satisfied. They
+				// enter the bounded addressed queue (promoted oldest-first when the
+				// notice slot is free) rather than the ambient candidate list, so a
+				// pending notice or same-batch inbox item cannot drop them; queue
+				// overflow is still visible as NovelIgnored.
+				addressed := source == WorldSourceWorkspace && cfg.WorldAdapter == config.WorldAdapterWorkspace
+				if !seenBefore && addressed && ValidTaskHash(e.Hash) {
+					if s.World == nil {
+						s.World = &WorldState{}
+					}
+					if !s.enqueueWorkspaceTask(e.Hash, false) {
+						emit(NovelIgnored{Hash: e.Hash, Salience: sal})
+					}
+				} else if !seenBefore && (addressed || sal >= s.noticeThreshold(cfg)) {
+					noticed = append(noticed, noticeCandidate{hash: e.Hash, sal: sal, from: from, source: source})
 				} else {
 					emit(NovelIgnored{Hash: e.Hash, Salience: sal})
 				}
@@ -220,6 +351,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.Planned++
 
 		case EffectStarted:
+			if e.ID == "" || s.ActiveEffectID != "" {
+				break
+			}
 			s.EffectsStarted++
 			s.ActiveEffectID = e.ID
 
@@ -261,7 +395,31 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				halt("effect-failed")
 			}
 			if e.OK {
-				if e.Type == "write-message" {
+				if e.Type == WorldEffectRequest {
+					// World request artifact written: track the bounded outstanding
+					// request so a later matched WorldResult can fold its outcome. It is
+					// not a journal effect (JournalRefs/JournalCount unaffected).
+					if s.World == nil {
+						s.World = &WorldState{}
+					}
+					s.World.Submitted++
+					if ValidEffectID(e.ID) && ValidTaskHash(e.TaskHash) {
+						dup := false
+						for _, p := range s.World.Pending {
+							if p.ID == e.ID {
+								dup = true
+								break
+							}
+						}
+						if !dup {
+							if len(s.World.Pending) >= WorldPendingCap {
+								copy(s.World.Pending, s.World.Pending[1:])
+								s.World.Pending = s.World.Pending[:WorldPendingCap-1]
+							}
+							s.World.Pending = append(s.World.Pending, WorldPending{ID: e.ID, TaskHash: e.TaskHash})
+						}
+					}
+				} else if e.Type == "write-message" {
 					// Social reply succeeded: count sent interaction and peer reply; it
 					// is not a journal effect (JournalRefs/JournalCount unaffected).
 					s.SocialSent++
@@ -282,8 +440,49 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					s.Curiosity.Deficit = drives.SatisfyCuriosity(s.Curiosity.Deficit, curiositySatisfyAmt)
 				}
 				if s.CommitmentActive {
-					emit(CommitmentKept{Action: s.CommitmentAction, Target: s.CommitmentTarget})
+					action, target := s.CommitmentAction, s.CommitmentTarget
+					s.CommitmentActive = false
+					s.CommitmentAction = ActionIdle
+					s.CommitmentTarget = ""
+					s.CommitmentDeadlineS = 0
+					s.CommitmentsKept++
+					commitmentResolved = true
+					emit(CommitmentKept{Action: action, Target: target})
 				}
+			}
+
+		case WorldResult:
+			// Workspace result feedback: state-affecting ONLY when the adapter is
+			// enabled, the organism is live, the result fields are valid and they
+			// match an outstanding submitted request id+task hash. Anything else
+			// (forged, stale, duplicate, malformed) is a state no-op.
+			if cfg.WorldAdapter != config.WorldAdapterWorkspace || s.World == nil || s.Mode == ModeHalt || s.Dead {
+				break
+			}
+			if !ValidEffectID(e.RequestID) || !ValidTaskHash(e.TaskHash) || !ValidWorldResultCode(e.Code) {
+				break
+			}
+			idx := -1
+			for i, p := range s.World.Pending {
+				if p.ID == e.RequestID && p.TaskHash == e.TaskHash {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				break
+			}
+			ensureClone()
+			copy(s.World.Pending[idx:], s.World.Pending[idx+1:])
+			s.World.Pending = s.World.Pending[:len(s.World.Pending)-1]
+			s.World.Results++
+			s.World.LastResultCode = e.Code
+			if e.OK {
+				s.World.OK++
+				s.Curiosity.Deficit = drives.SatisfyCuriosity(s.Curiosity.Deficit, worldResultSatisfyAmt)
+			} else {
+				s.World.Failed++
+				s.Curiosity.Deficit = math.Min(1, s.Curiosity.Deficit+worldFailureCuriosity)
 			}
 
 		case Tick:
@@ -308,6 +507,22 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 			dtSec := float64(dt) / 1e9
 			s.LivedSeconds += dtSec
+			habitatBroken := false
+			if cfg.HabitatEnabled {
+				cur := habitat.New()
+				existing := s.Habitat
+				if existing != nil {
+					cur = *existing
+					habitatBroken = !habitat.Valid(cur)
+				}
+				next := habitat.Advance(cur, dtSec, cfg.TimeScale, s.Mode == ModeAwake)
+				// Replace the pointer when the state was invalid even if Advance's
+				// repair is numerically equal (e.g. -0.0 -> +0.0, which Go struct
+				// equality treats as equal), or the repaired state would never persist.
+				if existing == nil || habitatBroken || next != cur {
+					s.Habitat = &next
+				}
+			}
 			// Awake-only time for the tuning window; also pause the window clock
 			// while optional analysis is disabled (level >= 3) so degraded time
 			// cannot dilute the measured tempo after recovery. A level reached
@@ -322,8 +537,16 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// attend to a fresh item instead of looping on an unreachable one.
 			if s.CommitmentActive && s.Mode == ModeAwake && s.AwakeSeconds >= s.CommitmentDeadlineS {
 				if s.CommitmentAction == ActionNoticed && s.PendingNotice == s.CommitmentTarget {
+					if s.PendingSource == WorldSourceWorkspace && ValidTaskHash(s.PendingNotice) {
+						ensureClone()
+						if s.World == nil {
+							s.World = &WorldState{}
+						}
+						s.enqueueWorkspaceTask(s.PendingNotice, true)
+					}
 					s.PendingNotice = ""
 					s.PendingFrom = ""
+					s.PendingSource = ""
 				}
 				resolveCommitment("deadline")
 			}
@@ -392,18 +615,79 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// effect ("slow effect cannot wedge the tick": tick/sense/physiology
 				// continue, but no overlapping action is launched).
 				if s.ActiveEffectID == "" {
-					act, req := s.deliberate(cfg, e.Ts)
-					s.LastAction = act
-					if req != nil {
-						effects = append(effects, *req)
-						emit(*req)
-						if act == ActionSelf {
-							supersedeCommitment()
-							emit(Committed{Action: ActionSelf, Target: "self", DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
+					// Action-loop policy (ADR-059): apply unconsume advice once on
+					// this quiet awake tick. The PolicyDecision record is emitted
+					// before the action it governs so the log reads cause-then-effect.
+					skipDeliberate := false
+					forceSelf := false
+					if adv, ok := s.policyAdviceFor(cfg, policyConsumedLocal); ok {
+						if IsBodyRecommendation(adv.proposal) && i != lastTickIdx {
+							// Body decisions happen only at the batch's last Tick.
+						} else {
+							dec, deferBody, skip := s.evaluatePolicy(cfg, adv, i == lastTickIdx)
+							switch {
+							case skip:
+								// forged/corrupt advice is inert
+							case deferBody:
+								policyBodyDeferred = true
+							default:
+								policyConsumedLocal = dec.ThinkID
+								emit(dec)
+								if dec.Applied {
+									switch dec.Action {
+									case PolicyActionWait:
+										skipDeliberate = true
+									case LLMRecommendationRest:
+										// Voluntary rest uses the same transition fields
+										// and Slept record as energy-driven sleep, via
+										// the explicit machine table.
+										s.Mode = modeNext(s.Mode, machine.TrigRest)
+										s.AsleepSeconds = 0
+										s.SleepCount++
+										s.NextDreamS = cfg.DreamEveryS
+										s.LastAction = ActionSleep
+										meaningful = ActionSleep
+										didMeaningful = true
+										emit(Slept{Energy: s.Energy.Deficit})
+									case LLMRecommendationSelf:
+										forceSelf = true
+									}
+								}
+							}
 						}
-						meaningful = act
-						didMeaningful = true
 					}
+					if skipDeliberate {
+						s.LastAction = ActionIdle
+					} else if !didMeaningful {
+						var act Action
+						var req *EffectRequested
+						if forceSelf && s.PendingNotice == "" {
+							act, req = s.selfEffect(e.Ts)
+						} else {
+							act, req = s.deliberate(cfg, e.Ts)
+						}
+						s.LastAction = act
+						if req != nil {
+							effects = append(effects, *req)
+							emit(*req)
+							if act == ActionSelf {
+								supersedeCommitment()
+								emit(Committed{Action: ActionSelf, Target: "self", DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
+							}
+							meaningful = act
+							didMeaningful = true
+						}
+					}
+				}
+				// The body's habitat loop runs only on quiet awake ticks where no
+				// deliberate cognitive action or in-flight effect is pending. A batch
+				// emits at most one body action (from its last Tick), decided after all
+				// input events have folded so an input HabitatAction later in the batch
+				// cannot leave the decision stale; the action is inserted at the point
+				// in emitted where the last Tick would have emitted it. The actual state
+				// transition is folded from the emitted HabitatAction.
+				if i == lastTickIdx && !habitatBroken && !didMeaningful && s.ActiveEffectID == "" && cfg.HabitatEnabled && s.Habitat != nil && habitat.Valid(*s.Habitat) {
+					habitatDecisionIdx = len(emitted)
 				}
 			}
 
@@ -466,7 +750,12 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 
 		case Committed:
 			// A voluntary commitment occupies the single slot (idempotent if the
-			// same record is folded twice).
+			// same record is folded twice). A committed record emitted by a Tick
+			// that is later halted/failed in the same input batch is logged after
+			// the terminal event and must not reopen the slot while halted/sealed.
+			if s.Mode == ModeHalt || s.Dead || !validCommitted(e) || s.CommitmentActive {
+				break
+			}
 			s.CommitmentActive = true
 			s.CommitmentAction = e.Action
 			s.CommitmentTarget = e.Target
@@ -588,6 +877,17 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.Dreams++
 			s.LastDreamRefs = append([]Ref(nil), refs...)
 
+		case HabitatAction:
+			if !cfg.HabitatEnabled || s.Dead || s.Mode != ModeAwake || s.Habitat == nil ||
+				!habitat.ValidAction(e.Action) || !habitat.Valid(*s.Habitat) {
+				break
+			}
+			next := habitat.Apply(*s.Habitat, e.Action)
+			if next == *s.Habitat {
+				break
+			}
+			s.Habitat = &next
+
 		case ParamTuned:
 			// Replay-stable: the tuning itself was applied inline on the Tick that
 			// emitted this; folding the record sets the same value (idempotent).
@@ -614,10 +914,12 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// never be revived by a resume event. The table has no Awake/Asleep
 			// resume row, so modeNext keeps the mode there. It also lowers the
 			// degradation ladder only when leaving Halt so a resumed organism starts
-			// healthy (a rung-4 halt cannot be bypassed by leaving DegLevel at 4).
+			// healthy (a rung-4 halt cannot be bypassed by leaving DegLevel at 4),
+			// and drops any stale in-flight effect id from the abandoned halt epoch.
 			if !s.Dead {
 				if s.Mode == ModeHalt {
 					s.DegLevel = 0
+					s.ActiveEffectID = ""
 				}
 				s.Mode = modeNext(s.Mode, machine.TrigResume)
 			}
@@ -712,6 +1014,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				llm.LastDurationMs = e.DurationMs
 				llm.LastRequestTick = reqTick
 				llm.LastResultTick = s.TickCount
+				llm.LastThinkID = e.ID
 			} else {
 				llm.Ignored++
 			}
@@ -729,6 +1032,28 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				llm.Failed++
 			} else {
 				llm.Ignored++
+			}
+
+		case PolicyDecision:
+			// A PolicyDecision is the authoritative fold of one policy outcome:
+			// it consumes the matching last think id and updates the bounded
+			// policy counters. Invalid fields, a non-current think id, or a
+			// duplicate decision for the same id are state no-ops.
+			if !validPolicyDecision(e) {
+				break
+			}
+			if s.LLM == nil || s.LLM.LastThinkID != e.ThinkID || s.LLM.PolicyConsumedID == e.ThinkID {
+				break
+			}
+			llm := ensureLLM()
+			llm.PolicyConsumedID = e.ThinkID
+			llm.LastPolicyProposal = e.Proposal
+			llm.LastPolicyAction = e.Action
+			llm.LastPolicyReason = e.Reason
+			if e.Applied {
+				llm.PolicyApplied++
+			} else {
+				llm.PolicyRejected++
 			}
 
 		case ThinkTimedOut:
@@ -756,7 +1081,132 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 	// A batch that ends without a Tick (e.g. a lone Perceived event) still
 	// resolves its topItem candidate immediately.
 	applyTopNotice()
+	// Decide the last Tick's single body action from the batch's final post-input
+	// state so input HabitatAction records processed after that Tick are respected.
+	// A deferred body-action policy proposal is applied or rejected here against
+	// that same post-input state, with its PolicyDecision inserted before the
+	// governed HabitatAction.
+	if habitatDecisionIdx >= 0 && s.Mode == ModeAwake && !s.Dead && s.ActiveEffectID == "" &&
+		cfg.HabitatEnabled && s.Habitat != nil && habitat.Valid(*s.Habitat) {
+		bodyDecisionRan = true
+		action := habitat.ActionIdle
+		if policyBodyDeferred {
+			if adv, ok := s.policyAdviceFor(cfg, policyConsumedLocal); ok && IsBodyRecommendation(adv.proposal) {
+				dec := PolicyDecision{ThinkID: adv.id, Proposal: adv.proposal}
+				proposed := habitat.ActionIdle
+				if ha, aok := bodyActionFor(adv.proposal); aok && legalBodyAction(*s.Habitat, adv.proposal) {
+					proposed = ha
+					dec.Applied = true
+					dec.Action = adv.proposal
+					dec.Reason = PolicyReasonOK
+				} else {
+					dec.Reason = PolicyReasonIllegalAction
+				}
+				policyConsumedLocal = dec.ThinkID
+				insertEmitted(habitatDecisionIdx, dec)
+				habitatDecisionIdx++
+				action = proposed
+			}
+		}
+		if action == habitat.ActionIdle {
+			action = habitat.Decide(*s.Habitat)
+		}
+		if action != habitat.ActionIdle {
+			insertEmitted(habitatDecisionIdx, HabitatAction{Action: action})
+		}
+	}
+	if policyBodyDeferred && !bodyDecisionRan {
+		// The deferred body proposal could not reach the habitat decision point
+		// (e.g. the organism halted/dead, an effect became active, or the
+		// habitat was broken in this batch). Consume it visibly and fall back.
+		if adv, ok := s.policyAdviceFor(cfg, policyConsumedLocal); ok && IsBodyRecommendation(adv.proposal) {
+			reason := PolicyReasonIllegalAction
+			if s.Mode != ModeAwake || s.Dead || s.ActiveEffectID != "" {
+				reason = PolicyReasonBusy
+			}
+			dec := PolicyDecision{ThinkID: adv.id, Proposal: adv.proposal, Reason: reason}
+			policyConsumedLocal = dec.ThinkID
+			emit(dec)
+		}
+	}
+	emitted = filterHabitatEmissions(cfg, s, emitted)
 	return s, emitted, effects
+}
+
+// filterHabitatEmissions drops habitat actions that the emitted-fold pass
+// (Preview/replay) would reject, e.g. an action emitted by an early Tick in a
+// multi-tick batch whose final state is asleep/halted/dead. The returned list
+// therefore contains only actions the emitted state transition can absorb.
+func filterHabitatEmissions(cfg config.Config, st State, emitted []Event) []Event {
+	if len(emitted) == 0 {
+		return emitted
+	}
+	hasHabitat := false
+	for _, ev := range emitted {
+		if _, ok := ev.(HabitatAction); ok {
+			hasHabitat = true
+			break
+		}
+	}
+	if !hasHabitat {
+		return emitted
+	}
+	pass := func(collect bool) ([]Event, bool) {
+		mode, dead := st.Mode, st.Dead
+		cur := habitat.New()
+		hasState := st.Habitat != nil
+		if hasState {
+			cur = *st.Habitat
+		}
+		dropped := false
+		var kept []Event
+		if collect {
+			kept = make([]Event, 0, len(emitted))
+		}
+		for _, ev := range emitted {
+			keep := true
+			switch e := ev.(type) {
+			case Slept:
+				mode = modeNext(mode, machine.TrigEnergyHigh)
+			case Wake:
+				mode = modeNext(mode, machine.TrigEnergyLow)
+			case Halted:
+				mode = modeNext(mode, machine.TrigHalt)
+			case Dead:
+				dead = true
+				mode = modeNext(mode, machine.TrigHalt)
+			case Degraded:
+				if e.Level >= 4 {
+					dead = true
+					mode = modeNext(mode, machine.TrigHalt)
+				}
+			case Resume:
+				mode = modeNext(mode, machine.TrigResume)
+			case HabitatAction:
+				if !cfg.HabitatEnabled || dead || mode != ModeAwake || !hasState ||
+					!habitat.ValidAction(e.Action) || !habitat.Valid(cur) {
+					keep = false
+				} else if next := habitat.Apply(cur, e.Action); next == cur {
+					keep = false
+				} else {
+					cur = next
+				}
+			}
+			if !keep {
+				dropped = true
+				continue
+			}
+			if collect {
+				kept = append(kept, ev)
+			}
+		}
+		return kept, dropped
+	}
+	if _, dropped := pass(false); !dropped {
+		return emitted
+	}
+	kept, _ := pass(true)
+	return kept
 }
 
 // observePrediction resolves the outstanding forecast against what actually
@@ -778,6 +1228,7 @@ func (s *State) enterHalt() {
 	// A halted organism abandons any undelivered notice; Resume must start clean.
 	s.PendingNotice = ""
 	s.PendingFrom = ""
+	s.PendingSource = ""
 }
 
 func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg config.Config) []Event {
@@ -823,26 +1274,47 @@ func (s *State) deliberate(cfg config.Config, nowMs int64) (Action, *EffectReque
 	if s.PendingNotice != "" {
 		hash := s.PendingNotice
 		from := s.PendingFrom
+		source := s.PendingSource
 		s.PendingNotice = ""
 		s.PendingFrom = ""
+		s.PendingSource = ""
 		s.LastNovelTsMs = nowMs
+		if source == WorldSourceWorkspace && cfg.WorldAdapter == config.WorldAdapterWorkspace {
+			// Addressed workspace task: emit the closed world-request effect for
+			// the adapter's confined request channel. The task envelope itself is
+			// untrusted; only its content hash identifies it.
+			return ActionNoticed, &EffectRequested{ID: s.effectID(nowMs, "world:"+hash), Type: WorldEffectRequest, KindName: "noticed", TaskHash: hash}
+		}
 		if from != "" {
 			return ActionNoticed, &EffectRequested{ID: s.effectID(nowMs, "reply:"+hash), Type: "write-message", KindName: "reply", To: from}
 		}
 		return ActionNoticed, &EffectRequested{ID: s.effectID(nowMs, hash), Type: "write-journal", KindName: "noticed"}
 	}
 	if s.idlePastWindow(cfg) {
-		return ActionSelf, &EffectRequested{ID: s.effectID(nowMs, "self"), Type: "write-journal", KindName: "self"}
+		return s.selfEffect(nowMs)
 	}
 	return ActionIdle, nil
 }
 
+// selfEffect returns the deterministic self-journal deliberation result. It is
+// shared by the idle-window path and an applied policy "self" proposal.
+func (s *State) selfEffect(nowMs int64) (Action, *EffectRequested) {
+	return ActionSelf, &EffectRequested{ID: s.effectID(nowMs, "self"), Type: "write-journal", KindName: "self"}
+}
+
 func (s *State) idlePastWindow(cfg config.Config) bool {
-	window := s.IdleWindowS
-	if window == 0 {
-		window = idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
+	return s.IdleSeconds >= IdleWindowFor(cfg, *s)
+}
+
+// IdleWindowFor returns the frozen idle window for the current episode, or the
+// deterministic per-tick target when no episode has frozen one yet. Shared by
+// the reducer and the think prompt so idle_window_elapsed agrees with the
+// reducer's self-journal trigger.
+func IdleWindowFor(cfg config.Config, s State) float64 {
+	if s.IdleWindowS != 0 {
+		return s.IdleWindowS
 	}
-	return s.IdleSeconds >= window
+	return idleAfterSeconds(s.OrganismID, s.TickCount, cfg.IdleAfterMinS, cfg.IdleAfterMaxS)
 }
 
 // EffectiveNoticeThr is the organism's current novelty sensitivity: the learned

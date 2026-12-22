@@ -1,9 +1,11 @@
 package store
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLockRecordFormat(t *testing.T) {
@@ -51,6 +53,40 @@ func TestReleaseReturnsNilAfterSuccessfulRestoreOnReadError(t *testing.T) {
 	}
 }
 
+func TestSweepStaleTrashUsesEmbeddedTimestamp(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	old := time.Now().Add(-5 * time.Minute)
+	freshTrash := fmt.Sprintf("%s.stale-1-%d", path, time.Now().UnixNano())
+	if err := os.WriteFile(freshTrash, []byte("fresh"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(freshTrash, old, old); err != nil {
+		t.Fatal(err)
+	}
+	oldTrash := fmt.Sprintf("%s.release-2-%d", path, old.UnixNano())
+	if err := os.WriteFile(oldTrash, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTemp := filepath.Join(dir, ".lock-old")
+	if err := os.WriteFile(oldTemp, []byte("tmp"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(oldTemp, old, old); err != nil {
+		t.Fatal(err)
+	}
+	sweepStaleTrash(path)
+	if _, err := os.Stat(freshTrash); err != nil {
+		t.Fatalf("fresh trash with old displaced mtime must survive: %v", err)
+	}
+	if _, err := os.Stat(oldTrash); !os.IsNotExist(err) {
+		t.Fatalf("old embedded-time trash must be swept: %v", err)
+	}
+	if _, err := os.Stat(oldTemp); !os.IsNotExist(err) {
+		t.Fatalf("old publish temp must be swept: %v", err)
+	}
+}
+
 func TestRestoreDisplacedLock(t *testing.T) {
 	t.Run("restores when path is absent", func(t *testing.T) {
 		dir := t.TempDir()
@@ -68,6 +104,33 @@ func TestRestoreDisplacedLock(t *testing.T) {
 		}
 		if _, err := os.Stat(trash); !os.IsNotExist(err) {
 			t.Fatalf("trash should be removed after restore, err=%v", err)
+		}
+	})
+
+	t.Run("file fallback refuses to overwrite a concurrently published lock", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "lock")
+		if err := os.WriteFile(path, []byte("fresh-owner"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := restoreDisplacedFile(path, []byte("displaced-owner"), 0o644); err == nil {
+			t.Fatal("restore fallback must fail closed when the destination exists")
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != "fresh-owner" {
+			t.Fatalf("fresh lock was modified by failed fallback restore: %q err=%v", got, err)
+		}
+	})
+
+	t.Run("file fallback restores when path is absent", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "lock")
+		if err := restoreDisplacedFile(path, []byte("displaced-owner"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != "displaced-owner" {
+			t.Fatalf("fallback restore wrote %q, want displaced-owner (err=%v)", got, err)
 		}
 	})
 

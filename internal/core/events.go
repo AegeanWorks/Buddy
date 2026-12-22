@@ -1,5 +1,7 @@
 package core
 
+import "buddy/internal/habitat"
+
 type Event interface {
 	Kind() string
 }
@@ -45,6 +47,9 @@ type EffectRequested struct {
 	Delivery DeliveryClass `json:"delivery,omitempty"`
 	// To is the sanitized peer id for write-message effects (empty otherwise).
 	To string `json:"to,omitempty"`
+	// TaskHash is the hashed workspace task this request answers (world-request
+	// effects only; empty otherwise).
+	TaskHash string `json:"task_hash,omitempty"`
 }
 
 type EffectPlanned struct {
@@ -55,6 +60,9 @@ type EffectPlanned struct {
 	// To carries the peer id through boot orphan reconciliation for recovered
 	// write-message effects.
 	To string `json:"to,omitempty"`
+	// TaskHash carries the addressed task hash through planning and boot orphan
+	// reconciliation for recovered world-request effects.
+	TaskHash string `json:"task_hash,omitempty"`
 }
 
 type EffectDone struct {
@@ -64,9 +72,35 @@ type EffectDone struct {
 	Hash   string `json:"hash"`
 	Reason string `json:"reason"`
 	// Type distinguishes write-journal (default when empty, legacy records) from
-	// write-message; To carries the peer id so sent counts replay deterministically.
-	Type string `json:"type,omitempty"`
-	To   string `json:"to,omitempty"`
+	// write-message/world-request; To carries the peer id so sent counts replay
+	// deterministically; TaskHash carries the answered workspace task hash.
+	Type     string `json:"type,omitempty"`
+	To       string `json:"to,omitempty"`
+	TaskHash string `json:"task_hash,omitempty"`
+}
+
+// PolicyDecision is the log-only record of how a completed think result was
+// applied to action selection on a quiet awake Tick (action loop, ADR-059).
+// Folded state is unchanged by this record (state changes are carried by the
+// governed Tick/effects); it makes every policy choice or rejection auditable
+// and replay-stable.
+type PolicyDecision struct {
+	ThinkID  string `json:"think_id"`
+	Proposal string `json:"proposal"`
+	Action   string `json:"action,omitempty"`
+	Applied  bool   `json:"applied"`
+	Reason   string `json:"reason"`
+}
+
+// WorldResult is the outcome of a submitted workspace request returned through
+// the adapter's results channel. It is state-affecting only when it matches a
+// pending request id and task hash; unmatched, stale or invalid results are
+// state no-ops (forged/foreign files can never change state).
+type WorldResult struct {
+	RequestID string `json:"request_id"`
+	TaskHash  string `json:"task_hash"`
+	OK        bool   `json:"ok"`
+	Code      string `json:"code"`
 }
 
 // EffectStarted marks the launch of an async effect (delivery class Async)
@@ -288,6 +322,13 @@ type ThinkTimedOut struct {
 	ID string `json:"id"`
 }
 
+// HabitatAction is one closed habitat-world transition (move/forage/eat). It is
+// state-affecting; the reducer emits it on a quiet awake tick and folds it via
+// the logged event sequence.
+type HabitatAction struct {
+	Action habitat.Action `json:"action"`
+}
+
 func (Genesis) Kind() string           { return "Genesis" }
 func (Tick) Kind() string              { return "Tick" }
 func (Perceived) Kind() string         { return "Perceived" }
@@ -324,3 +365,6 @@ func (ThinkRequested) Kind() string    { return "ThinkRequested" }
 func (ThinkCompleted) Kind() string    { return "ThinkCompleted" }
 func (ThinkFailed) Kind() string       { return "ThinkFailed" }
 func (ThinkTimedOut) Kind() string     { return "ThinkTimedOut" }
+func (HabitatAction) Kind() string     { return "HabitatAction" }
+func (WorldResult) Kind() string       { return "WorldResult" }
+func (PolicyDecision) Kind() string    { return "PolicyDecision" }

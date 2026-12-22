@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"math"
 	"testing"
 
 	"buddy/internal/config"
@@ -156,6 +157,111 @@ func TestCommitmentSelfKeptAndFailedBroken(t *testing.T) {
 	if st2.CommitmentActive || st2.CommitmentsBroken != 1 || st2.Mode != core.ModeHalt {
 		t.Fatalf("failed commitment state: active=%v broken=%d mode=%d",
 			st2.CommitmentActive, st2.CommitmentsBroken, st2.Mode)
+	}
+}
+
+// A successful EffectDone resolves the commitment inline for the rest of the
+// reducer batch: a trailing Tick must not break the same commitment or clear
+// its pending notice, and a second EffectDone must not emit a duplicate Kept.
+func TestCommitmentResolutionIsInlineWithinBatch(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "commit-batch"
+	st.CommitmentActive = true
+	st.CommitmentAction = core.ActionNoticed
+	st.CommitmentTarget = "h1"
+	st.CommitmentDeadlineS = 5
+	st.AwakeSeconds = 10
+	out, em, _ := core.Reduce(cfg, st, []core.Event{
+		core.EffectDone{ID: "e-0000000000000c01", OK: true, Hash: "jh1"},
+		core.EffectDone{ID: "e-0000000000000c02", OK: true, Hash: "jh2"},
+		core.Tick{Ts: 1000, Dt: 0},
+	})
+	kept, broken := 0, 0
+	for _, e := range em {
+		switch e.(type) {
+		case core.CommitmentKept:
+			kept++
+		case core.CommitmentBroken:
+			broken++
+		}
+	}
+	if kept != 1 || broken != 0 {
+		t.Fatalf("same-batch resolutions: kept=%d broken=%d emitted=%v", kept, broken, em)
+	}
+	if out.CommitmentActive || out.CommitmentsKept != 1 || out.CommitmentsBroken != 0 {
+		t.Fatalf("inline commitment state: active=%v kept=%d broken=%d",
+			out.CommitmentActive, out.CommitmentsKept, out.CommitmentsBroken)
+	}
+	out2, _, _ := core.Reduce(cfg, out, em)
+	if out2.CommitmentsKept != 1 || out2.CommitmentsBroken != 0 || out2.CommitmentActive {
+		t.Fatalf("folding emitted events double-applied commitment: active=%v kept=%d broken=%d",
+			out2.CommitmentActive, out2.CommitmentsKept, out2.CommitmentsBroken)
+	}
+}
+
+func TestHaltedSameBatchDoesNotOpenEmittedCommitment(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "commit-halt-batch"
+	st.Curiosity.Deficit = 1.0
+	st.CommitmentActive = true
+	st.CommitmentAction = core.ActionNoticed
+	st.CommitmentTarget = "old"
+	st.CommitmentDeadlineS = 1
+	st.AwakeSeconds = 2
+	st.PendingNotice = "old"
+	out, em, _ := core.Reduce(cfg, st, []core.Event{
+		core.Perceived{Hash: "new", IsNovel: true},
+		core.Tick{Ts: 1000, Dt: 1},
+		core.Halted{Reason: core.HaltVeto},
+	})
+	sawCommitted := false
+	for _, e := range em {
+		if _, ok := e.(core.Committed); ok {
+			sawCommitted = true
+		}
+	}
+	if !sawCommitted {
+		t.Fatalf("test setup did not emit new commitment: %v", em)
+	}
+	out2, _, _ := core.Reduce(cfg, out, em)
+	if out2.Mode != core.ModeHalt || out2.CommitmentActive {
+		t.Fatalf("halted same-batch emitted commitment reopened slot: mode=%d active=%v",
+			out2.Mode, out2.CommitmentActive)
+	}
+}
+
+func TestCommittedValidationAndSingleSlot(t *testing.T) {
+	cfg := config.Default()
+	for _, bad := range []core.Committed{
+		{Action: core.ActionIdle, Target: "h", DeadlineS: 10},
+		{Action: core.ActionNoticed, Target: "", DeadlineS: 10},
+		{Action: core.ActionSelf, Target: "other", DeadlineS: 10},
+		{Action: core.ActionNoticed, Target: "h", DeadlineS: math.NaN()},
+		{Action: core.ActionNoticed, Target: "h", DeadlineS: -1},
+	} {
+		st, _, _ := core.Reduce(cfg, core.NewState(), []core.Event{bad})
+		if st.CommitmentActive {
+			t.Fatalf("invalid Committed opened slot: %+v", bad)
+		}
+	}
+	st, _, _ := core.Reduce(cfg, core.NewState(), []core.Event{
+		core.Committed{Action: core.ActionNoticed, Target: "first", DeadlineS: 10},
+		core.Committed{Action: core.ActionSelf, Target: "self", DeadlineS: 20},
+	})
+	if !st.CommitmentActive || st.CommitmentTarget != "first" || st.CommitmentDeadlineS != 10 {
+		t.Fatalf("second Committed overwrote active slot: %+v", st)
+	}
+}
+
+func TestPerceivedEmptyHashIgnored(t *testing.T) {
+	cfg := config.Default()
+	st, em, reqs := core.Reduce(cfg, core.NewState(), []core.Event{
+		core.Perceived{Hash: "", IsNovel: true},
+	})
+	if len(st.Seen) != 0 || st.LastNoticed != "" || st.PendingNotice != "" || len(em) != 0 || len(reqs) != 0 {
+		t.Fatalf("empty perceived hash changed state: state=%+v em=%v reqs=%v", st, em, reqs)
 	}
 }
 

@@ -29,6 +29,19 @@ func TestRestoreAsleep(t *testing.T) {
 	}
 }
 
+func TestStepAwakeUsesDistinctRates(t *testing.T) {
+	e, c := drives.StepAwake(0, 0, 1, 1, 0, 1)
+	if e != 1 || c != 0 {
+		t.Fatalf("energy/curiosity rates crossed: e=%v c=%v, want 1,0", e, c)
+	}
+}
+
+func TestDecayCuriosityPerMinute(t *testing.T) {
+	if got := drives.DecayCuriosity(1, 60, 0.6); math.Abs(got-0.4) > 1e-9 {
+		t.Fatalf("DecayCuriosity(1,60,0.6) = %v, want 0.4", got)
+	}
+}
+
 func TestSatisfyCuriosity(t *testing.T) {
 	c := drives.SatisfyCuriosity(0.2, 0.3)
 	if c != 0 {

@@ -13,11 +13,7 @@ import (
 // os.ErrExist when dst exists or appeared concurrently, leaving src in place.
 func Move(src, dst string) error {
 	if err := os.Link(src, dst); err == nil {
-		if rmErr := os.Remove(src); rmErr != nil {
-			_ = os.Remove(dst)
-			return fmt.Errorf("nooverwrite: unlink source: %w", rmErr)
-		}
-		return nil
+		return unlinkSource(src, dst)
 	} else if errors.Is(err, os.ErrExist) || os.IsExist(err) {
 		return os.ErrExist
 	}
@@ -26,6 +22,14 @@ func Move(src, dst string) error {
 			return os.ErrExist
 		}
 		return err
+	}
+	return nil
+}
+
+func unlinkSource(src, dst string) error {
+	if err := os.Remove(src); err != nil && !errors.Is(err, os.ErrNotExist) && !os.IsNotExist(err) {
+		_ = os.Remove(dst)
+		return fmt.Errorf("nooverwrite: unlink source: %w", err)
 	}
 	return nil
 }

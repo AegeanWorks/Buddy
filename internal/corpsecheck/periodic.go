@@ -167,6 +167,13 @@ func maxAwakeGapS(samples []Sample) float64 {
 	awakening := false
 	for _, s := range samples {
 		if s.Mode == core.ModeAsleep || s.Mode == core.ModeHalt {
+			// Measure the awake gap accrued into the boundary before excluding
+			// the sleep/halt span that follows.
+			if haveLast && s.TsMs > lastMeaningful {
+				if gap := float64(s.TsMs-lastMeaningful) / 1000.0; gap > maxGap {
+					maxGap = gap
+				}
+			}
 			awakening = true
 			haveLast = false
 			lastMeaningful = 0

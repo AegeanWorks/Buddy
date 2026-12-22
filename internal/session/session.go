@@ -24,7 +24,8 @@ func (s *Session) Advance(evs []core.Event) (core.State, []core.Event, []core.Ef
 // its emitted events, the exact order they are logged) would produce, WITHOUT
 // mutating the session. The caller appends the group durably first and commits
 // with Commit only on success, so a failed append never leaves live state ahead
-// of the log.
+// of the log. Current emitted events are terminal (folding them emits/requests
+// nothing further), so this single second fold is sufficient.
 func (s *Session) Preview(evs []core.Event) (next core.State, emitted []core.Event, effects []core.EffectRequested) {
 	st1, emitted, effects := core.Reduce(s.Cfg, s.St, evs)
 	if len(emitted) == 0 {

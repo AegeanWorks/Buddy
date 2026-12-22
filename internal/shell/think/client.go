@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
@@ -49,6 +51,7 @@ type Client struct {
 	model       string
 	apiKey      string
 	allowRemote bool
+	actionLoop  bool
 	httpClient  *http.Client
 }
 
@@ -58,6 +61,18 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func validAPIKey(apiKey string) bool {
+	if !utf8.ValidString(apiKey) {
+		return false
+	}
+	for _, r := range apiKey {
+		if unicode.IsControl(r) || r == 0x2028 || r == 0x2029 || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateEndpointURL(rawURL string, allowRemote bool) (*url.URL, error) {
@@ -109,8 +124,8 @@ func newClientWithHTTPClient(cfg config.Config, getenv func(string) string, hc *
 	if !core.ValidLLMModel(model) {
 		return nil, fmt.Errorf("BUDDY_LLM_MODEL must be control-free and at most %d runes", core.MaxLLMModelRunes)
 	}
-	if strings.ContainsAny(apiKey, "\r\n") {
-		return nil, errors.New("BUDDY_LLM_API_KEY must not contain line breaks")
+	if !validAPIKey(apiKey) {
+		return nil, errors.New("BUDDY_LLM_API_KEY must be valid UTF-8 and control-free")
 	}
 	u, err := validateEndpointURL(rawURL, cfg.LLMAllowRemote)
 	if err != nil {
@@ -123,6 +138,7 @@ func newClientWithHTTPClient(cfg config.Config, getenv func(string) string, hc *
 		model:       model,
 		apiKey:      apiKey,
 		allowRemote: cfg.LLMAllowRemote,
+		actionLoop:  cfg.LLMActionLoop,
 	}
 	if hc != nil {
 		c.httpClient = hc
@@ -208,9 +224,13 @@ func durationResult(start time.Time) int64 {
 
 func (c *Client) Think(ctx context.Context, prompt []byte) Result {
 	start := time.Now()
+	systemPrompt := SystemPrompt
+	if c.actionLoop {
+		systemPrompt = SystemPromptActionLoop
+	}
 	res := Result{
 		Model:        c.model,
-		PromptSHA256: PromptDigest(prompt),
+		PromptSHA256: PromptDigestFor(systemPrompt, prompt),
 	}
 	fail := func(failure string) Result {
 		res.OK = false
@@ -224,7 +244,7 @@ func (c *Client) Think(ctx context.Context, prompt []byte) Result {
 	body, err := json.Marshal(chatRequest{
 		Model: c.model,
 		Messages: []chatMessage{
-			{Role: "system", Content: SystemPrompt},
+			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: string(prompt)},
 		},
 		Temperature: 0,
@@ -277,7 +297,7 @@ func (c *Client) Think(ctx context.Context, prompt []byte) Result {
 	}
 	res.InputTokens = clampClientStat(wire.Usage.PromptTokens)
 	res.OutputTokens = clampClientStat(wire.Usage.CompletionTokens)
-	rec, conf, reason, perr := ParseResponse(wire.Choices[0].Message.Content)
+	rec, conf, reason, perr := ParseResponseFor(wire.Choices[0].Message.Content, c.actionLoop)
 	if perr != nil {
 		return fail(core.LLMFailureSchema)
 	}

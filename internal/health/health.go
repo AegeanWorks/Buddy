@@ -31,9 +31,9 @@ const (
 type Report struct {
 	Verdict        Status
 	Reason         string
-	LastActionAgeS float64 // seconds since the last meaningful action (0 if none yet)
+	LastActionAgeS float64 // seconds since the last meaningful action or wake (0 if none yet)
 	NextExpectedS  float64 // seconds until the next expected meaningful action
-	Meaningful     int     // count of meaningful actions in the log
+	Meaningful     int     // count of meaningful liveness actions in the log (excludes wake)
 }
 
 func isMeaningful(kind string) bool {
@@ -44,22 +44,31 @@ func isMeaningful(kind string) bool {
 	return false
 }
 
-// Assess computes the verdict. nowMs is the wall clock in ms. A meaningful action
-// is a completed journal (EffectDone OK) or a sleep transition (Slept); idle and
-// wake records are not actions, so a process that ticks forever doing nothing
-// reads as ZOMBIE/STALE, not ALIVE.
+// Assess computes the verdict. nowMs is the wall clock in ms. Meaningful counts
+// track the liveness action mix (plan §6b): completed journals (EffectDone OK)
+// and sleep transitions (Slept); idle and wake do not increment Meaningful, so a
+// process that ticks forever doing nothing reads as ZOMBIE/STALE. Plan §6 still
+// treats Wake as an action for status freshness, so a Wake refreshes
+// LastActionAgeS for the awake verdict while remaining excluded from the action
+// bands and Meaningful count.
 func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int64) Report {
 	r := Report{}
 	var lastMeaningfulMs int64
 	var latestTickMs int64
 	hasTick := false
 	lastMeaningfulDated := false
+	var lastWakeMs int64
+	lastWakeDated := false
 	for _, rec := range recs {
 		// Track the latest tick timestamp so a journal without its own ts still gets
 		// a real age (the tick it was produced on).
 		if t, ok := rec.Event.(core.Tick); ok && (!hasTick || t.Ts > latestTickMs) {
 			latestTickMs = t.Ts
 			hasTick = true
+		}
+		if _, ok := rec.Event.(core.Wake); ok && hasTick {
+			lastWakeMs = latestTickMs
+			lastWakeDated = true
 		}
 		meaningful := isMeaningful(rec.Kind)
 		if d, ok := rec.Event.(core.EffectDone); ok && !d.OK {
@@ -78,8 +87,14 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 		}
 	}
 	undatedMeaningful := r.Meaningful > 0 && !lastMeaningfulDated
-	if lastMeaningfulDated {
-		r.LastActionAgeS = float64(nowMs-lastMeaningfulMs) / 1000.0
+	ageMs := lastMeaningfulMs
+	haveAge := lastMeaningfulDated
+	if lastWakeDated && (!haveAge || lastWakeMs > ageMs) {
+		ageMs = lastWakeMs
+		haveAge = true
+	}
+	if haveAge {
+		r.LastActionAgeS = float64(nowMs-ageMs) / 1000.0
 		if r.LastActionAgeS < 0 {
 			r.LastActionAgeS = 0
 		}
@@ -150,7 +165,7 @@ func Assess(cfg config.Config, recs []store.Sequenced, st core.State, nowMs int6
 	// Use the organism's actual frozen episode window when set (it is jittered
 	// per episode), falling back to the configured maximum.
 	window := st.IdleWindowS
-	if window <= 0 {
+	if math.IsNaN(window) || math.IsInf(window, 0) || window <= 0 {
 		window = float64(cfg.IdleAfterMaxS)
 	}
 	elapsedS := st.IdleSeconds

@@ -31,18 +31,18 @@ func TestFromLogReconstructsActions(t *testing.T) {
 		{Seq: 10, Kind: "Tick", Event: core.Tick{Ts: 10_000}},
 	}
 	samples, dur := corpsecheck.FromLog(recs)
-
-	if len(samples) != 3 {
-		t.Fatalf("expected 3 actions (noticed+sleep+self), got %d", len(samples))
+	actions := filterActions(samples)
+	if len(actions) != 3 {
+		t.Fatalf("expected 3 actions (noticed+sleep+self), got %d", len(actions))
 	}
-	if samples[0].Action != core.ActionNoticed {
-		t.Errorf("sample 0 = %v, want noticed", samples[0].Action)
+	if actions[0].Action != core.ActionNoticed {
+		t.Errorf("sample 0 = %v, want noticed", actions[0].Action)
 	}
-	if samples[1].Action != core.ActionSleep {
-		t.Errorf("sample 1 = %v, want sleep", samples[1].Action)
+	if actions[1].Action != core.ActionSleep {
+		t.Errorf("sample 1 = %v, want sleep", actions[1].Action)
 	}
-	if samples[2].Action != core.ActionSelf {
-		t.Errorf("sample 2 = %v, want self", samples[2].Action)
+	if actions[2].Action != core.ActionSelf {
+		t.Errorf("sample 2 = %v, want self", actions[2].Action)
 	}
 	if want := 9.0; dur != want { // (10000-1000)/1000
 		t.Errorf("duration = %.1fs, want %.1fs", dur, want)
@@ -106,8 +106,8 @@ func TestFromLogIgnoresFailedAndUnresolvedEffects(t *testing.T) {
 		{Seq: 5, Kind: "Tick", Event: core.Tick{Ts: 60_000}},
 	}
 	samples, _ := corpsecheck.FromLog(recs)
-	if len(samples) != 0 {
-		t.Fatalf("failed/unresolved effects must not produce samples, got %d", len(samples))
+	if actions := filterActions(samples); len(actions) != 0 {
+		t.Fatalf("failed/unresolved effects must not produce action samples, got %+v", actions)
 	}
 }
 
@@ -147,8 +147,8 @@ func TestFromLogIgnoresUnknownKind(t *testing.T) {
 		{Seq: 4, Kind: "Tick", Event: core.Tick{Ts: 2000}},
 	}
 	samples, _ := corpsecheck.FromLog(recs)
-	if len(samples) != 0 {
-		t.Fatalf("unknown KindName must not count as life, got %+v", samples)
+	if actions := filterActions(samples); len(actions) != 0 {
+		t.Fatalf("unknown KindName must not count as life, got %+v", actions)
 	}
 }
 
@@ -162,8 +162,8 @@ func TestFromLogFailedDoneSettlesPending(t *testing.T) {
 		{Seq: 4, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: true}},
 	}
 	samples, _ := corpsecheck.FromLog(recs)
-	if len(samples) != 0 {
-		t.Fatalf("failed done must settle pending, got %d samples", len(samples))
+	if actions := filterActions(samples); len(actions) != 0 {
+		t.Fatalf("failed done must settle pending, got %+v", actions)
 	}
 }
 
@@ -206,8 +206,9 @@ func TestFromLogSkipsLeadingActions(t *testing.T) {
 		{Seq: 4, Kind: "EffectDone", Event: core.EffectDone{ID: "e1", OK: true}},
 	}
 	samples, dur := corpsecheck.FromLog(recs)
-	if len(samples) != 1 || samples[0].TsMs != 1000 {
-		t.Fatalf("expected one timestamped sample, got %+v", samples)
+	actions := filterActions(samples)
+	if len(actions) != 1 || actions[0].TsMs != 1000 {
+		t.Fatalf("expected one timestamped action sample, got %+v (all=%+v)", actions, samples)
 	}
 	if dur != 0 {
 		t.Fatalf("single tick span should be 0, got %v", dur)

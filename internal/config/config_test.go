@@ -1,7 +1,9 @@
 package config_test
 
 import (
+	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 
 	"buddy/internal/config"
@@ -40,6 +42,100 @@ func TestEnabledLLMConfigValid(t *testing.T) {
 	}
 	if h == "c13745fb45f5735512ffce24d7e43b2f9d89c0fce91b41fb94c6712383368723" {
 		t.Fatal("enabled LLM config must have a distinct hash")
+	}
+}
+
+func TestEnabledLLMActionLoopConfigRoundTripAndHash(t *testing.T) {
+	c := config.Default()
+	c.LLMEnabled = true
+	c.LLMThinkEveryS = config.DefaultLLMThinkEveryS
+	c.LLMTimeoutMs = config.DefaultLLMTimeoutMs
+	c.LLMActionLoop = true
+	if err := c.Validate(); err != nil {
+		t.Fatalf("enabled action-loop config should be valid: %v", err)
+	}
+	h, err := c.Hash()
+	if err != nil || len(h) != 64 {
+		t.Fatalf("action-loop Hash = %q, %v", h, err)
+	}
+	advisory := c
+	advisory.LLMActionLoop = false
+	ah, err := advisory.Hash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h == ah {
+		t.Fatal("llm_action_loop must change the config hash")
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"llm_action_loop":true`) {
+		t.Fatalf("llm_action_loop did not serialize: %s", b)
+	}
+	def, err := json.Marshal(config.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(def), "llm_action_loop") {
+		t.Fatalf("default config must omit llm_action_loop: %s", def)
+	}
+}
+
+func TestEnabledHabitatConfigRoundTripAndHash(t *testing.T) {
+	c := config.Default()
+	c.HabitatEnabled = true
+	if err := c.Validate(); err != nil {
+		t.Fatalf("enabled habitat config should be valid: %v", err)
+	}
+	h, err := c.Hash()
+	if err != nil || len(h) != 64 {
+		t.Fatalf("enabled habitat Hash = %q, %v", h, err)
+	}
+	const defaultHash = "c13745fb45f5735512ffce24d7e43b2f9d89c0fce91b41fb94c6712383368723"
+	if h == defaultHash {
+		t.Fatal("enabled habitat config must have a distinct hash")
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out config.Config
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.HabitatEnabled {
+		t.Fatalf("habitat_enabled did not round-trip: %s", b)
+	}
+}
+
+func TestEnabledWorldAdapterConfigRoundTripAndHash(t *testing.T) {
+	c := config.Default()
+	c.WorldAdapter = config.WorldAdapterWorkspace
+	if err := c.Validate(); err != nil {
+		t.Fatalf("workspace adapter config should be valid with LLM disabled: %v", err)
+	}
+	h, err := c.Hash()
+	if err != nil || len(h) != 64 {
+		t.Fatalf("workspace adapter Hash = %q, %v", h, err)
+	}
+	if h == "c13745fb45f5735512ffce24d7e43b2f9d89c0fce91b41fb94c6712383368723" {
+		t.Fatal("workspace adapter config must have a distinct hash")
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"world_adapter":"workspace"`) {
+		t.Fatalf("world_adapter did not serialize: %s", b)
+	}
+	def, err := json.Marshal(config.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(def), "world_adapter") {
+		t.Fatalf("default config must omit world_adapter: %s", def)
 	}
 }
 
@@ -87,6 +183,9 @@ func TestValidateRejectsIncoherentConfig(t *testing.T) {
 		{"disabled LLM with cadence", func(c *config.Config) { c.LLMThinkEveryS = 300 }},
 		{"disabled LLM with timeout", func(c *config.Config) { c.LLMTimeoutMs = 15000 }},
 		{"disabled LLM with remote", func(c *config.Config) { c.LLMAllowRemote = true }},
+		{"disabled LLM with action loop", func(c *config.Config) { c.LLMActionLoop = true }},
+		{"unknown world adapter", func(c *config.Config) { c.WorldAdapter = "remote-http" }},
+		{"world adapter bad case", func(c *config.Config) { c.WorldAdapter = "Workspace" }},
 		{"enabled LLM without cadence", func(c *config.Config) { c.LLMEnabled = true; c.LLMTimeoutMs = 15000 }},
 		{"enabled LLM without timeout", func(c *config.Config) { c.LLMEnabled = true; c.LLMThinkEveryS = 300 }},
 		{"enabled LLM cadence too small", func(c *config.Config) { c.LLMEnabled = true; c.LLMThinkEveryS = 9; c.LLMTimeoutMs = 15000 }},

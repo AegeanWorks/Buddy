@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
 	"time"
 
 	"buddy/internal/core"
+	"buddy/internal/habitat"
 )
 
 // SnapshotVersion is the on-disk snapshot format version.
@@ -110,6 +112,12 @@ func (s Snapshot) Validate() error {
 	}
 	if s.Checksum == "" || s.Checksum != want {
 		return fmt.Errorf("%w: checksum mismatch", ErrSnapshotCorrupt)
+	}
+	if s.State.Habitat != nil && !habitat.Valid(*s.State.Habitat) {
+		return fmt.Errorf("%w: invalid habitat state", ErrSnapshotCorrupt)
+	}
+	if s.State.World != nil && !core.ValidWorld(s.State.World) {
+		return fmt.Errorf("%w: invalid world state", ErrSnapshotCorrupt)
 	}
 	return nil
 }
@@ -312,7 +320,7 @@ func (s *Store) Rotate(snap Snapshot, archiveKeep int) (err error) {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := s.file.Sync(); err != nil {
+	if err := s.syncFile(); err != nil {
 		return err
 	}
 	if err := s.file.Close(); err != nil {
@@ -359,8 +367,12 @@ func (s *Store) Rotate(snap Snapshot, archiveKeep int) (err error) {
 		return err
 	}
 	for _, a := range drop {
+		// The snapshot is already durable and anchored to the retained set;
+		// leftover superseded archives are skipped by readers, so a cleanup
+		// failure must not poison a healthy store, but it is surfaced.
 		if err := os.Remove(a.Path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("prune archive %s: %w", a.Path, err)
+			slog.Warn("archive prune failed; superseded archive will be ignored",
+				"path", a.Path, "err", err)
 		}
 	}
 	if len(drop) > 0 {

@@ -44,13 +44,17 @@ func refMismatch(energy, energySetpoint, curiosity, curiositySetpoint float64) f
 }
 
 func refSeenness(ageSeconds, halfLife float64) float64 {
-	if ageSeconds <= 0 {
+	if math.IsNaN(ageSeconds) || ageSeconds <= 0 {
 		return 1
 	}
 	if math.IsNaN(halfLife) || halfLife <= 0 {
 		return 0
 	}
-	return math.Exp(-ageSeconds / halfLife)
+	v := math.Exp(-ageSeconds / halfLife)
+	if math.IsNaN(v) {
+		return 0
+	}
+	return v
 }
 
 func refNovelty(seenness float64) float64 {

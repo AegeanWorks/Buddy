@@ -98,6 +98,13 @@ func verifySnapshotAnchor(stateDir string, snap *Snapshot) error {
 		ErrSnapshotCorrupt, snap.ArchiveBaseSeq, snap.ArchiveBaseHash)
 }
 
+func fallbackError(snapErr, fallbackErr error) error {
+	if snapErr == nil {
+		return fallbackErr
+	}
+	return fmt.Errorf("snapshot unusable (%w); fallback replay failed: %v", snapErr, fallbackErr)
+}
+
 // LoadRead loads the folded state basis for read-only commands. It never writes
 // (a torn active tail is ignored by the lenient read, not truncated). A missing
 // or corrupt snapshot falls back to full replay from the archived segments.
@@ -109,10 +116,12 @@ func LoadRead(stateDir string) (Loaded, error) {
 			snap = nil
 		}
 	}
+	var snapErr error
 	if err != nil {
 		if !errors.Is(err, ErrSnapshotCorrupt) {
 			return Loaded{}, err
 		}
+		snapErr = err
 		snap = nil
 	}
 	if snap != nil {
@@ -135,11 +144,11 @@ func LoadRead(stateDir string) (Loaded, error) {
 	}
 	archived, seq, hash, err := readArchivedRecords(stateDir, Base{})
 	if err != nil {
-		return Loaded{}, err
+		return Loaded{}, fallbackError(snapErr, err)
 	}
 	r, err := ReadFile(eventsFile(stateDir), Base{Seq: seq, Hash: hash})
 	if err != nil {
-		return Loaded{}, err
+		return Loaded{}, fallbackError(snapErr, err)
 	}
 	all := make([]core.Event, 0, len(archived)+len(r.Records))
 	all = append(all, eventsOf(archived)...)
@@ -164,11 +173,12 @@ func LoadWrite(stateDir string) (Loaded, *Store, error) {
 			snap = nil
 		}
 	}
+	var snapErr error
 	if err != nil {
 		if !errors.Is(err, ErrSnapshotCorrupt) {
 			return Loaded{}, nil, err
 		}
-		_, _ = quarantineSnapshot(stateDir)
+		snapErr = err
 		snap = nil
 	}
 	if snap != nil {
@@ -191,11 +201,14 @@ func LoadWrite(stateDir string) (Loaded, *Store, error) {
 	}
 	archived, seq, hash, err := readArchivedRecords(stateDir, Base{})
 	if err != nil {
-		return Loaded{}, nil, err
+		return Loaded{}, nil, fallbackError(snapErr, err)
 	}
 	s, active, err := OpenAt(eventsFile(stateDir), Base{Seq: seq, Hash: hash})
 	if err != nil {
-		return Loaded{}, nil, err
+		return Loaded{}, nil, fallbackError(snapErr, err)
+	}
+	if snapErr != nil {
+		_, _ = quarantineSnapshot(stateDir)
 	}
 	all := make([]core.Event, 0, len(archived)+len(active))
 	all = append(all, eventsOf(archived)...)

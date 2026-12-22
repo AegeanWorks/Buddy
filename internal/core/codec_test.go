@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"buddy/internal/core"
+	"buddy/internal/habitat"
 )
 
 // Every event kind must survive Encode->Decode unchanged (codec completeness),
@@ -54,6 +55,17 @@ func TestCodecRoundTripAllKinds(t *testing.T) {
 		core.ThinkFailed{ID: "t-0123456789abcdef", Failure: core.LLMFailureHTTP, Model: "local-model", DurationMs: 9},
 		core.ThinkFailed{ID: "t-0123456789abcdef", Failure: core.LLMFailureSchema},
 		core.ThinkTimedOut{ID: "t-0123456789abcdef"},
+		core.HabitatAction{Action: habitat.ActionMove},
+		core.HabitatAction{Action: habitat.ActionForage},
+		core.HabitatAction{Action: habitat.ActionEat},
+		core.Perceived{Source: core.WorldSourceWorkspace, Hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", Size: 20, IsNovel: true},
+		core.EffectRequested{ID: "e-0123456789abcdef", Type: core.WorldEffectRequest, KindName: "noticed", TaskHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+		core.EffectPlanned{ID: "e-0123456789abcdef", Type: core.WorldEffectRequest, Path: "/w/workspace/requests/e-0123456789abcdef.json", ContentHash: "c", TaskHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+		core.EffectDone{ID: "e-0123456789abcdef", OK: true, Path: "/w/workspace/requests/e-0123456789abcdef.json", Hash: "c", Reason: "ok", Type: core.WorldEffectRequest, TaskHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+		core.WorldResult{RequestID: "e-0123456789abcdef", TaskHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", OK: true, Code: "done"},
+		core.WorldResult{RequestID: "e-0123456789abcdef", TaskHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", OK: false, Code: "busy"},
+		core.PolicyDecision{ThinkID: "t-0123456789abcdef", Proposal: core.LLMRecommendationSelf, Action: core.LLMRecommendationSelf, Applied: true, Reason: core.PolicyReasonOK},
+		core.PolicyDecision{ThinkID: "t-0123456789abcdef", Proposal: core.LLMRecommendationWait, Applied: false, Reason: core.PolicyReasonStale},
 	}
 	for _, in := range events {
 		kind, payload, err := core.Encode(in)

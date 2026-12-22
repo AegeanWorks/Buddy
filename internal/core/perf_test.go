@@ -23,6 +23,24 @@ func BenchmarkReduceIdleTick(b *testing.B) {
 	}
 }
 
+// BenchmarkReduceHabitatTick measures the full quiet habitat tick: Reduce
+// advances the body and emits its action, then the emitted fold applies it.
+func BenchmarkReduceHabitatTick(b *testing.B) {
+	cfg := config.Default()
+	cfg.HabitatEnabled = true
+	st, _, _ := core.Reduce(cfg, core.NewState(), []core.Event{core.Genesis{OrganismID: "bench-hab", SoftIdentity: "curious"}})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		next, em, _ := core.Reduce(cfg, st, []core.Event{core.Tick{Ts: int64(i), Dt: int64(500 * time.Millisecond)}})
+		if len(em) > 0 {
+			st, _, _ = core.Reduce(cfg, next, em)
+		} else {
+			st = next
+		}
+	}
+}
+
 func TestReduceTickMedianBudget(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

@@ -30,6 +30,15 @@ func TestSharedTokensRaiseSimilarity(t *testing.T) {
 	}
 }
 
+func TestCosineNaNComponentsReturnZero(t *testing.T) {
+	a := vectors.Embed("novel inbox item")
+	b := vectors.Embed("novel inbox item")
+	a[0] = float32(math.NaN())
+	if got := vectors.Cosine(a, b); math.IsNaN(got) || got != 0 {
+		t.Fatalf("cosine with NaN component = %v, want 0", got)
+	}
+}
+
 func TestEmptyAndUnicodeTokens(t *testing.T) {
 	if v := vectors.Embed("   !!!  "); vectors.Cosine(v, vectors.Embed("x")) != 0 {
 		t.Fatal("empty vector should have zero cosine")

@@ -9,6 +9,15 @@ import (
 	"testing"
 )
 
+func TestSocialTextRejectsInvalidUTF8(t *testing.T) {
+	if _, err := validateSocialText("bad\xfftext"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("invalid UTF-8 social text error = %v", err)
+	}
+	if _, err := validateSocialText("valid message\nwith tab\t"); err != nil {
+		t.Fatalf("valid UTF-8 social text rejected: %v", err)
+	}
+}
+
 func TestSocialQueueRejectsUnreadableState(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")

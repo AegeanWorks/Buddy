@@ -56,3 +56,28 @@ func TestRecoverOrphansCarriesEffectTypeAndTo(t *testing.T) {
 		t.Fatalf("orphaned effect lost metadata: %+v", d)
 	}
 }
+
+// Recovered/orphaned world requests carry TaskHash so the folded World state
+// records the same pending request a live EffectDone would.
+func TestRecoverOrphansCarriesWorldTaskHash(t *testing.T) {
+	hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	events := []core.Event{
+		core.EffectPlanned{ID: "e-00000000000000a1", Type: core.WorldEffectRequest, Path: "/w/workspace/requests/e-00000000000000a1.json", ContentHash: "h1", TaskHash: hash},
+		core.EffectPlanned{ID: "e-00000000000000a2", Type: core.WorldEffectRequest, Path: "/w/workspace/requests/e-00000000000000a2.json", ContentHash: "h2", TaskHash: hash},
+	}
+	check := func(path, contentHash string) (bool, bool) {
+		return path == "/w/workspace/requests/e-00000000000000a1.json" && contentHash == "h1", false
+	}
+	rec := boot.RecoverOrphansEx(events, check, nil)
+	seen := map[string]core.EffectDone{}
+	for _, e := range rec.Events {
+		d := e.(core.EffectDone)
+		seen[d.ID] = d
+	}
+	if d := seen["e-00000000000000a1"]; !d.OK || d.Type != core.WorldEffectRequest || d.TaskHash != hash {
+		t.Fatalf("recovered world request lost TaskHash: %+v", d)
+	}
+	if d := seen["e-00000000000000a2"]; d.OK || d.Type != core.WorldEffectRequest || d.TaskHash != hash {
+		t.Fatalf("orphaned world request lost TaskHash: %+v", d)
+	}
+}

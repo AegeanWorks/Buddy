@@ -44,4 +44,16 @@ func TestNoveltyAndSeenness(t *testing.T) {
 	if attention.Novelty(2) != 0 {
 		t.Fatal("novelty must clamp to 0")
 	}
+	for _, tc := range []struct {
+		age, half, want float64
+	}{
+		{-5, 60, 1},
+		{30, 0, 0},
+		{30, math.NaN(), 0},
+		{math.NaN(), 60, 1},
+	} {
+		if got := attention.Seenness(tc.age, tc.half); got != tc.want {
+			t.Fatalf("Seenness(%v,%v) = %v, want %v", tc.age, tc.half, got, tc.want)
+		}
+	}
 }

@@ -25,15 +25,20 @@ func assertThinkSettled(t *testing.T, h *thinkHarness) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("think goroutine leaked after settle")
 	}
-	select {
-	case c := <-h.r.thinkCh:
-		t.Fatalf("undrained think completion after settle: %+v", c)
-	default:
+	h.r.thinkMu.Lock()
+	pending := len(h.r.thinkDone)
+	h.r.thinkMu.Unlock()
+	if pending != 0 {
+		t.Fatalf("undrained think completions after settle: %d", pending)
+	}
+	if h.r.thinkInFlightID != "" {
+		t.Fatalf("thinkInFlightID still set after settle: %q", h.r.thinkInFlightID)
 	}
 }
 
 func TestThinkTickLatencyBudgetWithSlowThinker(t *testing.T) {
 	cfg := thinkRunCfg()
+	cfg.LLMTimeoutMs = 60000
 	h := newThinkHarness(t, cfg)
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})

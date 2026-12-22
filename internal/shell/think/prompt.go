@@ -9,7 +9,9 @@ import (
 	"strings"
 	"unicode"
 
+	"buddy/internal/config"
 	"buddy/internal/core"
+	"buddy/internal/habitat"
 	"buddy/internal/shell/perceive"
 )
 
@@ -22,6 +24,21 @@ type promptGoal struct {
 type promptMemory struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
+}
+
+type promptHabitat struct {
+	Place      string  `json:"place"`
+	Hunger     float64 `json:"hunger"`
+	Carrying   int     `json:"carrying"`
+	GroveYield int     `json:"grove_yield"`
+	Regrowing  bool    `json:"regrowing"`
+}
+
+type promptWorld struct {
+	Adapter        string `json:"adapter"`
+	Pending        int    `json:"pending"`
+	Queued         int    `json:"queued"`
+	LastResultCode string `json:"last_result_code,omitempty"`
 }
 
 type promptDocument struct {
@@ -56,6 +73,14 @@ type promptDocument struct {
 	LastAction             string         `json:"last_action"`
 	Goals                  []promptGoal   `json:"goals,omitempty"`
 	Memories               []promptMemory `json:"memories,omitempty"`
+
+	// Action-loop (schema 2) fields. Trailing and omitempty so advisory v1
+	// prompts stay byte-identical (golden digest stable).
+	AllowedActions    []string       `json:"allowed_actions,omitempty"`
+	PendingNoticeKind string         `json:"pending_notice_kind,omitempty"`
+	IdleWindowElapsed *bool          `json:"idle_window_elapsed,omitempty"`
+	Habitat           *promptHabitat `json:"habitat,omitempty"`
+	World             *promptWorld   `json:"world,omitempty"`
 }
 
 func allowedRecommendations() []string {
@@ -68,6 +93,11 @@ func allowedRecommendations() []string {
 	}
 }
 
+func actionLoopRecommendations() []string {
+	return append(allowedRecommendations(),
+		core.LLMRecommendationMove, core.LLMRecommendationForage, core.LLMRecommendationEat)
+}
+
 func allowedReasons() []string {
 	return []string{
 		core.LLMReasonNoveltyPending,
@@ -78,15 +108,50 @@ func allowedReasons() []string {
 	}
 }
 
+func actionLoopReasons() []string {
+	return []string{
+		core.LLMReasonNoveltyPending,
+		core.LLMReasonIdleAlignment,
+		core.LLMReasonLowEnergy,
+		core.LLMReasonGoalFocus,
+		core.LLMReasonHunger,
+		core.LLMReasonWorldTask,
+		core.LLMReasonOther,
+	}
+}
+
+// allowedActionsFor advertises the closed actions that can currently take
+// effect on this organism: body actions only when the habitat is enabled.
+func allowedActionsFor(cfg config.Config) []string {
+	out := []string{
+		core.LLMRecommendationNoticed,
+		core.LLMRecommendationSelf,
+		core.LLMRecommendationRest,
+		core.PolicyActionWait,
+		core.LLMRecommendationAbstain,
+	}
+	if cfg.HabitatEnabled {
+		out = append(out, core.LLMRecommendationMove, core.LLMRecommendationForage, core.LLMRecommendationEat)
+	}
+	return out
+}
+
+func pendingNoticeKind(st core.State) string {
+	if st.PendingNotice == "" {
+		return "none"
+	}
+	if st.PendingSource == core.WorldSourceWorkspace {
+		return "workspace"
+	}
+	if st.PendingFrom != "" {
+		return "social"
+	}
+	return "inbox"
+}
+
 func cleanPromptText(s string, maxRunes int) string {
 	s = strings.ToValidUTF8(s, "")
-	s = perceive.RedactSensitive(s)
-	s = strings.TrimSpace(s)
-	if maxRunes < 0 {
-		maxRunes = 0
-	}
-	var b strings.Builder
-	n := 0
+	var cleaned strings.Builder
 	for _, r := range s {
 		if r == '\n' || r == '\r' || r == '\t' || r == 0x2028 || r == 0x2029 {
 			r = ' '
@@ -94,6 +159,15 @@ func cleanPromptText(s string, maxRunes int) string {
 		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
+		cleaned.WriteRune(r)
+	}
+	s = perceive.RedactSensitive(strings.TrimSpace(cleaned.String()))
+	if maxRunes < 0 {
+		maxRunes = 0
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
 		if n >= maxRunes {
 			break
 		}
@@ -175,10 +249,54 @@ func commitmentTargetKind(st core.State) string {
 	}
 }
 
-// BuildPrompt returns a deterministic canonical JSON prompt document. It
-// includes only safe self-state and sanitized/redacted operator goals/memories;
-// no raw perceived content, previews, paths, config, endpoint, or API key.
+// BuildPrompt returns a deterministic canonical JSON prompt document for the
+// advisory (schema 1) think organ. It includes only safe self-state and
+// sanitized/redacted operator goals/memories; no raw perceived content,
+// previews, paths, config, endpoint, or API key.
 func BuildPrompt(st core.State) ([]byte, error) {
+	return marshalPromptDocument(buildPromptDocument(st))
+}
+
+// BuildPromptFor returns the prompt for the configured think mode: advisory
+// schema 1 (byte-identical to BuildPrompt) or action-loop schema 2 when
+// cfg.LLMEnabled && cfg.LLMActionLoop. The action-loop prompt adds only closed
+// feature-derived actions and safe summaries (pending-notice kind, idle-window
+// flag, validated habitat/world counters); raw untrusted content never appears.
+func BuildPromptFor(st core.State, cfg config.Config) ([]byte, error) {
+	if !cfg.LLMEnabled || !cfg.LLMActionLoop {
+		return BuildPrompt(st)
+	}
+	doc := buildPromptDocument(st)
+	doc.SchemaVersion = ActionLoopPromptVersion
+	doc.AllowedRecommendations = actionLoopRecommendations()
+	doc.AllowedReasons = actionLoopReasons()
+	doc.AllowedActions = allowedActionsFor(cfg)
+	doc.PendingNoticeKind = pendingNoticeKind(st)
+	idleElapsed := st.IdleSeconds >= core.IdleWindowFor(cfg, st)
+	doc.IdleWindowElapsed = &idleElapsed
+	if cfg.HabitatEnabled && st.Habitat != nil && habitat.Valid(*st.Habitat) {
+		h := st.Habitat
+		doc.Habitat = &promptHabitat{
+			Place:      cleanPromptText(h.Place.String(), 16),
+			Hunger:     promptFloat(h.Hunger),
+			Carrying:   h.Carrying,
+			GroveYield: h.GroveYield,
+			Regrowing:  h.RegrowS > 0,
+		}
+	}
+	if cfg.WorldAdapter != "" {
+		w := &promptWorld{Adapter: cleanPromptText(cfg.WorldAdapter, 32)}
+		if st.World != nil && core.ValidWorld(st.World) {
+			w.Pending = len(st.World.Pending)
+			w.Queued = len(st.World.Queued)
+			w.LastResultCode = cleanPromptText(st.World.LastResultCode, 32)
+		}
+		doc.World = w
+	}
+	return marshalPromptDocument(doc)
+}
+
+func buildPromptDocument(st core.State) promptDocument {
 	doc := promptDocument{
 		SchemaVersion:          PromptVersion,
 		AllowedRecommendations: allowedRecommendations(),
@@ -231,6 +349,10 @@ func BuildPrompt(st core.State) ([]byte, error) {
 			Text: cleanPromptText(m.Text, core.MemoryTextMaxRunes),
 		})
 	}
+	return doc
+}
+
+func marshalPromptDocument(doc promptDocument) ([]byte, error) {
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return nil, fmt.Errorf("marshal think prompt: %w", err)
@@ -252,11 +374,17 @@ func BuildPrompt(st core.State) ([]byte, error) {
 	return data, nil
 }
 
-// PromptDigest hashes the exact system and user prompt text bound into the
-// provider request/log record (not a hash of the HTTP envelope or key).
+// PromptDigest hashes the exact advisory system and user prompt text bound into
+// the provider request/log record (not a hash of the HTTP envelope or key).
 func PromptDigest(prompt []byte) string {
+	return PromptDigestFor(SystemPrompt, prompt)
+}
+
+// PromptDigestFor hashes an explicit system prompt plus the user prompt text;
+// the client uses the action-loop system prompt when that mode is configured.
+func PromptDigestFor(systemPrompt string, prompt []byte) string {
 	h := sha256.New()
-	h.Write([]byte(SystemPrompt))
+	h.Write([]byte(systemPrompt))
 	h.Write([]byte{0})
 	h.Write(prompt)
 	return hex.EncodeToString(h.Sum(nil))

@@ -13,14 +13,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"buddy/internal/bootrec"
 	"buddy/internal/config"
 	"buddy/internal/core"
 	"buddy/internal/corpsecheck"
+	"buddy/internal/habitat"
 	"buddy/internal/health"
 	"buddy/internal/narrative"
 	"buddy/internal/retrieval"
@@ -32,6 +36,7 @@ import (
 	"buddy/internal/shell/nooverwrite"
 	"buddy/internal/shell/safety"
 	"buddy/internal/shell/store"
+	worldpkg "buddy/internal/shell/worldadapter"
 )
 
 // usageError marks invalid usage (bad flags/arguments): exit 2 with the usage
@@ -217,7 +222,10 @@ func usageErr() { fmt.Fprint(os.Stderr, usageText) }
 const usageText = `buddy <command> [flags]
 
   init       create state dir, genesis, world dirs, seed notes (--force archives an existing log;
-             -llm enables advisory thinking with -llm-every-s, -llm-timeout-ms, -llm-allow-remote)
+             -llm enables advisory thinking with -llm-every-s, -llm-timeout-ms, -llm-allow-remote;
+             -llm-action-loop lets model advice choose closed actions (requires -llm);
+             -habitat enables the minimal deterministic two-place habitat world;
+             -world-adapter workspace enables the confined file-backed workspace world)
   run        the living tick (-ticks N stops resumable; Ctrl-C or state/kill seals Dead;
              LLM-enabled organisms require BUDDY_LLM_URL + BUDDY_LLM_MODEL[/BUDDY_LLM_API_KEY])
   resume     operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead)
@@ -278,28 +286,121 @@ func effectiveInterval(cfg config.Config, requested time.Duration) time.Duration
 // seedWorldNotes writes the first-run notes into world/notes (never inbox), so
 // the seed material does not fire back-to-back notices. Existing files are left
 // untouched so a re-run or pre-populated notes/ is not clobbered.
-func seedWorldNotes(world, orgID, softIdentity string, n int) error {
-	notes := filepath.Join(world, "notes")
-	if err := os.MkdirAll(notes, 0o755); err != nil {
-		return err
+func seedWorldNotesTracked(world, orgID, softIdentity string, n int) ([]string, error) {
+	notes, err := confinedCreateDir(world, "notes")
+	if err != nil {
+		return nil, err
+	}
+	if entries, rerr := os.ReadDir(notes); rerr == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasPrefix(name, ".seed-") || !strings.HasSuffix(name, ".tmp") {
+				continue
+			}
+			if _, _, cerr := confinedFile(notes, name); cerr != nil {
+				return nil, cerr
+			}
+			if err := os.Remove(filepath.Join(notes, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+		}
+	}
+	created := make([]string, 0, n+1)
+	rollback := func() {
+		for _, p := range created {
+			_ = os.Remove(p)
+		}
+		if len(created) > 0 {
+			_ = syncDirPath(notes)
+		}
 	}
 	writeIfAbsent := func(name, content string) error {
 		p := filepath.Join(notes, name)
-		if _, err := os.Stat(p); err == nil {
+		if li, err := os.Lstat(p); err == nil {
+			if _, _, cerr := confinedFile(notes, name); cerr != nil {
+				return cerr
+			}
+			if li.Size() == 0 {
+				return fmt.Errorf("existing seed note %s is empty; remove it and retry init", name)
+			}
 			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		return os.WriteFile(p, []byte(content), 0o644)
+		tmp, err := os.CreateTemp(notes, ".seed-*.tmp")
+		if err != nil {
+			return err
+		}
+		tmpName := tmp.Name()
+		defer func() { _ = os.Remove(tmpName) }()
+		if _, err := io.WriteString(tmp, content); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		if err := tmp.Close(); err != nil {
+			return err
+		}
+		if err := nooverwrite.Move(tmpName, p); err != nil {
+			if errors.Is(err, os.ErrExist) || os.IsExist(err) {
+				li, lerr := os.Lstat(p)
+				if lerr != nil {
+					return err
+				}
+				if li.Size() == 0 {
+					return fmt.Errorf("existing seed note %s is empty; remove it and retry init", name)
+				}
+				_, _, cerr := confinedFile(notes, name)
+				return cerr
+			}
+			return err
+		}
+		created = append(created, p)
+		return nil
 	}
 	for i := 1; i <= n; i++ {
 		if err := writeIfAbsent(fmt.Sprintf("note-%d.md", i),
 			fmt.Sprintf("first-run note %d of %d for %s\n", i, n, softIdentity)); err != nil {
-			return err
+			rollback()
+			return nil, err
 		}
 	}
-	return writeIfAbsent("self.md", fmt.Sprintf("# self\norganism_id: %s\nsoft_identity: %s\n", orgID, softIdentity))
+	if err := writeIfAbsent("self.md", fmt.Sprintf("# self\norganism_id: %s\nsoft_identity: %s\n", orgID, softIdentity)); err != nil {
+		rollback()
+		return nil, err
+	}
+	if err := syncDirPath(notes); err != nil {
+		rollback()
+		return nil, err
+	}
+	return created, nil
 }
 
-func organismInitialized(p *paths) (bool, error) {
+func seedWorldNotes(world, orgID, softIdentity string, n int) error {
+	_, err := seedWorldNotesTracked(world, orgID, softIdentity, n)
+	return err
+}
+
+func syncDirPath(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	serr := d.Sync()
+	cerr := d.Close()
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	if serr != nil {
+		return serr
+	}
+	return cerr
+}
+
+func inspectExistingOrganism(p *paths) (bool, error) {
 	if _, err := os.Stat(store.SnapshotPath(p.dir)); err == nil {
 		return true, nil
 	} else if !os.IsNotExist(err) {
@@ -312,14 +413,67 @@ func organismInitialized(p *paths) (bool, error) {
 	if len(archs) > 0 {
 		return true, nil
 	}
-	fi, err := os.Stat(eventsPath(p.dir))
-	if err == nil {
-		return fi.Size() > 0, nil
-	}
-	if !os.IsNotExist(err) {
+	path := eventsPath(p.dir)
+	valid, err := store.FirstRecordValid(path)
+	if err != nil {
 		return false, err
 	}
-	return false, nil
+	if valid {
+		return true, nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if fi.Size() == 0 {
+		return false, nil
+	}
+	res, err := store.ReadFile(path, store.Base{})
+	if err != nil {
+		return false, fmt.Errorf("existing events log is corrupt: %w", err)
+	}
+	return len(res.Records) > 0, nil
+}
+
+// repairTornInitLog restores the documented init recovery for an events-only
+// organism whose log has a torn/corrupt tail: Open cuts the tail and init logs
+// the sanctioned LogTruncated record. Snapshot/archive organisms stay
+// side-effect free on repeat init (matching the prior early-return behavior).
+func repairTornInitLog(p *paths) error {
+	if _, err := os.Stat(store.SnapshotPath(p.dir)); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	archs, err := store.ListArchives(p.dir)
+	if err != nil {
+		return err
+	}
+	if len(archs) > 0 {
+		return nil
+	}
+	needs, err := store.TailNeedsRepair(eventsPath(p.dir))
+	if err != nil || !needs {
+		return err
+	}
+	s, evs, err := store.Open(eventsPath(p.dir))
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if len(evs) == 0 {
+		return nil
+	}
+	if removed := s.TruncatedBytes(); removed > 0 {
+		ev := core.LogTruncated{BytesRemoved: removed, ResumedAtSeq: s.LastSeq() + 1}
+		if err := s.AppendGroup([]core.Event{ev}, nil, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func doInit(args []string) error {
@@ -330,13 +484,16 @@ func doInit(args []string) error {
 	llmEvery := fs.Float64("llm-every-s", config.DefaultLLMThinkEveryS, "awake seconds between LLM think requests (with -llm)")
 	llmTimeout := fs.Int("llm-timeout-ms", config.DefaultLLMTimeoutMs, "LLM request timeout in milliseconds (with -llm)")
 	llmRemote := fs.Bool("llm-allow-remote", false, "allow a non-loopback HTTPS LLM endpoint (with -llm)")
+	llmActionLoop := fs.Bool("llm-action-loop", false, "let model advice choose among closed actions (with -llm)")
+	habitat := fs.Bool("habitat", false, "enable the minimal deterministic habitat world")
+	worldAdapter := fs.String("world-adapter", "", "enable an external world adapter (\"\" or \"workspace\")")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	llmFlagSet := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "llm-every-s", "llm-timeout-ms", "llm-allow-remote":
+		case "llm-every-s", "llm-timeout-ms", "llm-allow-remote", "llm-action-loop":
 			llmFlagSet = true
 		}
 	})
@@ -349,9 +506,16 @@ func doInit(args []string) error {
 		cfg.LLMThinkEveryS = *llmEvery
 		cfg.LLMTimeoutMs = *llmTimeout
 		cfg.LLMAllowRemote = *llmRemote
+		cfg.LLMActionLoop = *llmActionLoop
+	}
+	if *habitat {
+		cfg.HabitatEnabled = true
+	}
+	if *worldAdapter != "" {
+		cfg.WorldAdapter = *worldAdapter
 	}
 	if err := cfg.Validate(); err != nil {
-		return usagef("invalid llm config: %v", err)
+		return usagef("invalid config: %v", err)
 	}
 	cfgHash, err := cfg.Hash()
 	if err != nil {
@@ -367,69 +531,175 @@ func doInit(args []string) error {
 		return lerr
 	}
 	defer lock.Release()
-	for _, d := range []string{"inbox", "notes", "journal", "quarantine", filepath.Join("social", "inbox"), filepath.Join("social", "outbox")} {
-		if err := os.MkdirAll(filepath.Join(p.world, d), 0o755); err != nil {
-			return err
-		}
-	}
-	if !*force && (*llm || llmFlagSet) {
-		existing, ierr := organismInitialized(p)
+	if !*force {
+		existing, ierr := inspectExistingOrganism(p)
 		if ierr != nil {
 			return ierr
 		}
 		if existing {
-			return hinted(
-				fmt.Errorf("organism in %s is already initialized; LLM config is immutable and cannot be enabled on an existing organism", p.dir),
-				fmt.Sprintf("use `buddy init -dir %s --force` to archive the existing organism and create a fresh one, or choose a new -dir", p.dir),
-			)
-		}
-	}
-	archived := ""
-	if *force {
-		old := eventsPath(p.dir)
-		ts := time.Now().UnixNano()
-		if _, serr := os.Stat(old); serr == nil {
-			archived = fmt.Sprintf("%s.sealed-%d", old, ts)
-			if err := os.Rename(old, archived); err != nil {
-				return fmt.Errorf("archive %s: %w", old, err)
-			}
-		} else if !os.IsNotExist(serr) {
-			return serr
-		}
-		// Snapshot, archived segments, reserve leases and config belong to the old
-		// organism too; move them aside so the fresh organism cannot fold retired
-		// history, inherit stale leases or read the old config.
-		for _, extra := range []string{store.SnapshotPath(p.dir), store.ArchiveDir(p.dir), effect.LeaseDir(p.dir), organismConfigPath(p.dir)} {
-			if _, serr := os.Stat(extra); serr == nil {
-				if err := os.Rename(extra, fmt.Sprintf("%s.sealed-%d", extra, ts)); err != nil {
-					return fmt.Errorf("archive %s: %w", extra, err)
+			if *llm || llmFlagSet || *habitat || *worldAdapter != "" {
+				kinds := make([]string, 0, 3)
+				if *llm || llmFlagSet {
+					kinds = append(kinds, "LLM")
 				}
-			} else if !os.IsNotExist(serr) {
-				return serr
+				if *habitat {
+					kinds = append(kinds, "habitat")
+				}
+				if *worldAdapter != "" {
+					kinds = append(kinds, "world adapter")
+				}
+				kind := strings.Join(kinds, "/")
+				return hinted(
+					fmt.Errorf("organism in %s is already initialized; %s config is immutable and cannot be enabled on an existing organism", p.dir, kind),
+					fmt.Sprintf("use `buddy init -dir %s --force` to archive the existing organism and create a fresh one, or choose a new -dir", p.dir),
+				)
 			}
-		}
-		// A residual kill-switch file would seal the freshly initialized organism
-		// on its first run; clear it while the init lock is held.
-		if kerr := os.Remove(filepath.Join(p.dir, "kill")); kerr != nil && !os.IsNotExist(kerr) {
-			return fmt.Errorf("clear stale kill file: %w", kerr)
-		}
-	} else {
-		if _, serr := os.Stat(store.SnapshotPath(p.dir)); serr == nil {
-			fmt.Println("already initialized")
-			return nil
-		}
-		if archs, aerr := store.ListArchives(p.dir); aerr == nil && len(archs) > 0 {
+			if rerr := repairTornInitLog(p); rerr != nil {
+				return rerr
+			}
 			fmt.Println("already initialized")
 			return nil
 		}
 	}
-	s, evs, err := store.Open(eventsPath(p.dir))
-	if err != nil {
+	killPath := filepath.Join(p.dir, "kill")
+	if fi, kerr := os.Lstat(killPath); kerr == nil {
+		if !fi.Mode().IsRegular() {
+			return hinted(fmt.Errorf("kill path %s is not a regular file", killPath),
+				fmt.Sprintf("remove the linked or non-regular %s entry manually, then retry init", killPath))
+		}
+	} else if !os.IsNotExist(kerr) {
+		return kerr
+	}
+	if err := os.MkdirAll(p.world, 0o755); err != nil {
 		return err
 	}
-	defer s.Close()
+	for _, d := range [][]string{
+		{"inbox"}, {"notes"}, {"journal"}, {"quarantine"}, {"social", "inbox"}, {"social", "outbox"},
+	} {
+		if _, err := confinedCreateDir(p.world, d...); err != nil {
+			return err
+		}
+	}
+	if cfg.WorldAdapter != "" {
+		if err := worldpkg.EnsureLayoutFor(cfg, p.world); err != nil {
+			return fmt.Errorf("create world adapter layout: %w", err)
+		}
+	}
+	var id string
+	const softIdentity = "curious"
+	var seededNotes []string
+	cleanupSeeds := func() error {
+		var errs []error
+		for _, note := range seededNotes {
+			if rerr := os.Remove(note); rerr != nil && !os.IsNotExist(rerr) {
+				errs = append(errs, fmt.Errorf("remove seed %s: %w", note, rerr))
+			}
+		}
+		if len(seededNotes) > 0 {
+			if serr := syncDirPath(filepath.Join(p.world, "notes")); serr != nil {
+				errs = append(errs, fmt.Errorf("sync notes dir: %w", serr))
+			}
+		}
+		seededNotes = nil
+		return errors.Join(errs...)
+	}
+	joinRollback := func(primary, rollbackErr error) error {
+		if rollbackErr == nil {
+			return primary
+		}
+		if primary == nil {
+			return rollbackErr
+		}
+		return fmt.Errorf("%w (rollback incomplete: %v)", primary, rollbackErr)
+	}
+	if *force {
+		id, err = newID()
+		if err != nil {
+			return err
+		}
+		seededNotes, err = seedWorldNotesTracked(p.world, id, softIdentity, cfg.SeedNotes)
+		if err != nil {
+			return err
+		}
+	}
+	type movedPath struct{ from, to string }
+	var moved []movedPath
+	archived := ""
+	rollbackMoves := func() error {
+		var errs []error
+		for i := len(moved) - 1; i >= 0; i-- {
+			if rerr := os.Rename(moved[i].to, moved[i].from); rerr != nil {
+				errs = append(errs, fmt.Errorf("restore %s: %w", moved[i].from, rerr))
+			}
+		}
+		if serr := cleanupSeeds(); serr != nil {
+			errs = append(errs, serr)
+		}
+		return errors.Join(errs...)
+	}
+	var s *store.Store
+	rollbackInit := func(removeConfig bool) error {
+		var errs []error
+		if s != nil {
+			if cerr := s.Close(); cerr != nil {
+				errs = append(errs, fmt.Errorf("close new active log: %w", cerr))
+			}
+			s = nil
+		}
+		if rerr := os.Remove(eventsPath(p.dir)); rerr != nil && !os.IsNotExist(rerr) {
+			errs = append(errs, fmt.Errorf("remove new events log: %w", rerr))
+		}
+		if removeConfig {
+			if rerr := os.Remove(organismConfigPath(p.dir)); rerr != nil && !os.IsNotExist(rerr) {
+				errs = append(errs, fmt.Errorf("remove new organism config: %w", rerr))
+			}
+		}
+		for i := len(moved) - 1; i >= 0; i-- {
+			if rerr := os.Rename(moved[i].to, moved[i].from); rerr != nil {
+				errs = append(errs, fmt.Errorf("restore %s: %w", moved[i].from, rerr))
+			}
+		}
+		if serr := cleanupSeeds(); serr != nil {
+			errs = append(errs, serr)
+		}
+		return errors.Join(errs...)
+	}
+	if *force {
+		ts := time.Now().UnixNano()
+		// The active log, snapshot, archived segments, reserve leases and config
+		// belong to the old organism; move them aside so the fresh organism cannot
+		// fold retired history, inherit stale leases or read the old config. Roll
+		// back earlier renames if a later archive step fails.
+		targets := []string{eventsPath(p.dir), store.SnapshotPath(p.dir), store.ArchiveDir(p.dir), effect.LeaseDir(p.dir), organismConfigPath(p.dir)}
+		for i, target := range targets {
+			if _, serr := os.Stat(target); serr == nil {
+				dest := fmt.Sprintf("%s.sealed-%d", target, ts)
+				if err := os.Rename(target, dest); err != nil {
+					return joinRollback(fmt.Errorf("archive %s: %w", target, err), rollbackMoves())
+				}
+				moved = append(moved, movedPath{from: target, to: dest})
+				if i == 0 {
+					archived = dest
+				}
+			} else if !os.IsNotExist(serr) {
+				return joinRollback(serr, rollbackMoves())
+			}
+		}
+	}
+	var evs []core.Event
+	s, evs, err = store.Open(eventsPath(p.dir))
+	if err != nil {
+		return joinRollback(err, rollbackInit(false))
+	}
+	defer func() {
+		if s != nil {
+			_ = s.Close()
+		}
+	}()
 	if len(evs) > 0 {
-		// A torn tail cut during Open must be visible like any other boot.
+		// A torn tail cut during Open must be visible like any other boot. This
+		// path owns a pre-existing initialized log, so it is not rolled back as a
+		// failed fresh init.
 		if s.TruncatedBytes() > 0 {
 			ev := core.LogTruncated{BytesRemoved: s.TruncatedBytes(), ResumedAtSeq: s.LastSeq() + 1}
 			if err := s.AppendGroup([]core.Event{ev}, nil, true); err != nil {
@@ -439,29 +709,38 @@ func doInit(args []string) error {
 		fmt.Println("already initialized")
 		return nil
 	}
-	id, err := newID()
-	if err != nil {
-		return err
+	// Seed notes before config/Genesis so a seed failure cannot leave an
+	// initialized organism with an incomplete world. Config is still written
+	// before Genesis so a crash cannot leave an LLM-enabled Genesis without it.
+	if id == "" {
+		id, err = newID()
+		if err != nil {
+			return joinRollback(err, rollbackInit(false))
+		}
+		seededNotes, err = seedWorldNotesTracked(p.world, id, softIdentity, cfg.SeedNotes)
+		if err != nil {
+			return joinRollback(err, rollbackInit(false))
+		}
 	}
-	// Write config before Genesis so a crash cannot leave an LLM-enabled Genesis
-	// without its persisted immutable config.
+	// A residual kill-switch file would seal the freshly initialized organism
+	// on its first run; clear it while the init lock is held.
+	if kerr := os.Remove(killPath); kerr != nil && !os.IsNotExist(kerr) {
+		return joinRollback(hinted(fmt.Errorf("clear stale kill file: %w", kerr),
+			fmt.Sprintf("remove %s manually, then retry init", killPath)), rollbackInit(false))
+	}
 	if err := writeOrganismConfig(p.dir, cfg); err != nil {
-		return err
+		return joinRollback(err, rollbackInit(true))
 	}
-	const softIdentity = "curious"
 	if err := s.AppendGroup([]core.Event{core.Genesis{OrganismID: id, SoftIdentity: softIdentity, ConfigHash: cfgHash}}, nil, true); err != nil {
-		return err
+		return joinRollback(err, rollbackInit(true))
 	}
 	// A torn first record can be cut before any valid Genesis exists; record the
 	// sanctioned cut right after the fresh Genesis so it is part of the history.
 	if removed := s.TruncatedBytes(); removed > 0 {
 		ev := core.LogTruncated{BytesRemoved: removed, ResumedAtSeq: s.LastSeq() + 1}
 		if err := s.AppendGroup([]core.Event{ev}, nil, true); err != nil {
-			return err
+			return joinRollback(err, rollbackInit(true))
 		}
-	}
-	if err := seedWorldNotes(p.world, id, softIdentity, cfg.SeedNotes); err != nil {
-		return err
 	}
 	if archived != "" {
 		fmt.Printf("archived previous log to %s\n", archived)
@@ -529,6 +808,11 @@ func checkSnapshotConfigHash(cfg config.Config, snap *store.Snapshot) error {
 func checkConfigForState(p *paths, cfg config.Config, evs []core.Event) error {
 	snap, err := store.LoadSnapshot(p.dir)
 	if err != nil {
+		if errors.Is(err, store.ErrSnapshotCorrupt) {
+			// A corrupt snapshot can be recovered by full replay when the log is
+			// genesis-rooted; verify the immutable config against that history.
+			return checkConfigHash(cfg, evs)
+		}
 		return err
 	}
 	if snap != nil {
@@ -645,11 +929,16 @@ func loadWrite(p *paths) (config.Config, core.State, *store.Store, bootrec.Resul
 	// Reconcile effects planned but never confirmed (crash between effect and
 	// append), by checking the artifact against its planned hash. Rotation only
 	// happens at settled tick boundaries, so the tail carries any unresolved plan.
-	bootRes, err := bootrec.Reconcile(sess, s, loaded.Events, func(path, hash string) (bool, bool) { return effect.ArtifactCheck(p.world, path, hash) })
+	// The configured world adapter's request dir is a closed allowed artifact
+	// dir in addition to journal/social outbox.
+	extraDirs := worldpkg.ArtifactDirsFor(cfg)
+	bootRes, err := bootrec.Reconcile(sess, s, loaded.Events, func(path, hash string) (bool, bool) {
+		return effect.ArtifactCheckWith(p.world, path, hash, extraDirs)
+	})
 	if err != nil {
 		return fail(err)
 	}
-	if cleaned := effect.SweepStaleTemps(p.world); cleaned > 0 {
+	if cleaned := effect.SweepStaleTempsFor(p.world, extraDirs); cleaned > 0 {
 		fmt.Fprintf(os.Stderr, "boot: removed %d stale effect temp file(s)\n", cleaned)
 	}
 	return cfg, sess.St, s, bootRes, nil
@@ -671,18 +960,62 @@ func doStatus(args []string) error {
 	// The one human signal first, then the detail.
 	fmt.Printf("liveness = %s  reason=%q  last_action_age_s=%.0f  next_expected=%s\n",
 		h.Verdict, h.Reason, h.LastActionAgeS, health.HumanDuration(h.NextExpectedS))
+	if st.Habitat != nil {
+		if habitat.Valid(*st.Habitat) {
+			fmt.Printf("habitat = place=%s carrying=%d grove_yield=%d hunger=%.2f\n",
+				st.Habitat.Place, st.Habitat.Carrying, st.Habitat.GroveYield, st.Habitat.Hunger)
+		} else {
+			fmt.Println("habitat = invalid")
+		}
+	}
+	invalidHabitat := st.Habitat != nil && !habitat.Valid(*st.Habitat)
+	invalidWorld := st.World != nil && !core.ValidWorld(st.World)
+	if st.World != nil {
+		if invalidWorld {
+			fmt.Println("world = invalid")
+		} else {
+			code := st.World.LastResultCode
+			if code == "" {
+				code = "none"
+			}
+			fmt.Printf("world = adapter=workspace pending=%d queued=%d submitted=%d results=%d ok=%d failed=%d last_code=%s\n",
+				len(st.World.Pending), len(st.World.Queued), st.World.Submitted, st.World.Results, st.World.OK, st.World.Failed, code)
+		}
+	}
 
-	b, err := json.MarshalIndent(map[string]any{
+	stateView, _ := statusStateForJSON(st)
+	payload := map[string]any{
 		"verdict":            h.Verdict,
 		"meaningful_actions": h.Meaningful,
 		"seq":                lastSeq(recs),
-		"state":              st,
-	}, "", "  ")
+		"state":              stateView,
+	}
+	if invalidHabitat {
+		payload["habitat_invalid"] = true
+	}
+	if invalidWorld {
+		payload["world_invalid"] = true
+	}
+	b, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err
 	}
 	fmt.Println(string(b))
 	return nil
+}
+
+func statusStateForJSON(st core.State) (core.State, bool) {
+	invalid := false
+	view := st
+	if st.Habitat != nil && !habitat.Valid(*st.Habitat) {
+		view.Habitat = nil
+		invalid = true
+	}
+	if st.World != nil && !core.ValidWorld(st.World) {
+		view.World = nil
+		invalid = true
+	}
+	return view, invalid
 }
 
 func doTail(args []string) error {
@@ -801,7 +1134,7 @@ func doSimulate(args []string) error {
 	if err := s.Sync(); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(map[string]any{
+	summary := map[string]any{
 		"ticks":     *n,
 		"lived_s":   sess.St.LivedSeconds,
 		"mode":      sess.St.Mode,
@@ -810,7 +1143,41 @@ func doSimulate(args []string) error {
 		"journals":  len(sess.St.JournalRefs),
 		"sleeps":    sess.St.SleepCount,
 		"seq":       s.LastSeq(),
-	}, "", "  ")
+	}
+	if sess.St.Habitat != nil {
+		if habitat.Valid(*sess.St.Habitat) {
+			hab := sess.St.Habitat
+			summary["habitat"] = map[string]any{
+				"place":       hab.Place.String(),
+				"hunger":      hab.Hunger,
+				"carrying":    hab.Carrying,
+				"grove_yield": hab.GroveYield,
+				"moves":       hab.Moves,
+				"forages":     hab.Forages,
+				"eats":        hab.Eats,
+			}
+		} else {
+			summary["habitat"] = map[string]any{"invalid": true}
+		}
+	}
+	if sess.St.World != nil {
+		if core.ValidWorld(sess.St.World) {
+			ws := sess.St.World
+			summary["world"] = map[string]any{
+				"adapter":   cfg.WorldAdapter,
+				"pending":   len(ws.Pending),
+				"queued":    len(ws.Queued),
+				"submitted": ws.Submitted,
+				"results":   ws.Results,
+				"ok":        ws.OK,
+				"failed":    ws.Failed,
+				"last_code": ws.LastResultCode,
+			}
+		} else {
+			summary["world"] = map[string]any{"invalid": true}
+		}
+	}
+	b, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -1134,13 +1501,14 @@ func newGoalID() (string, error) {
 }
 
 func cliOneLine(s string, max int) string {
+	s = strings.ToValidUTF8(s, "")
 	var b strings.Builder
 	n := 0
 	for _, r := range s {
-		if r == '\n' || r == '\r' || r == '\t' {
+		if r == '\n' || r == '\r' || r == '\t' || r == 0x2028 || r == 0x2029 {
 			r = ' '
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if n >= max {
@@ -1280,6 +1648,9 @@ func doGoal(args []string) error {
 }
 
 func validateSocialText(s string) ([]byte, error) {
+	if !utf8.ValidString(s) {
+		return nil, fmt.Errorf("message text must be valid UTF-8")
+	}
 	if strings.TrimSpace(s) == "" {
 		return nil, fmt.Errorf("message text must not be empty")
 	}

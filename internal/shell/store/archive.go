@@ -162,19 +162,28 @@ func ReadAllSequenced(stateDir string) ([]Sequenced, error) {
 			snap = nil
 		}
 	}
-	if serr != nil && !errors.Is(serr, ErrSnapshotCorrupt) {
-		return nil, serr
+	if serr != nil {
+		if !errors.Is(serr, ErrSnapshotCorrupt) {
+			return nil, serr
+		}
+		// Keep the snapshot corruption as the primary cause when genesis replay
+		// cannot run (for example, retention pruned the oldest archives).
+		snap = nil
+	}
+	var snapErr error
+	if serr != nil {
+		snapErr = serr
 	}
 	if snap != nil {
 		base = Base{Seq: snap.ArchiveBaseSeq, Hash: snap.ArchiveBaseHash}
 	}
 	archived, seq, hash, err := readArchivedRecords(stateDir, base)
 	if err != nil {
-		return nil, err
+		return nil, fallbackError(snapErr, err)
 	}
 	r, err := ReadFile(eventsFile(stateDir), Base{Seq: seq, Hash: hash})
 	if err != nil {
-		return nil, err
+		return nil, fallbackError(snapErr, err)
 	}
 	out := make([]Sequenced, 0, len(archived)+len(r.Records))
 	out = append(out, archived...)

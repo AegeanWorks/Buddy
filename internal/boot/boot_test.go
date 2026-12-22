@@ -34,6 +34,18 @@ func TestRecoverOrphans(t *testing.T) {
 	}
 }
 
+func TestRecoverOrphansDenialOverridesMatch(t *testing.T) {
+	events := []core.Event{core.EffectPlanned{ID: "e-0000000000000001", Path: "/j/e", ContentHash: "h"}}
+	rec := boot.RecoverOrphansEx(events, func(string, string) (bool, bool) { return true, true }, nil)
+	if !rec.Denied || len(rec.Events) != 1 {
+		t.Fatalf("denial must be authoritative: denied=%v events=%v", rec.Denied, rec.Events)
+	}
+	done, ok := rec.Events[0].(core.EffectDone)
+	if !ok || done.OK || done.ID != "e-0000000000000001" {
+		t.Fatalf("denied-but-matched effect must not be recovered OK: %+v", rec.Events)
+	}
+}
+
 func TestRecoverNoPlans(t *testing.T) {
 	out, _ := boot.RecoverOrphans([]core.Event{core.Tick{Ts: 1, Dt: 1}}, nil)
 	if len(out) != 0 {

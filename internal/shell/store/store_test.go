@@ -501,3 +501,97 @@ func TestUnterminatedCompleteRecordIsAccepted(t *testing.T) {
 		t.Fatalf("expected 3 records after append, got %d", len(recs))
 	}
 }
+
+func TestTailNeedsRepair(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.log")
+	if needs, err := store.TailNeedsRepair(path); err != nil || needs {
+		t.Fatalf("missing log tail = %v, %v; want false, nil", needs, err)
+	}
+	s, _, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{
+		core.Genesis{OrganismID: "tail", SoftIdentity: "curious"},
+		core.Tick{Ts: 1, Dt: 1},
+	}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if needs, err := store.TailNeedsRepair(path); err != nil || needs {
+		t.Fatalf("clean log tail = %v, %v; want false, nil", needs, err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(append([]byte{}, raw...), []byte(`{"seq":3,"type":"Tick","payload":{"ts":2`)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if needs, err := store.TailNeedsRepair(path); err != nil || !needs {
+		t.Fatalf("partial-line tail = %v, %v; want true, nil", needs, err)
+	}
+	if err := os.WriteFile(path, append(append([]byte{}, raw...), "not-json\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if needs, err := store.TailNeedsRepair(path); err != nil || !needs {
+		t.Fatalf("malformed-line tail = %v, %v; want true, nil", needs, err)
+	}
+	if err := os.WriteFile(path, append(append([]byte{}, raw...), '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if needs, err := store.TailNeedsRepair(path); err != nil || !needs {
+		t.Fatalf("blank-line tail = %v, %v; want true, nil", needs, err)
+	}
+	if err := os.WriteFile(path, raw[:len(raw)-1], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if needs, err := store.TailNeedsRepair(path); err != nil || !needs {
+		t.Fatalf("unterminated-record tail = %v, %v; want true, nil", needs, err)
+	}
+}
+
+func TestSyncsCountsStoreFsyncs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.log")
+	s, _, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Syncs(); got != 0 {
+		t.Fatalf("fresh store Syncs = %d, want 0", got)
+	}
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 1, Dt: 1}}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Syncs(); got != 0 {
+		t.Fatalf("non-fsync append Syncs = %d, want 0", got)
+	}
+	if err := s.AppendGroup([]core.Event{core.Tick{Ts: 2, Dt: 1}}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Syncs(); got != 1 {
+		t.Fatalf("fsync append Syncs = %d, want 1", got)
+	}
+	if err := s.AppendGroup(nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Syncs(); got != 2 {
+		t.Fatalf("empty fsync append Syncs = %d, want 2", got)
+	}
+	if err := s.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Syncs(); got != 3 {
+		t.Fatalf("Sync Syncs = %d, want 3", got)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Syncs(); got != 4 {
+		t.Fatalf("Close Syncs = %d, want 4", got)
+	}
+}

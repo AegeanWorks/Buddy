@@ -539,6 +539,21 @@ func TestArchiveRetentionPrunesOldestAndAnchorsBase(t *testing.T) {
 	}
 	if _, err := store.LoadRead(stateDir); err == nil {
 		t.Fatal("corrupt snapshot with pruned archives must not full-replay silently")
+	} else if !errors.Is(err, store.ErrSnapshotCorrupt) || !strings.Contains(err.Error(), "fallback replay failed") {
+		t.Fatalf("LoadRead error lost snapshot cause: %v", err)
+	}
+	if _, _, err := store.LoadWrite(stateDir); err == nil {
+		t.Fatal("corrupt snapshot with pruned archives must fail on write load")
+	} else if !errors.Is(err, store.ErrSnapshotCorrupt) || !strings.Contains(err.Error(), "fallback replay failed") {
+		t.Fatalf("LoadWrite error lost snapshot cause: %v", err)
+	}
+	if _, err := store.ReadAllSequenced(stateDir); err == nil {
+		t.Fatal("corrupt snapshot with pruned archives must fail ReadAllSequenced")
+	} else if !errors.Is(err, store.ErrSnapshotCorrupt) || !strings.Contains(err.Error(), "fallback replay failed") {
+		t.Fatalf("ReadAllSequenced error lost snapshot cause: %v", err)
+	}
+	if _, err := os.Stat(store.SnapshotPath(stateDir)); err != nil {
+		t.Fatalf("unrecoverable fallback quarantined the snapshot anchor: %v", err)
 	}
 }
 

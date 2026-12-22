@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
+	"buddy/internal/habitat"
 )
 
 func fuzzEvents(data []byte) []core.Event {
@@ -20,7 +22,8 @@ func fuzzEvents(data []byte) []core.Event {
 		b := data[i+2]
 		c := data[i+3]
 		id := fmt.Sprintf("e-%016x", b&0x7f)
-		switch data[i] % 39 {
+		taskHash := fmt.Sprintf("%064x", uint64(b))
+		switch data[i] % 45 {
 		case 0:
 			evs = append(evs, core.Genesis{OrganismID: fmt.Sprintf("g%d", a%10), SoftIdentity: "fuzz"})
 		case 1:
@@ -104,11 +107,32 @@ func fuzzEvents(data []byte) []core.Event {
 		case 35:
 			evs = append(evs, core.ThinkRequested{ID: fmt.Sprintf("t-%016x", b&0x7f), RequestTick: uint64(c), DeadlineMs: 1000 + a%1000, NextDueAwakeS: float64(c % 100)})
 		case 36:
-			evs = append(evs, core.ThinkCompleted{ID: fmt.Sprintf("t-%016x", b&0x7f), Recommendation: core.LLMRecommendationWait, Confidence: float64(c%11) / 10, Reason: core.LLMReasonOther, Model: "fuzz", PromptSHA256: fmt.Sprintf("%064x", uint64(a)), InputTokens: int64(b), OutputTokens: int64(c), DurationMs: a})
+			recs := []string{core.LLMRecommendationNoticed, core.LLMRecommendationSelf, core.LLMRecommendationRest,
+				core.LLMRecommendationWait, core.LLMRecommendationAbstain, core.LLMRecommendationMove,
+				core.LLMRecommendationForage, core.LLMRecommendationEat}
+			reasons := []string{core.LLMReasonNoveltyPending, core.LLMReasonIdleAlignment, core.LLMReasonLowEnergy,
+				core.LLMReasonGoalFocus, core.LLMReasonHunger, core.LLMReasonWorldTask, core.LLMReasonOther}
+			evs = append(evs, core.ThinkCompleted{ID: fmt.Sprintf("t-%016x", b&0x7f), Recommendation: recs[int(c)%len(recs)], Confidence: float64(c%11) / 10, Reason: reasons[int(a)%len(reasons)], Model: "fuzz", PromptSHA256: fmt.Sprintf("%064x", uint64(a)), InputTokens: int64(b), OutputTokens: int64(c), DurationMs: a})
 		case 37:
 			evs = append(evs, core.ThinkFailed{ID: fmt.Sprintf("t-%016x", b&0x7f), Failure: core.LLMFailureHTTP, Model: "fuzz", PromptSHA256: ""})
 		case 38:
 			evs = append(evs, core.ThinkTimedOut{ID: fmt.Sprintf("t-%016x", b&0x7f)})
+		case 39:
+			evs = append(evs, core.HabitatAction{Action: habitat.Action(b)})
+		case 40:
+			evs = append(evs, core.Perceived{Source: core.WorldSourceWorkspace, Hash: taskHash, Size: int64(a % 100), IsNovel: b&1 == 1})
+		case 41:
+			evs = append(evs, core.EffectRequested{ID: id, Type: core.WorldEffectRequest, KindName: "noticed", TaskHash: taskHash})
+		case 42:
+			evs = append(evs, core.EffectDone{ID: id, OK: c&1 == 0, Path: "/w/workspace/requests/" + id + ".json", Hash: "wh", Reason: "ok", Type: core.WorldEffectRequest, TaskHash: taskHash})
+		case 43:
+			code := "done"
+			if c&2 == 2 {
+				code = "Bad"
+			}
+			evs = append(evs, core.WorldResult{RequestID: id, TaskHash: taskHash, OK: c&1 == 0, Code: code})
+		case 44:
+			evs = append(evs, core.PolicyDecision{ThinkID: fmt.Sprintf("t-%016x", b&0x7f), Proposal: core.LLMRecommendationSelf, Action: core.LLMRecommendationSelf, Applied: b&1 == 0, Reason: core.PolicyReasonOK})
 		}
 	}
 	return evs
@@ -167,6 +191,12 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 	if st.PendingFrom != "" && !core.ValidPeerID(st.PendingFrom) {
 		t.Fatalf("invalid PendingFrom %q", st.PendingFrom)
 	}
+	if st.PendingNotice == "" && st.PendingSource != "" {
+		t.Fatalf("stale PendingSource %q without pending notice", st.PendingSource)
+	}
+	if st.World != nil && !core.ValidWorld(st.World) {
+		t.Fatalf("invalid world state: %+v", *st.World)
+	}
 	if st.LLM != nil {
 		l := st.LLM
 		if math.IsNaN(l.NextDueAwakeS) || math.IsInf(l.NextDueAwakeS, 0) || l.NextDueAwakeS < 0 {
@@ -197,6 +227,24 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 		if l.LastInputTokens < 0 || l.LastOutputTokens < 0 || l.LastDurationMs < 0 {
 			t.Fatalf("negative LLM stats: %+v", l)
 		}
+		if l.LastThinkID != "" && !core.ValidThinkID(l.LastThinkID) {
+			t.Fatalf("invalid LastThinkID %q", l.LastThinkID)
+		}
+		if l.PolicyConsumedID != "" && !core.ValidThinkID(l.PolicyConsumedID) {
+			t.Fatalf("invalid PolicyConsumedID %q", l.PolicyConsumedID)
+		}
+		if l.LastPolicyProposal != "" && !core.ValidLLMRecommendation(l.LastPolicyProposal) {
+			t.Fatalf("invalid LastPolicyProposal %q", l.LastPolicyProposal)
+		}
+		if !core.ValidPolicyAction(l.LastPolicyAction) {
+			t.Fatalf("invalid LastPolicyAction %q", l.LastPolicyAction)
+		}
+		if l.LastPolicyReason != "" && !core.ValidPolicyReason(l.LastPolicyReason) {
+			t.Fatalf("invalid LastPolicyReason %q", l.LastPolicyReason)
+		}
+	}
+	if st.Habitat != nil && !habitat.Valid(*st.Habitat) {
+		t.Fatalf("invalid habitat state: %+v", *st.Habitat)
 	}
 }
 
@@ -219,13 +267,139 @@ func FuzzReduceArbitraryStream(f *testing.F) {
 	})
 }
 
+func habitatCounterSum(h *habitat.State) uint64 {
+	if h == nil {
+		return 0
+	}
+	return h.Moves + h.Forages + h.Eats
+}
+
+// Property: the same arbitrary stream with the habitat enabled keeps the world
+// folded state valid and deterministic, and its emitted events fold safely with
+// matching habitat action-counter delta.
+func FuzzReduceHabitatArbitraryStream(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 1, 2, 2, 1, 39, 1, 2, 3, 39, 1, 2, 3})
+	f.Add([]byte{39, 1, 2, 3, 1, 2, 4, 1, 39, 1, 2, 3, 0, 1, 2, 3})
+	f.Add([]byte{39, 1, 99, 0})
+	f.Add([]byte{39, 1, 255, 0, 39, 1, 2, 0})
+	f.Add([]byte{0, 1, 0, 0, 1, 1, 2, 0, 39, 1, 99, 0, 12, 1, 0, 0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		cfg := config.Default()
+		cfg.HabitatEnabled = true
+		evs := fuzzEvents(data)
+		st1, emitted, _ := core.Reduce(cfg, core.NewState(), evs)
+		st2, _, _ := core.Reduce(cfg, core.NewState(), evs)
+		if !reflect.DeepEqual(st1, st2) {
+			t.Fatalf("habitat reducer non-deterministic for %d events", len(evs))
+		}
+		checkStateInvariants(t, st1, cfg)
+		folded, _, _ := core.Reduce(cfg, st1, emitted)
+		checkStateInvariants(t, folded, cfg)
+		emittedHab := 0
+		for _, ev := range emitted {
+			if _, ok := ev.(core.HabitatAction); ok {
+				emittedHab++
+			}
+		}
+		if delta := habitatCounterSum(folded.Habitat) - habitatCounterSum(st1.Habitat); delta != uint64(emittedHab) {
+			t.Fatalf("emitted habitat actions=%d but counter delta=%d (emitted=%+v)", emittedHab, delta, emitted)
+		}
+	})
+}
+
+// Property: the same arbitrary stream with the workspace adapter enabled keeps
+// World state valid, bounded and deterministic, and emitted events fold safely.
+func FuzzReduceWorkspaceArbitraryStream(f *testing.F) {
+	// Genesis, workspace Perceived(hash from b=5), Tick, world EffectRequested,
+	// world EffectDone(OK), matching WorldResult(OK, done), invalid-code result.
+	f.Add([]byte{
+		0, 1, 2, 0,
+		40, 1, 5, 0,
+		1, 2, 2, 1,
+		41, 1, 5, 0,
+		42, 1, 5, 0,
+		43, 1, 5, 0,
+		43, 1, 5, 2,
+	})
+	f.Add([]byte{0, 1, 2, 0, 40, 1, 255, 1, 1, 1, 2, 0, 42, 1, 255, 0, 43, 1, 255, 0})
+	f.Add([]byte{41, 1, 1, 0, 42, 1, 1, 0, 42, 1, 1, 0, 43, 1, 1, 0, 43, 1, 1, 0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		cfg := config.Default()
+		cfg.WorldAdapter = config.WorldAdapterWorkspace
+		evs := fuzzEvents(data)
+		st1, emitted, _ := core.Reduce(cfg, core.NewState(), evs)
+		st2, _, _ := core.Reduce(cfg, core.NewState(), evs)
+		if !reflect.DeepEqual(st1, st2) {
+			t.Fatalf("workspace reducer non-deterministic for %d events", len(evs))
+		}
+		checkStateInvariants(t, st1, cfg)
+		folded, _, _ := core.Reduce(cfg, st1, emitted)
+		checkStateInvariants(t, folded, cfg)
+		if st1.World != nil && len(st1.World.Pending) > core.WorldPendingCap {
+			t.Fatalf("world pending unbounded: %d", len(st1.World.Pending))
+		}
+	})
+}
+
+// Property: the same arbitrary stream with the action loop + habitat enabled
+// keeps policy/LLM state valid and deterministic, emitted decisions fold
+// safely, and each completed think can be consumed at most once.
+func FuzzReducePolicyArbitraryStream(f *testing.F) {
+	// Genesis, Tick, ThinkRequested(t-...01), ThinkCompleted(self), Tick, PolicyDecision.
+	f.Add([]byte{
+		0, 1, 2, 0,
+		1, 1, 2, 1,
+		35, 1, 1, 1,
+		36, 1, 1, 1,
+		1, 2, 2, 0,
+		44, 1, 1, 0,
+	})
+	// Moves/forages/eats advice against the habitat, halt/resume, log-only records.
+	f.Add([]byte{0, 1, 1, 0, 39, 1, 1, 0, 35, 1, 2, 0, 36, 2, 3, 6, 1, 1, 2, 0, 12, 1, 1, 0, 13, 1, 1, 0, 39, 1, 2, 0})
+	f.Add([]byte{36, 1, 1, 7, 44, 1, 1, 0, 44, 1, 1, 1})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		cfg := config.Default()
+		cfg.LLMEnabled = true
+		cfg.LLMThinkEveryS = 10
+		cfg.LLMTimeoutMs = 1000
+		cfg.LLMActionLoop = true
+		cfg.HabitatEnabled = true
+		evs := fuzzEvents(data)
+		st1, emitted, _ := core.Reduce(cfg, core.NewState(), evs)
+		st2, _, _ := core.Reduce(cfg, core.NewState(), evs)
+		if !reflect.DeepEqual(st1, st2) {
+			t.Fatalf("policy reducer non-deterministic for %d events", len(evs))
+		}
+		checkStateInvariants(t, st1, cfg)
+		folded, _, _ := core.Reduce(cfg, st1, emitted)
+		checkStateInvariants(t, folded, cfg)
+		for _, ev := range emitted {
+			if d, ok := ev.(core.PolicyDecision); ok {
+				if !core.ValidThinkID(d.ThinkID) || !core.ValidLLMRecommendation(d.Proposal) ||
+					!core.ValidPolicyAction(d.Action) || !core.ValidPolicyReason(d.Reason) {
+					t.Fatalf("invalid emitted PolicyDecision: %+v", d)
+				}
+				if d.Applied && d.Reason != core.PolicyReasonOK {
+					t.Fatalf("applied PolicyDecision with non-ok reason: %+v", d)
+				}
+			}
+		}
+	})
+}
+
 // Decode must reject/handle arbitrary kind+payload without panicking.
 func FuzzDecodeArbitraryPayload(f *testing.F) {
 	f.Add("Tick", []byte(`{"ts":1,"dt":2}`))
 	f.Add("Genesis", []byte(`{"organism_id":"x"}`))
 	f.Add("unknown", []byte(`{}`))
 	f.Add("Committed", []byte(`{"action":1,"target":"h","deadline_s":1}`))
+	f.Add("WorldResult", []byte(`{"request_id":"e-0123456789abcdef","task_hash":"`+strings.Repeat("a", 64)+`","ok":true,"code":"done"}`))
+	f.Add("HabitatAction", []byte(`{"action":255}`))
+	f.Add("PolicyDecision", []byte(`{"think_id":"t-0123456789abcdef","proposal":"self","action":"self","applied":true,"reason":"ok"}`))
 	f.Fuzz(func(t *testing.T, kind string, payload []byte) {
-		_, _ = core.Decode(kind, payload)
+		ev, err := core.Decode(kind, payload)
+		if err == nil && ev == nil {
+			t.Fatalf("Decode(%q) returned nil event with nil error", kind)
+		}
 	})
 }

@@ -30,8 +30,8 @@ func TestPureBackendParityGate(t *testing.T) {
 	goBin := goTool(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, goBin, "test", "-mod=readonly", "-count=1",
-		"-run", "^TestKernelMatchesGoReference$", ".")
+	cmd := exec.CommandContext(ctx, goBin, "test", "-mod=readonly", "-count=1", "-v",
+		"-run", "^(TestKernelMatchesGoReference|TestBackendMatchesBuildMode)$", ".")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -42,5 +42,8 @@ func TestPureBackendParityGate(t *testing.T) {
 	}
 	if strings.Contains(string(out), "FAIL") {
 		t.Fatalf("pure parity output reports failure: %s", out)
+	}
+	if !strings.Contains(string(out), "backend = pure") {
+		t.Fatalf("pure subprocess did not report pure backend: %s", out)
 	}
 }

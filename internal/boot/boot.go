@@ -108,14 +108,15 @@ func recoverOrphans(events []core.Event, check ArtifactChecker, leaseExists func
 		}
 		if denied {
 			deniedAny = true
+			matched = false // denial is authoritative even if a checker also reported a match
 		}
 		if matched {
-			okOut = append(okOut, core.EffectDone{ID: id, OK: true, Path: p.Path, Hash: p.ContentHash, Reason: "recovered", Type: p.Type, To: p.To})
+			okOut = append(okOut, core.EffectDone{ID: id, OK: true, Path: p.Path, Hash: p.ContentHash, Reason: "recovered", Type: p.Type, To: p.To, TaskHash: p.TaskHash})
 		} else if started[id] || leased[id] || (leaseExists != nil && leaseExists(id)) {
 			unknownAny = true
 			unkOut = append(unkOut, core.OutcomeUnknown{ID: id, Path: p.Path, Reason: "outcome-unknown"})
 		} else {
-			failOut = append(failOut, core.EffectDone{ID: id, OK: false, Path: p.Path, Reason: core.EffectReasonOrphaned, Type: p.Type, To: p.To})
+			failOut = append(failOut, core.EffectDone{ID: id, OK: false, Path: p.Path, Reason: core.EffectReasonOrphaned, Type: p.Type, To: p.To, TaskHash: p.TaskHash})
 		}
 	}
 	evs := append(append(okOut, unkOut...), failOut...)

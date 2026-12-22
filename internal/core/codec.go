@@ -124,6 +124,15 @@ func Decode(kind string, payload []byte) (Event, error) {
 	case "ThinkTimedOut":
 		var v ThinkTimedOut
 		return v, json.Unmarshal(payload, &v)
+	case "HabitatAction":
+		var v HabitatAction
+		return v, json.Unmarshal(payload, &v)
+	case "WorldResult":
+		var v WorldResult
+		return v, json.Unmarshal(payload, &v)
+	case "PolicyDecision":
+		var v PolicyDecision
+		return v, json.Unmarshal(payload, &v)
 	default:
 		return nil, &UnknownKindError{Kind: kind}
 	}

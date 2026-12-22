@@ -7,7 +7,7 @@ import (
 
 func parityNear(a, b float64) bool {
 	if math.IsNaN(a) || math.IsNaN(b) {
-		return math.IsNaN(a) && math.IsNaN(b)
+		return false
 	}
 	return math.Abs(a-b) <= 1e-12
 }
@@ -39,7 +39,7 @@ func TestActiveBackendMatchesPureReference(t *testing.T) {
 			}
 		}
 	}
-	for _, age := range []float64{-1, 0, 1, 3600, 7200, math.Inf(1)} {
+	for _, age := range []float64{-1, 0, 1, 3600, 7200, math.Inf(1), math.NaN()} {
 		for _, half := range []float64{-60, 0, 3600, 60, math.NaN(), math.Inf(1)} {
 			got, want := Seenness(age, half), refSeenness(age, half)
 			if !parityNear(got, want) {

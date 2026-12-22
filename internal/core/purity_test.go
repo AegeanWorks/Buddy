@@ -57,7 +57,7 @@ func TestCoreImportAllowlist(t *testing.T) {
 		"./internal/core/...", "./internal/config/...",
 		"./internal/drives/...", "./internal/attention/...", "./internal/machine/...",
 		"./internal/hierarchy/...", "./internal/ckernel/...", "./internal/vectors/...",
-		"./internal/retrieval/...")
+		"./internal/retrieval/...", "./internal/habitat/...")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
@@ -87,7 +87,7 @@ func TestNoHelperToCoreImport(t *testing.T) {
 	cmd := exec.Command(goBinary(), "list", "-mod=readonly", "-json",
 		"./internal/drives/...", "./internal/attention/...", "./internal/machine/...",
 		"./internal/hierarchy/...", "./internal/ckernel/...", "./internal/vectors/...",
-		"./internal/retrieval/...")
+		"./internal/retrieval/...", "./internal/habitat/...")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {

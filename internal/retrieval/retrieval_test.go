@@ -43,6 +43,50 @@ func TestRecencyDecayAndTieBreaking(t *testing.T) {
 	}
 }
 
+func TestRankTimestampEdgesLimitsAndSourceTieBreak(t *testing.T) {
+	now := int64(1000)
+	future := retrieval.Rank([]retrieval.Doc{{ID: "future", Text: "x", TsMs: now + 10_000}}, "x", now, 0)
+	if len(future) != 1 || future[0].Recency != 1 {
+		t.Fatalf("future timestamp must clamp to fresh: %+v", future)
+	}
+	const maxI64 int64 = 1<<63 - 1
+	const minI64 int64 = -1 << 63
+	extreme := retrieval.Rank([]retrieval.Doc{{ID: "extreme", Text: "x", TsMs: minI64}}, "x", maxI64, 0)
+	if len(extreme) != 1 || extreme[0].Recency != 0 {
+		t.Fatalf("extreme timestamp overflowed recency: %+v", extreme)
+	}
+	off := retrieval.Rank([]retrieval.Doc{
+		{ID: "neg", Text: "x", TsMs: -1},
+		{ID: "zero-now", Text: "x", TsMs: 5},
+	}, "x", 0, 0)
+	for _, h := range off {
+		if h.Recency != 0 {
+			t.Fatalf("recency should be off for non-positive timestamps: %+v", h)
+		}
+	}
+	docs := []retrieval.Doc{
+		{ID: "a", Source: "b", Text: "x", TsMs: 1},
+		{ID: "b", Source: "b", Text: "x", TsMs: 1},
+		{ID: "c", Source: "b", Text: "x", TsMs: 1},
+	}
+	for _, limit := range []int{-1, 0, 2, 3, 4} {
+		want := len(docs)
+		if limit > 0 && limit < want {
+			want = limit
+		}
+		if hits := retrieval.Rank(docs, "x", 1, limit); len(hits) != want {
+			t.Fatalf("limit %d returned %d hits, want %d", limit, len(hits), want)
+		}
+	}
+	ties := retrieval.Rank([]retrieval.Doc{
+		{ID: "same", Source: "b", Text: "x", TsMs: 1},
+		{ID: "same", Source: "a", Text: "x", TsMs: 1},
+	}, "x", 1, 0)
+	if len(ties) != 2 || ties[0].Doc.Source != "a" || ties[1].Doc.Source != "b" {
+		t.Fatalf("source tie-break failed: %+v", ties)
+	}
+}
+
 func TestLimitAndEmptyQueryRecency(t *testing.T) {
 	now := int64(300_000_000)
 	docs := []retrieval.Doc{

@@ -56,6 +56,9 @@ func PredictNext(cfg config.Config, s State) Prediction {
 	if timeToSleep <= 0 {
 		return Prediction{ActionSleep, 0, "tired now; sleep preempts"}
 	}
+	if s.ActiveEffectID != "" {
+		return Prediction{ActionIdle, 1e9, "async effect in flight blocks deliberation"}
+	}
 
 	if s.PendingNotice != "" {
 		return Prediction{ActionNoticed, 0, "a novel salient item is pending"}

@@ -1,5 +1,7 @@
 package core
 
+import "buddy/internal/habitat"
+
 type Mode uint8
 
 const (
@@ -104,6 +106,10 @@ type State struct {
 	// PendingFrom is the social peer id for a pending notice from Source=="social"
 	// (empty for inbox items); it selects write-message when deliberated.
 	PendingFrom string `json:"pending_from,omitempty"`
+	// PendingSource is the perceived channel ("workspace") for a pending notice
+	// that must produce an adapter effect (world-request) when deliberated;
+	// empty for ordinary inbox/social notices.
+	PendingSource string `json:"pending_source,omitempty"`
 
 	Seen      map[string]uint64 `json:"seen"`
 	SeenOrder []string          `json:"seen_order"`
@@ -213,6 +219,14 @@ type State struct {
 	// Optional advisory LLM think-organ state; nil keeps legacy snapshots and
 	// checksums byte-identical (omitempty). Cloned copy-on-write.
 	LLM *LLMState `json:"llm,omitempty"`
+
+	// Optional minimal deterministic habitat state; nil when disabled so legacy
+	// snapshots/checksums stay byte-identical. Cloned copy-on-write.
+	Habitat *habitat.State `json:"habitat,omitempty"`
+
+	// Optional workspace world-adapter state; nil when disabled so legacy
+	// snapshots/checksums stay byte-identical. Cloned copy-on-write.
+	World *WorldState `json:"world,omitempty"`
 }
 
 // LLMState is bounded advisory think-organ audit/state.
@@ -237,6 +251,18 @@ type LLMState struct {
 	LastDurationMs     int64   `json:"last_duration_ms,omitempty"`
 	LastRequestTick    uint64  `json:"last_request_tick,omitempty"`
 	LastResultTick     uint64  `json:"last_result_tick,omitempty"`
+
+	// Action-loop policy state (ADR-059): the last accepted completion id, the
+	// id consumed by the policy engine, bounded applied/rejected counters and
+	// the last decision summary. All omitempty keep advisory/legacy state and
+	// snapshots byte-identical.
+	LastThinkID        string `json:"last_think_id,omitempty"`
+	PolicyConsumedID   string `json:"policy_consumed_id,omitempty"`
+	PolicyApplied      uint64 `json:"policy_applied,omitempty"`
+	PolicyRejected     uint64 `json:"policy_rejected,omitempty"`
+	LastPolicyProposal string `json:"last_policy_proposal,omitempty"`
+	LastPolicyAction   string `json:"last_policy_action,omitempty"`
+	LastPolicyReason   string `json:"last_policy_reason,omitempty"`
 }
 
 // Peer is one remembered social interlocutor (bounded by PeerCap).
@@ -294,6 +320,16 @@ func (s State) Clone() State {
 	if s.LLM != nil {
 		v := *s.LLM
 		c.LLM = &v
+	}
+	if s.Habitat != nil {
+		v := *s.Habitat
+		c.Habitat = &v
+	}
+	if s.World != nil {
+		v := *s.World
+		v.Pending = cloneSlice(s.World.Pending)
+		v.Queued = cloneSlice(s.World.Queued)
+		c.World = &v
 	}
 	return c
 }

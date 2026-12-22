@@ -236,6 +236,55 @@ func TestReadModelRejectsConfigHashMismatch(t *testing.T) {
 	}
 }
 
+func TestInitLLMActionLoopFlag(t *testing.T) {
+	dir := t.TempDir()
+	world := filepath.Join(dir, "world")
+	state := filepath.Join(dir, "state")
+
+	// -llm-action-loop requires -llm.
+	err := doInit([]string{"-dir", state, "-world", world, "-llm-action-loop"})
+	if err == nil || !strings.Contains(err.Error(), "require -llm") {
+		t.Fatalf("-llm-action-loop without -llm error = %v", err)
+	}
+	if _, serr := os.Stat(state); serr == nil {
+		t.Fatal("refused init created a state dir")
+	}
+
+	if err := doInit([]string{"-dir", state, "-world", world, "-llm", "-llm-every-s", "60", "-llm-timeout-ms", "2000", "-llm-action-loop"}); err != nil {
+		t.Fatalf("init -llm -llm-action-loop: %v", err)
+	}
+	cfg, err := loadOrganismConfig(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.LLMEnabled || !cfg.LLMActionLoop || cfg.LLMThinkEveryS != 60 || cfg.LLMTimeoutMs != 2000 {
+		t.Fatalf("persisted action-loop config = %+v", cfg)
+	}
+	// Genesis carries the action-loop config hash.
+	if _, _, _, rerr := readModel(&paths{dir: state, world: world}); rerr != nil {
+		t.Fatalf("readModel after action-loop init: %v", rerr)
+	}
+	// Enabling the action loop on an advisory organism is refused as immutable.
+	dir2 := t.TempDir()
+	state2 := filepath.Join(dir2, "state")
+	world2 := filepath.Join(dir2, "world")
+	if err := doInit([]string{"-dir", state2, "-world", world2, "-llm", "-llm-every-s", "60", "-llm-timeout-ms", "2000"}); err != nil {
+		t.Fatal(err)
+	}
+	err = doInit([]string{"-dir", state2, "-world", world2, "-llm", "-llm-action-loop"})
+	if err == nil || !strings.Contains(err.Error(), "immutable") {
+		t.Fatalf("enabling action loop on existing organism error = %v, want immutable refusal", err)
+	}
+	if after, lerr := loadOrganismConfig(state2); lerr != nil || after.LLMActionLoop {
+		t.Fatalf("refused init changed config: %+v err=%v", after, lerr)
+	}
+	// Advisory organism with no action loop stays valid after restart load.
+	cfg2, err := loadOrganismConfig(state2)
+	if err != nil || cfg2.LLMActionLoop || !cfg2.LLMEnabled {
+		t.Fatalf("advisory config after refusal = %+v err=%v", cfg2, err)
+	}
+}
+
 func TestSimulateRefusesLLMEnabledConfig(t *testing.T) {
 	dir := t.TempDir()
 	world := filepath.Join(dir, "world")

@@ -12,6 +12,7 @@ import (
 
 	"buddy/internal/config"
 	"buddy/internal/core"
+	"buddy/internal/habitat"
 	"buddy/internal/shell/store"
 )
 
@@ -53,7 +54,8 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		if g, ok := r.Event.(core.Genesis); ok {
 			genesisSeq = r.Seq
 			haveGenesis = true
-			add(fmt.Sprintf("I am %s (%s), and my beginning is recorded at seq %d.", g.OrganismID, g.SoftIdentity, r.Seq), r.Seq)
+			add(fmt.Sprintf("I am %s (%s), and my beginning is recorded at seq %d.",
+				oneLine(g.OrganismID, 64), oneLine(g.SoftIdentity, 64), r.Seq), r.Seq)
 			break
 		}
 	}
@@ -82,6 +84,9 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	var commitSeqs, keptSeqs, brokenSeqs, unknownOutSeqs, goalSeqs, dreamSeqs []uint64
 	var socialInSeqs, socialOutSeqs, memorySeqs []uint64
 	var thinkReqSeqs, thinkDoneSeqs, thinkFailedSeqs, thinkTimeoutSeqs []uint64
+	var habitatSeqs []uint64
+	var worldReqSeqs, worldResultSeqs []uint64
+	var policySeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
 	const appliedJournalCap = 256
@@ -104,9 +109,12 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 					}
 				}
 				if d.OK {
-					if d.Type == "write-message" {
+					switch d.Type {
+					case "write-message":
 						socialOutSeqs = append(socialOutSeqs, r.Seq)
-					} else {
+					case core.WorldEffectRequest:
+						worldReqSeqs = append(worldReqSeqs, r.Seq)
+					default:
 						journalSeqs = append(journalSeqs, r.Seq)
 					}
 				}
@@ -147,6 +155,12 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			thinkFailedSeqs = append(thinkFailedSeqs, r.Seq)
 		case core.ThinkTimedOut:
 			thinkTimeoutSeqs = append(thinkTimeoutSeqs, r.Seq)
+		case core.HabitatAction:
+			habitatSeqs = append(habitatSeqs, r.Seq)
+		case core.WorldResult:
+			worldResultSeqs = append(worldResultSeqs, r.Seq)
+		case core.PolicyDecision:
+			policySeqs = append(policySeqs, r.Seq)
 		}
 	}
 
@@ -162,22 +176,27 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	} else if anchor > 0 && st.JournalCount == 0 {
 		add("I have not journalled anything yet.", anchor)
 	}
-	// Sleeps are now a first-class record (Slept), not inferred from Wake counts.
+	// Sleeps and wakes use the same retained-record window so pruning cannot
+	// produce a mixed cumulative/window count in one sentence.
 	if len(sleepSeqs) > 0 {
-		count := st.SleepCount
-		if count == 0 {
-			count = uint64(len(sleepSeqs))
-		}
 		add(fmt.Sprintf("I have slept %d time(s) and woken %d time(s); my last sleep is logged at seq %d.",
-			count, len(wakeSeqs), sleepSeqs[len(sleepSeqs)-1]), sleepSeqs[len(sleepSeqs)-1])
+			len(sleepSeqs), len(wakeSeqs), sleepSeqs[len(sleepSeqs)-1]), sleepSeqs[len(sleepSeqs)-1])
 	}
 	if len(ignoredSeqs) > 0 {
-		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded.", len(ignoredSeqs)), ignoredSeqs...)
+		count := st.NovelIgnoredCount
+		if count == 0 {
+			count = uint64(len(ignoredSeqs))
+		}
+		add(fmt.Sprintf("I have let %d novelty(ies) pass unrecorded.", count), ignoredSeqs...)
 	}
 	if len(tunedSeqs) > 0 {
 		thr := core.EffectiveNoticeThr(cfg, st)
+		count := st.TunedCount
+		if count == 0 {
+			count = uint64(len(tunedSeqs))
+		}
 		add(fmt.Sprintf("I have retuned my own sensitivity %d time(s); I now notice at salience>=%.2f (last change at seq %d).",
-			len(tunedSeqs), thr, tunedSeqs[len(tunedSeqs)-1]), tunedSeqs[len(tunedSeqs)-1])
+			count, thr, tunedSeqs[len(tunedSeqs)-1]), tunedSeqs[len(tunedSeqs)-1])
 	}
 	if len(truncSeqs) > 0 {
 		add(fmt.Sprintf("A torn tail of my log was cut %d time(s) and the chain resumed; the last cut is logged at seq %d.",
@@ -216,24 +235,17 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		}
 		add(fmt.Sprintf("I dreamed %d time(s) while asleep; the latest dream is logged at seq %d.", count, latest), latest)
 	}
-	if anchor > 0 || len(goalSeqs) > 0 {
-		latest := uint64(0)
-		if len(goalSeqs) > 0 {
-			latest = goalSeqs[len(goalSeqs)-1]
-		} else if len(recs) > 0 {
-			latest = recs[len(recs)-1].Seq
-		}
-		if latest > 0 {
-			if len(st.Goals) > 0 {
-				parts := make([]string, 0, len(st.Goals))
-				for _, g := range st.Goals {
-					parts = append(parts, fmt.Sprintf("%s (%s/%s)", oneLine(g.Text, 40), g.Provenance, g.Mutability))
-				}
-				add(fmt.Sprintf("I hold %d persistent goal(s): %s; the latest goal change is logged at seq %d.",
-					len(st.Goals), strings.Join(parts, "; "), latest), latest)
-			} else if len(goalSeqs) > 0 {
-				add(fmt.Sprintf("I hold no active goals; the last goal change is logged at seq %d.", latest), latest)
+	if len(goalSeqs) > 0 {
+		latest := goalSeqs[len(goalSeqs)-1]
+		if len(st.Goals) > 0 {
+			parts := make([]string, 0, len(st.Goals))
+			for _, g := range st.Goals {
+				parts = append(parts, fmt.Sprintf("%s (%s/%s)", oneLine(g.Text, 40), g.Provenance, g.Mutability))
 			}
+			add(fmt.Sprintf("I hold %d persistent goal(s): %s; the latest goal change is logged at seq %d.",
+				len(st.Goals), strings.Join(parts, "; "), latest), latest)
+		} else {
+			add(fmt.Sprintf("I hold no active goals; the last goal change is logged at seq %d.", latest), latest)
 		}
 	}
 	if len(socialInSeqs) > 0 || len(socialOutSeqs) > 0 {
@@ -250,23 +262,61 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		add(fmt.Sprintf("I have received %d social message(s) and sent %d reply(ies); my latest interaction is logged at seq %d.",
 			received, sent, latest), socialAll...)
 	}
-	if anchor > 0 || len(memorySeqs) > 0 {
-		latest := uint64(0)
-		if len(memorySeqs) > 0 {
-			latest = memorySeqs[len(memorySeqs)-1]
-		} else if len(recs) > 0 {
-			latest = recs[len(recs)-1].Seq
+	if len(memorySeqs) > 0 {
+		latest := memorySeqs[len(memorySeqs)-1]
+		if len(st.Memories) > 0 {
+			parts := make([]string, 0, len(st.Memories))
+			for _, m := range st.Memories {
+				parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(m.Text, 40), m.Provenance))
+			}
+			add(fmt.Sprintf("I hold %d persistent memory(ies): %s; the latest memory change is logged at seq %d.",
+				len(st.Memories), strings.Join(parts, "; "), latest), latest)
+		} else {
+			add(fmt.Sprintf("I hold no active memories; the last memory change is logged at seq %d.", latest), latest)
 		}
-		if latest > 0 {
-			if len(st.Memories) > 0 {
-				parts := make([]string, 0, len(st.Memories))
-				for _, m := range st.Memories {
-					parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(m.Text, 40), m.Provenance))
+	}
+	if len(habitatSeqs) > 0 {
+		latest := habitatSeqs[len(habitatSeqs)-1]
+		if st.Habitat != nil && habitat.Valid(*st.Habitat) {
+			count := st.Habitat.Moves + st.Habitat.Forages + st.Habitat.Eats
+			if count == 0 {
+				count = uint64(len(habitatSeqs))
+			}
+			add(fmt.Sprintf("I performed %d habitat action(s); I am at the %s carrying %d berry(ies) with hunger %.2f; the latest habitat action is logged at seq %d.",
+				count, oneLine(st.Habitat.Place.String(), 16), st.Habitat.Carrying, st.Habitat.Hunger, latest), habitatSeqs...)
+		} else if st.Habitat != nil {
+			add(fmt.Sprintf("My habitat state is invalid; the latest habitat action is logged at seq %d.", latest), habitatSeqs...)
+		} else {
+			add(fmt.Sprintf("I performed %d habitat action(s); the latest habitat action is logged at seq %d.",
+				len(habitatSeqs), latest), habitatSeqs...)
+		}
+	}
+
+	if len(worldReqSeqs) > 0 || len(worldResultSeqs) > 0 || st.World != nil {
+		worldAll := append(append([]uint64{}, worldReqSeqs...), worldResultSeqs...)
+		sort.Slice(worldAll, func(i, j int) bool { return worldAll[i] < worldAll[j] })
+		if len(worldAll) == 0 && anchor > 0 {
+			worldAll = []uint64{anchor}
+		}
+		if len(worldAll) > 0 {
+			latest := worldAll[len(worldAll)-1]
+			if st.World != nil && !core.ValidWorld(st.World) {
+				add(fmt.Sprintf("My world-adapter state is invalid; the latest world record is logged at seq %d.", latest), worldAll...)
+			} else {
+				var submitted, results, okCount, failed uint64
+				var pending, queued int
+				code := ""
+				if st.World != nil {
+					submitted, results, okCount, failed = st.World.Submitted, st.World.Results, st.World.OK, st.World.Failed
+					pending, queued, code = len(st.World.Pending), len(st.World.Queued), st.World.LastResultCode
+				} else {
+					submitted, results = uint64(len(worldReqSeqs)), uint64(len(worldResultSeqs))
 				}
-				add(fmt.Sprintf("I hold %d persistent memory(ies): %s; the latest memory change is logged at seq %d.",
-					len(st.Memories), strings.Join(parts, "; "), latest), latest)
-			} else if len(memorySeqs) > 0 {
-				add(fmt.Sprintf("I hold no active memories; the last memory change is logged at seq %d.", latest), latest)
+				if code == "" {
+					code = "none"
+				}
+				add(fmt.Sprintf("I sent %d workspace request(s) to the outside world and received %d result(s) (%d ok, %d failed); %d request(s) await a result, %d task(s) wait to be noticed and my last result code is %s; the latest world record is logged at seq %d.",
+					submitted, results, okCount, failed, pending, queued, oneLine(code, 32), latest), worldAll...)
 			}
 		}
 	}
@@ -287,6 +337,32 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		}
 		add(fmt.Sprintf("I used the advisory model %d time(s): %d completed, %d failed, %d timed out, %d ignored; the latest think record is logged at seq %d.",
 			requests, completed, failed, timeouts, ignored, latest), latest)
+	}
+	if len(policySeqs) > 0 {
+		latest := policySeqs[len(policySeqs)-1]
+		var applied, rejected uint64
+		proposal, action, reason := "", "", ""
+		if st.LLM != nil {
+			applied, rejected = st.LLM.PolicyApplied, st.LLM.PolicyRejected
+			proposal, action, reason = st.LLM.LastPolicyProposal, st.LLM.LastPolicyAction, st.LLM.LastPolicyReason
+		}
+		if applied+rejected == 0 {
+			for _, r := range recs {
+				if d, ok := r.Event.(core.PolicyDecision); ok {
+					if d.Applied {
+						applied++
+					} else {
+						rejected++
+					}
+					proposal, action, reason = d.Proposal, d.Action, d.Reason
+				}
+			}
+		}
+		if action == "" {
+			action = "none"
+		}
+		add(fmt.Sprintf("I applied model advice to choose an action %d time(s) and rejected or declined %d proposal(s); my latest policy decision was %s -> %s (%s) at seq %d.",
+			applied, rejected, oneLine(proposal, 24), oneLine(action, 24), oneLine(reason, 24), latest), policySeqs...)
 	}
 	// Present + forecast — from state, cited to the latest record.
 	if len(recs) > 0 {

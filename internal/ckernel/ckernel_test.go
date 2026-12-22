@@ -22,7 +22,7 @@ func refClamp01(v float64) float64 {
 
 func near(a, b float64) bool {
 	if math.IsNaN(a) || math.IsNaN(b) {
-		return math.IsNaN(a) && math.IsNaN(b)
+		return false
 	}
 	return math.Abs(a-b) <= 1e-12
 }
@@ -81,17 +81,20 @@ func TestKernelMatchesGoReference(t *testing.T) {
 			}
 		}
 	}
-	for _, age := range []float64{-1, 0, 1, 3600, 7200, math.Inf(1)} {
+	for _, age := range []float64{-1, 0, 1, 3600, 7200, math.Inf(1), math.NaN()} {
 		for _, half := range []float64{-60, 0, 3600, 60, math.NaN(), math.Inf(1)} {
 			got := ckernel.Seenness(age, half)
 			var want float64
 			switch {
-			case age <= 0:
+			case math.IsNaN(age) || age <= 0:
 				want = 1
 			case math.IsNaN(half) || half <= 0:
 				want = 0
 			default:
 				want = math.Exp(-age / half)
+				if math.IsNaN(want) {
+					want = 0
+				}
 			}
 			if !near(got, want) {
 				t.Fatalf("Seenness(%v,%v)=%v want %v", age, half, got, want)

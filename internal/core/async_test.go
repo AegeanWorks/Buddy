@@ -26,6 +26,32 @@ func TestEffectStartedAndDoneLifecycle(t *testing.T) {
 	}
 }
 
+func TestResumeClearsStaleActiveEffect(t *testing.T) {
+	cfg := config.Default()
+	st, _, _ := core.Reduce(cfg, core.NewState(), []core.Event{
+		core.EffectStarted{ID: "e1"},
+		core.Halted{Reason: core.HaltVeto},
+	})
+	st, _, _ = core.Reduce(cfg, st, []core.Event{core.Resume{Cause: core.CauseOperator}})
+	if st.Mode != core.ModeAwake || st.ActiveEffectID != "" {
+		t.Fatalf("resume left stale in-flight effect: mode=%d active=%q", st.Mode, st.ActiveEffectID)
+	}
+}
+
+func TestEffectStartedRejectsEmptyDuplicateAndForeign(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st, _, _ = core.Reduce(cfg, st, []core.Event{core.EffectStarted{ID: ""}})
+	if st.ActiveEffectID != "" || st.EffectsStarted != 0 {
+		t.Fatalf("empty EffectStarted must be ignored: %+v", st)
+	}
+	st, _, _ = core.Reduce(cfg, st, []core.Event{core.EffectStarted{ID: "e1"}})
+	st, _, _ = core.Reduce(cfg, st, []core.Event{core.EffectStarted{ID: "e1"}, core.EffectStarted{ID: "e2"}})
+	if st.ActiveEffectID != "e1" || st.EffectsStarted != 1 {
+		t.Fatalf("duplicate/foreign EffectStarted changed active slot: active=%q started=%d", st.ActiveEffectID, st.EffectsStarted)
+	}
+}
+
 func TestOutcomeUnknownHaltsAndBreaksCommitment(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

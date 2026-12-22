@@ -88,6 +88,9 @@ func Cosine(a, b Vector) float64 {
 		return 0
 	}
 	c := dot / math.Sqrt(na*nb)
+	if math.IsNaN(c) {
+		return 0
+	}
 	if c > 1 {
 		c = 1
 	} else if c < -1 {

@@ -42,6 +42,44 @@ func TestThreeArmFalsifiability(t *testing.T) {
 	}
 }
 
+func TestNoIntervalCVMetronomeGateWithoutPositiveGaps(t *testing.T) {
+	samples := []corpsecheck.Sample{
+		{Action: core.ActionSelf, Mode: core.ModeAwake, TsMs: 0},
+		{Action: core.ActionSleep, Mode: core.ModeAwake, TsMs: 10_000},
+		{Action: core.ActionSelf, Mode: core.ModeAwake, TsMs: 10_000},
+		{Action: core.ActionSelf, Mode: core.ModeAwake, TsMs: 10_000},
+	}
+	v := corpsecheck.Evaluate(samples, 1.0)
+	if strings.Contains(strings.Join(v.Reasons, "; "), "metronome signature") {
+		t.Fatalf("insufficient positive gaps must not trip metronome gate: %+v", v)
+	}
+}
+
+func TestClockworkMetronomeDilutedBySleepRejected(t *testing.T) {
+	var samples []corpsecheck.Sample
+	ts := int64(0)
+	for i := 0; i < 100; i++ {
+		action := core.ActionSelf
+		mode := core.ModeAwake
+		if i%2 == 1 {
+			action = core.ActionNoticed
+		}
+		if i%10 == 9 {
+			action = core.ActionSleep
+			mode = core.ModeAsleep
+		}
+		if i > 0 && samples[i-1].Action == core.ActionSleep {
+			ts += 600_000
+		}
+		samples = append(samples, corpsecheck.Sample{Action: action, Mode: mode, TsMs: ts})
+		ts += 60_000
+	}
+	v := corpsecheck.Evaluate(samples, float64(ts)/3_600_000.0)
+	if v.Pass || !strings.Contains(strings.Join(v.Reasons, "; "), "metronome signature") {
+		t.Fatalf("sleep-diluted clockwork rhythm should fail the CV gate: %+v", v)
+	}
+}
+
 // A two-type timer with small jitter clears diversity/entropy/rate but its
 // near-regular gaps must still fail the interval-CV gate.
 func TestSmallJitterMetronomeRejected(t *testing.T) {

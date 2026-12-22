@@ -30,4 +30,7 @@ func TestAwakeSleepCycle(t *testing.T) {
 	if to, _ := machine.Next(machine.Asleep, machine.TrigEnergyLow); to != machine.Awake {
 		t.Fatalf("asleep+energyLow -> %d, want awake", to)
 	}
+	if to, ok := machine.Next(machine.Awake, machine.TrigRest); !ok || to != machine.Asleep {
+		t.Fatalf("awake+rest -> %d (ok=%v), want asleep", to, ok)
+	}
 }

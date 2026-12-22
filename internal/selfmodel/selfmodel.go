@@ -14,6 +14,7 @@ import (
 
 	"buddy/internal/config"
 	"buddy/internal/core"
+	"buddy/internal/habitat"
 )
 
 // Facts is a structured self-record (also what a briefing carries).
@@ -78,6 +79,33 @@ type Facts struct {
 	LLMLastConfidence     float64
 	LLMLastReason         string
 	LLMLastModel          string
+	LLMActionLoop         bool
+	LLMPolicyApplied      uint64
+	LLMPolicyRejected     uint64
+	LLMPolicyProposal     string
+	LLMPolicyAction       string
+	LLMPolicyReason       string
+
+	HabitatEnabled    bool
+	HabitatInvalid    bool
+	HabitatPlace      string
+	HabitatHunger     float64
+	HabitatCarrying   int
+	HabitatGroveYield int
+	HabitatMoves      uint64
+	HabitatForages    uint64
+	HabitatEats       uint64
+	HabitatNext       string
+
+	WorldEnabled    bool
+	WorldInvalid    bool
+	WorldSubmitted  uint64
+	WorldResults    uint64
+	WorldOK         uint64
+	WorldFailed     uint64
+	WorldPending    int
+	WorldQueued     int
+	WorldLastResult string
 }
 
 // Describe folds state + config into a self-record. chainSeq is the current log
@@ -147,7 +175,8 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 
 		Memories: append([]core.Memory(nil), st.Memories...),
 
-		LLMEnabled: cfg.LLMEnabled,
+		LLMEnabled:    cfg.LLMEnabled,
+		LLMActionLoop: cfg.LLMEnabled && cfg.LLMActionLoop,
 	}
 	if st.LLM != nil {
 		f.LLMRequests = st.LLM.Requests
@@ -160,6 +189,42 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		f.LLMLastConfidence = st.LLM.LastConfidence
 		f.LLMLastReason = st.LLM.LastReason
 		f.LLMLastModel = st.LLM.LastModel
+		f.LLMPolicyApplied = st.LLM.PolicyApplied
+		f.LLMPolicyRejected = st.LLM.PolicyRejected
+		f.LLMPolicyProposal = st.LLM.LastPolicyProposal
+		f.LLMPolicyAction = st.LLM.LastPolicyAction
+		f.LLMPolicyReason = st.LLM.LastPolicyReason
+	}
+	if st.Habitat != nil {
+		f.HabitatEnabled = true
+		if !habitat.Valid(*st.Habitat) {
+			f.HabitatInvalid = true
+		} else {
+			f.HabitatPlace = st.Habitat.Place.String()
+			f.HabitatHunger = st.Habitat.Hunger
+			f.HabitatCarrying = st.Habitat.Carrying
+			f.HabitatGroveYield = st.Habitat.GroveYield
+			f.HabitatMoves = st.Habitat.Moves
+			f.HabitatForages = st.Habitat.Forages
+			f.HabitatEats = st.Habitat.Eats
+			f.HabitatNext = habitat.Decide(*st.Habitat).String()
+		}
+	}
+	if cfg.WorldAdapter != "" || st.World != nil {
+		f.WorldEnabled = true
+		if st.World != nil {
+			if !core.ValidWorld(st.World) {
+				f.WorldInvalid = true
+			} else {
+				f.WorldSubmitted = st.World.Submitted
+				f.WorldResults = st.World.Results
+				f.WorldOK = st.World.OK
+				f.WorldFailed = st.World.Failed
+				f.WorldPending = len(st.World.Pending)
+				f.WorldQueued = len(st.World.Queued)
+				f.WorldLastResult = st.World.LastResultCode
+			}
+		}
 	}
 	return f
 }
@@ -174,6 +239,32 @@ func Render(f Facts, cfg config.Config) string {
 	fmt.Fprintf(&b, "  now:   mode=%s energy_deficit=%.2f curiosity_deficit=%.2f\n", f.Mode, f.Energy, f.Curiosity)
 	if f.Stage != "" {
 		fmt.Fprintf(&b, "  stage: %s\n", selfOneLine(f.Stage, 80))
+	}
+	if f.HabitatEnabled {
+		if f.HabitatInvalid {
+			fmt.Fprintln(&b, "  habitat: invalid")
+		} else {
+			hunger := "unknown"
+			if !math.IsNaN(f.HabitatHunger) && !math.IsInf(f.HabitatHunger, 0) && f.HabitatHunger >= 0 && f.HabitatHunger <= 1 {
+				hunger = fmt.Sprintf("%.2f", f.HabitatHunger)
+			}
+			fmt.Fprintf(&b, "  habitat: place=%s carrying=%d grove_yield=%d hunger=%s forages=%d eats=%d moves=%d next=%s\n",
+				selfOneLine(f.HabitatPlace, 16), f.HabitatCarrying, f.HabitatGroveYield, hunger,
+				f.HabitatForages, f.HabitatEats, f.HabitatMoves, selfOneLine(f.HabitatNext, 16))
+		}
+	}
+	if f.WorldEnabled {
+		if f.WorldInvalid {
+			fmt.Fprintln(&b, "  world: invalid")
+		} else {
+			code := f.WorldLastResult
+			if code == "" {
+				code = "none"
+			}
+			fmt.Fprintf(&b, "  world: adapter=%s submitted=%d results=%d ok=%d failed=%d pending=%d queued=%d last_code=%s\n",
+				selfOneLine(cfg.WorldAdapter, 32), f.WorldSubmitted, f.WorldResults, f.WorldOK, f.WorldFailed,
+				f.WorldPending, f.WorldQueued, selfOneLine(code, 32))
+		}
 	}
 	fmt.Fprintf(&b, "  like:  sleeps at energy_deficit>%.2f, notices at salience>=%.2f, time_scale=%.0f\n",
 		cfg.EnergySleepAt, f.NoticeThrNow, cfg.TimeScale)
@@ -215,6 +306,21 @@ func Render(f Facts, cfg config.Config) string {
 				selfOneLine(f.LLMLastReason, 32), selfOneLine(f.LLMLastModel, 64))
 		}
 		fmt.Fprintln(&b)
+	}
+	if f.LLMActionLoop || f.LLMPolicyApplied+f.LLMPolicyRejected > 0 {
+		proposal, action, reason := f.LLMPolicyProposal, f.LLMPolicyAction, f.LLMPolicyReason
+		if proposal == "" {
+			proposal = "none"
+		}
+		if action == "" {
+			action = "none"
+		}
+		if reason == "" {
+			reason = "none"
+		}
+		fmt.Fprintf(&b, "  policy: action_loop=%t applied=%d rejected=%d last=%s->%s (%s)\n",
+			f.LLMActionLoop, f.LLMPolicyApplied, f.LLMPolicyRejected,
+			selfOneLine(proposal, 24), selfOneLine(action, 24), selfOneLine(reason, 24))
 	}
 	if f.TunedCount > 0 {
 		fmt.Fprintf(&b, "  tuned: notice_thr %.2f (default %.2f) after %d adjustment(s)\n",

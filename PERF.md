@@ -21,8 +21,10 @@ files it exceeds the 500 ms work budget and trips the degradation ladder).
 
 **Change.** Stat-first: remember each file's `(size, mtime)` signature; if unchanged,
 skip confine+open+hash entirely. `FilesPerScan` now bounds the number of entries
-*examined*. Also: the inbox root is `EvalSymlinks`'d once in `New`, the hash buffer is
-reused, and state for files that left the inbox is reaped.
+*examined*. Also: the hash buffer is reused, and state for files that left the inbox
+is reaped. `New` resolves the world/channel roots once; later root-swap hardening
+re-validates the channel root on every `Sense`, so the Run 35 numbers below predate
+that security cost (Run 78 pins the resolved world root and re-measures below).
 
 **Benchmark:** `BenchmarkSenseUnchangedInbox` — 200 files × 16 KiB, all unchanged,
 `FilesPerScan = 1000`.
@@ -39,6 +41,16 @@ go test -bench=BenchmarkSenseUnchangedInbox -benchmem -run=^$ -count=3 ./interna
 **Result:** ~176 ms → ~0.095 ms per Sense (**~1,850×**), ~30,429 → 418 allocs
 (**~73×** fewer), 8.8 MB → 42.6 KB per scan. Steady-state perceive is now well inside
 the tick budget (was ~35% of the 500 ms heartbeat at 200 files).
+
+**Run 78 re-measure** (current tree: per-Sense root revalidation, broader Run 47/56
+detectors, UTF-8/Cf secret normalization, 4096-byte chunk overlap). Same command/host,
+`-count=3`: `518,574 / 512,133 / 516,757 ns/op`, `47,773–48,137 B/op`, `485 allocs/op`
+(~0.51–0.52 ms/Sense, inside the ≤2 ms budget). Before the Run 78 resolved-world-root
+cache (still on the same tree) it measured `945,238 / 813,004 / 821,047 ns/op`,
+`51,556–51,934 B/op`, `542 allocs/op`: pinning the resolved world root in `New` removes
+one `EvalSymlinks` per scan and still fails closed if the channel resolves outside the
+pinned root. The remaining ~5× vs Run 35 is the per-Sense root-swap revalidation plus
+redaction normalization/detector work.
 
 ## Reduce: idle tick and 24h virtual soak (Run 35)
 
@@ -114,7 +126,8 @@ ordinary 64 KiB text paid ~7.5 ms and a full 1 MiB file would exceed the 50 ms
 the regexes still validate full spans and the 4096-byte chunk overlap is kept.
 Run 47 later added six extra secret rules (Slack, JWT, Google API, Stripe,
 credentialed DB/broker URL, Bearer token) with their own byte preconditions
-(`xox`, `eyJ`, `AIza`, `sk_`, `://`, case-folded `bearer`).
+(`xox`, `eyJ`, `AIza`, `sk_`, `://`, case-folded `bearer`); later hardening added
+a seventh generic credentialed-URL rule using the existing `://` precondition.
 
 `BenchmarkHashFileCold` (isolated open+SHA-256+scan+sanitize, 64 KiB) and
 `BenchmarkSenseColdIngest` (forced mtime bump + full Sense, 64 KiB):
@@ -134,7 +147,7 @@ Run 47 re-measured the expanded detectors below.
 
 ### Broader secret/PII detectors (Run 47)
 
-The six added detector rules keep byte preconditions, so ordinary text only
+The added detector rules keep byte preconditions, so ordinary text only
 pays extra `bytes.Contains` checks. Re-measured after adding them (same
 benchmark commands, same host):
 
@@ -152,6 +165,40 @@ Run 56 widened the cross-chunk overlap from 256 to 4096 bytes for long
 boundary-spanning tokens and made the Bearer prefilter case-folded:
 `TestSenseColdIngestBudgetGate` measured p50 21.8 ms, worst 33.3 ms, still well
 inside the ≤100 ms p50 / ≤300 ms worst budget.
+
+### Run 78 cold-ingest re-measure and benchmark repair
+
+`BenchmarkHashFileCold` had been hashing `dir/note.txt` outside `inbox/` since the
+confinement checks were added, so it failed with `file changed identity after
+confinement`; it now creates `inbox/` and hashes `inbox/note.txt`. Current numbers
+(`go test -bench="BenchmarkHashFileCold|BenchmarkSenseColdIngest" -benchmem -run=^$ -count=3 ./internal/shell/perceive/`, same host):
+
+| | ns/op (3 runs) | B/op | allocs/op |
+|---|---|---|---|
+| **hashFile after Run 78** | 1,625,726 / 1,672,403 / 1,689,394 | ~23.7K | 160 |
+| **Sense cold after Run 78** | 2,551,858 / 2,615,530 / 2,540,369 | ~37K | 313–314 |
+
+`TestSenseColdIngestBudgetGate` (10×64 KiB changed, `ParseMs=0`): p50 22.3 ms,
+worst 22.7 ms (budget ≤100 ms p50 / ≤300 ms worst). The higher cost vs Run 47 is
+per-file confinement/TOC checks plus the normalized redaction scan over the
+4096-byte overlap; the cold budget remains well inside target.
+
+### Run 78 habitat benchmarks
+
+Added `internal/habitat/bench_test.go` and `BenchmarkReduceHabitatTick` in
+`internal/core/perf_test.go` (`-benchmem -run=^$ -count=3`):
+
+| Benchmark | ns/op (3 runs) | B/op | allocs/op |
+|---|---|---|---|
+| **habitat.Advance awake (changing)** | 11.45–12.64 | 0 | 0 |
+| **habitat.Advance asleep full-grove no-op** | 9.22–9.30 | 0 | 0 |
+| **habitat.Apply move / forage / eat** | 7.86–8.73 | 0 | 0 |
+| **core.ReduceHabitatTick (tick + emitted fold)** | 1,170–1,213 | 761–762 | 18 |
+| **core.ReduceIdleTick baseline** | 280–289 | 32 | 2 |
+
+Habitat arithmetic and action application are allocation-free; the full habitat
+tick's allocations are the reducer's emitted-group/fold, state clone and per-tick
+`*habitat.State` value, not allocations inside the habitat package.
 
 ### Cold-scan BudgetTrip tier and perf-test isolation (Runs 48/52)
 
@@ -193,10 +240,10 @@ Runner tests include a fake slow thinker proving Tick does not block and a shutd
 
 | Component | Budget | Current evidence |
 |---|---|---|
-| tick compute (reduce) | median < 1 ms | ~0.28–0.35 µs/op idle, 2 allocs (cgo default); ~0.07 µs/op, 0 allocs pure Go; median gate in `TestReduceTickMedianBudget` |
-| perceive steady-state Sense | ≤ 2 ms | ~0.1–0.2 ms @ 200 files × 16 KiB (bench above) |
-| perceive cold scan | ≤100 ms p50 / ≤300 ms p99 | 10×64 KiB changed p50 ~19–22 ms, worst ~24–33 ms after Run 47/56 detectors (gate ≤300 ms); cold Sense >100 ms logs BudgetTrip tier |
-| tick wall (steady-state non-effect; effect-tick fsync wall in Known gaps) | p50 < 20 ms | `TestPerceiveSteadyStateBudgetGate` asserts p50 <20 ms plus p99/worst <100 ms (p50 0 s, p99 ~0.6–1.5 ms, worst ~0.6–1.5 ms, stalls 0, steady trips 0) |
+| tick compute (reduce) | median < 1 ms | ~0.26–0.72 µs/op idle, 2 allocs (cgo default; 0.26 latest recheck, Run 58 0.55–0.72); ~0.22 µs/op, 1 alloc pure Go (latest recheck); median gate in `TestReduceTickMedianBudget` |
+| perceive steady-state Sense | ≤ 2 ms | ~0.51–0.52 ms @ 200 files × 16 KiB (Run 78 bench; budget gate p50 0.55 ms, p99 1.12 ms, worst 1.51 ms) |
+| perceive cold scan | ≤100 ms p50 / ≤300 ms p99 | 10×64 KiB changed p50 22.3 ms, worst 22.7 ms (Run 78; gate ≤300 ms); cold Sense >100 ms logs BudgetTrip tier |
+| tick wall (steady-state non-effect; effect-tick fsync wall in Known gaps) | p50 < 20 ms | `TestPerceiveSteadyStateBudgetGate` asserts p50 <20 ms plus p99/worst <100 ms (Run 78: p50 549.2 µs, p99 1.12 ms, worst 1.51 ms, stalls 0, steady trips 0; warm cold-scan trip baseline 1) |
 | fsync (AppendGroup) | p50 ≤5 ms | ~1.3–2.0 ms mean on temp SSD (bench; p99 not separately sampled) |
 | boot replay | < 2 s | gateway <2 s read+verify+decode+fold (~14 ms) at ~4k events; snapshot+tail bounds live boot |
 
@@ -204,16 +251,17 @@ Runner tests include a fake slow thinker proving Tick does not block and a shutd
 
 | Gate | Test | Budget | Measured |
 |---|---|---|---|
-| steady-state tick (200 unchanged files × 16 KiB) | `TestPerceiveSteadyStateBudgetGate` | p50 <20 ms; p99 **and worst** non-effect tick <100 ms; zero stalls/steady trips | p50 0 s, p99 ~0.6–1.5 ms, worst ~0.6–1.5 ms over 50 ticks |
-| cold ingest (10 changed 64 KiB files) | `TestSenseColdIngestBudgetGate` | p50 ≤100 ms; worst ≤300 ms | p50 ~19–22 ms, worst ~24–33 ms |
+| steady-state tick (200 unchanged files × 16 KiB) | `TestPerceiveSteadyStateBudgetGate` | p50 <20 ms; p99 **and worst** non-effect tick <100 ms; zero stalls/steady trips | p50 549.2 µs, p99 1.12 ms, worst 1.51 ms over 50 ticks (Run 78) |
+| cold ingest (10 changed 64 KiB files) | `TestSenseColdIngestBudgetGate` | p50 ≤100 ms; worst ≤300 ms | p50 22.3 ms, worst 22.7 ms (Run 78) |
 | boot read+replay (~4k generated events) | `TestReplayBootBudgetGate` | < 2 s (read+verify+decode+fold) | ~14 ms |
-| idle Reduce median (1000 ticks) | `TestReduceTickMedianBudget` | < 1 ms | ~0.3 µs/op cgo (2 allocs) / ~0.07 µs pure (0 allocs) |
+| idle Reduce median (1000 ticks) | `TestReduceTickMedianBudget` | < 1 ms | ~0.26–0.72 µs/op cgo (2 allocs) / ~0.22 µs pure (1 alloc), latest recheck |
 | 24h virtual soak (172,800 ticks) | `TestSoak24hVirtualDay` | < 2 s, bounded state | ~63 ms cgo / ~15.6 ms pure |
-| perceive steady-state Sense | `BenchmarkSenseUnchangedInbox` (benchmark only) | ≤ 2 ms | ~0.1–0.2 ms |
+| perceive steady-state Sense | `BenchmarkSenseUnchangedInbox` (benchmark only) | ≤ 2 ms | ~0.51–0.52 ms (Run 78) |
 | full hash path / full tick / fsync / FromLog | `BenchmarkHashFileCold`, `BenchmarkReduceIdleTick`, `BenchmarkAppendGroupFsync`, `BenchmarkFromLog`, `BenchmarkEvaluate` | benchmark evidence | table above |
 
 ## Known gaps (recorded, not yet done)
 
+- Habitat-aware reduces: no-op habitat advances reuse the existing `State.Habitat` pointer; changing advances allocate the scalar habitat state for input immutability, and `filterHabitatEmissions` fast-paths batches without habitat actions and avoids slice copies/per-action allocations when nothing is dropped. Habitat actions also trigger group fsyncs and add roughly one event per quiet action; `Store.Syncs()` + `TestRunnerHabitatFsyncCadence` (Run 78) pin action-tick fsyncs and quiet-tick no-fsync, and Run 78 habitat benchmarks are recorded above (no threshold gate yet). Non-force init uses `store.FirstRecordValid` (first-line genesis validation) plus a bounded `store.TailNeedsRepair` suffix pre-check (Run 78) so already-initialized checks stay O(1) while a torn/corrupt tail still routes to `Open` + `LogTruncated`; it falls back to full `store.ReadFile` only when the first record is missing/invalid. Run 77 confirmed full-history status/tail verification is required for correctness and added habitat fuzz action-byte/emitted-fold parity (no perf change); `readModel` still scans verified history twice (`LoadRead` plus `ReadAllSequenced`), and single-pass loading and corrupt-first-record init scan cost remain backlog (Runs 73–77 backlog).
 - GC pause p99 is not separately measured/gated (low-alloc tick path: 0 allocs
   idle; soak bounded); fsync p99 is not sampled separately from the mean benchmark.
 - `TestReplayBootBudgetGate` times read+verify+decode+fold (not `store.Open`/reconcile),
@@ -251,3 +299,19 @@ Runner tests include a fake slow thinker proving Tick does not block and a shutd
   boot (`effect.SweepStaleTemps`, logged to stderr when non-zero); leftover
   `.snapshot-*.tmp`/`.lock-*` temp names in the state dir are not swept (harmless,
   never part of the committed log/snapshot).
+- Workspace adapter scanner (opt-in, Run 79): mirrors the inbox scanner's stat-first
+  skip, `FilesPerScan` fair rotation and whole-directory `ReadDir` sort cost; each
+  changed `.json` envelope is read under a hard `min(MaxBytesPerFile, 64 KiB)` cap and
+  strictly JSON-parsed. Non-`.json` temp files are ignored. No dedicated workspace
+  benchmark/threshold is recorded yet (backlog); default organisms pay no scan cost
+  because the adapter is nil when disabled.
+
+- Action-loop policy (opt-in, Run 80, ADR-059): disabled by default, so default/advisory
+  organisms pay no prompt, reducer or state cost (advisory prompt remains byte-identical,
+  preserving the Run 58 golden digest). When enabled, each quiet awake Tick does O(1) policy
+  evaluation over folded LLMState, emits at most one `PolicyDecision` record, and folds policy
+  state from that logged record; body proposals validate against the post-input habitat state
+  at the existing last-Tick decision point. Action-loop prompts add closed feature summaries
+  (`allowed_actions`, pending-notice kind, idle-window flag, validated habitat/world counters)
+  under the same 16 KiB cap and trim loop. No dedicated action-loop timing benchmark is
+  recorded yet (backlog).

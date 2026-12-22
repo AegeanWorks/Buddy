@@ -49,13 +49,14 @@ double buddy_mismatch(double energy, double energy_setpoint,
 }
 
 double buddy_seenness(double age_seconds, double half_life) {
-    if (age_seconds <= 0.0) {
+    if (isnan(age_seconds) || age_seconds <= 0.0) {
         return 1.0;
     }
     if (isnan(half_life) || half_life <= 0.0) {
         return 0.0; /* invalid half-life: treat as fully unseen, never +Inf/NaN */
     }
-    return exp(-age_seconds / half_life);
+    double v = exp(-age_seconds / half_life);
+    return isnan(v) ? 0.0 : v;
 }
 
 double buddy_novelty(double seenness) {

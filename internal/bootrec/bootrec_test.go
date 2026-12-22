@@ -267,6 +267,98 @@ func TestAsyncCrashInFlightGolden(t *testing.T) {
 	}
 }
 
+func TestDeniedStartedCheckerHaltsVetoNotUnknown(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Default()
+	stPath := filepath.Join(root, "state", "events.log")
+	s, _, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{
+		core.Genesis{OrganismID: "buddy-denied-started"},
+		core.EffectPlanned{ID: "e-0000000000000002", Type: "write-journal", Path: "/outside", ContentHash: "h"},
+		core.EffectStarted{ID: "e-0000000000000002"},
+	}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s2, evs, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ := core.Reduce(cfg, core.NewState(), evs)
+	sess := session.New(cfg, state)
+	res, err := bootrec.Reconcile(sess, s2, evs, func(string, string) (bool, bool) { return false, true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s2.Close()
+	if !res.Denied || res.Unknown != 1 || res.Orphaned != 0 {
+		t.Fatalf("denied+started must be unknown/veto: %+v", res)
+	}
+	recs, err := store.ReadSequenced(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundVeto := false
+	for _, rec := range recs {
+		if h, ok := rec.Event.(core.Halted); ok && h.Reason == core.HaltVeto {
+			foundVeto = true
+		}
+	}
+	if !foundVeto {
+		t.Fatal("denied+started recovery must log HaltVeto, not HaltUnknown")
+	}
+}
+
+func TestDeniedCheckerHaltsVetoEvenWhenMatching(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Default()
+	stPath := filepath.Join(root, "state", "events.log")
+	s, _, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendGroup([]core.Event{
+		core.Genesis{OrganismID: "buddy-denied-match"},
+		core.EffectPlanned{ID: "e-0000000000000001", Type: "write-journal", Path: "/outside", ContentHash: "h"},
+	}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s2, evs, err := store.Open(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _, _ := core.Reduce(cfg, core.NewState(), evs)
+	sess := session.New(cfg, state)
+	res, err := bootrec.Reconcile(sess, s2, evs, func(string, string) (bool, bool) { return true, true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s2.Close()
+	if !res.Denied || res.Orphaned != 1 || res.Recovered != 0 {
+		t.Fatalf("denied checker result must be orphaned/veto: %+v", res)
+	}
+	if sess.St.Mode != core.ModeHalt {
+		t.Fatalf("denied recovery must halt, mode=%d", sess.St.Mode)
+	}
+	recs, err := store.ReadSequenced(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundVeto := false
+	for _, rec := range recs {
+		if h, ok := rec.Event.(core.Halted); ok && h.Reason == core.HaltVeto {
+			foundVeto = true
+		}
+	}
+	if !foundVeto {
+		t.Fatal("denied checker result must log HaltVeto")
+	}
+}
+
 // A planned effect whose path is outside world/journal (confinement denial, even
 // if the file exists with matching hash) halts with HaltVeto at boot, and the
 // outside file is never treated as recovered evidence.

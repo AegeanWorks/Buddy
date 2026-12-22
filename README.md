@@ -42,6 +42,16 @@ go build ./...
 go test ./...
 ```
 
+Manual behavior sandbox (ad-hoc, **not** part of `go test ./...` or the AIKit gates):
+
+```
+go test -tags sandbox ./sandbox -count=1 -v
+```
+
+`sandbox/` holds exploratory CLI and engine behavior tests in isolated temp worlds behind the
+`sandbox` build tag. Normal builds, the canonical regression gate, and AIKit gates skip them;
+run the command manually when analyzing behavior and looking for issues.
+
 ## Try it
 
 ```
@@ -69,7 +79,7 @@ Idle with an empty inbox long enough and it self-initiates:
 
 | command | what |
 |---------|------|
-| `init` | create state dir, genesis event, world dirs, first-run notes (`--force` archives an existing log; `--llm` enables the optional advisory think organ with `--llm-every-s`, `--llm-timeout-ms`, `--llm-allow-remote`) |
+| `init` | create state dir, genesis event, world dirs, first-run notes (`--force` archives an existing log; `--llm` enables the optional advisory think organ with `--llm-every-s`, `--llm-timeout-ms`, `--llm-allow-remote`; `--llm-action-loop` lets model advice choose closed actions with `--llm`; `--habitat` enables the minimal deterministic habitat world; `--world-adapter workspace` enables the confined file-backed workspace world) |
 | `run` | the living tick (`state/kill` or Ctrl-C seals Dead; `-ticks N` stops resumable; LLM-enabled organisms require `BUDDY_LLM_URL` + `BUDDY_LLM_MODEL` and optional `BUDDY_LLM_API_KEY`) |
 | `resume` | operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead) |
 | `status` | liveness verdict + folded state (one human signal first) |
@@ -83,6 +93,64 @@ Idle with an empty inbox long enough and it self-initiates:
 | `simulate` | run N ticks with the real runner + fake clock (journals actually written; refuses LLM-enabled configs so it stays offline) |
 | `corpse-check` | 3-arm liveness gate: live must be ALIVE, dead & metronome must be ZOMBIE; also the drive-ablation gate (each drive must change the action mix); add `-log` to measure a real run from `-dir`'s log |
 
+## Minimal habitat world (opt-in)
+
+`buddy init -habitat` enables a small deterministic world folded into the event-sourced state. It has
+two places (`den`, `grove`), a separate hunger drive, a grove that regrows up to two berries, and a
+closed action loop: when hungry, Buddy moves to the grove, forages one berry, returns to the den, and
+eats to reduce hunger. World rules live in pure `internal/habitat` with fixed constants; actions are
+recorded as `HabitatAction` events and never mutate files outside the normal journal/outbox effects.
+
+Habitat-enabled organisms expose the world through `buddy status` (`habitat = ...` and JSON state),
+`buddy self` (`habitat:` line and next habitat action), `buddy narrative` (a cited habitat claim), and
+`buddy simulate` (a `habitat` JSON summary). Habitat is an immutable organism config flag like LLM:
+enabling it on an existing organism requires `--force` or a new `-dir`. Default organisms, existing
+logs, ConfigHash, cognitive prediction, and corpse-check liveness bands remain unchanged. This first
+slice is an in-state toy world: file-backed environments, LLM-controlled actions, habitat liveness
+metrics, and tunable world constants are deferred (ADR-049).
+
+## Workspace world adapter (opt-in)
+
+`buddy init -world-adapter workspace` enables a confined, file-backed external world with a closed
+observe → act → feedback loop. It is independent of the habitat and off by default (default
+ConfigHash, logs and snapshots stay byte-identical). Layout under the world dir:
+
+```text
+world/workspace/
+├── inbox/       external tasks: strict JSON {"schema":1,"id":"task-001","ref":"optional"}
+├── requests/    Buddy's action artifacts: e-<16hex>.json {"schema":1,"kind":"workspace-request",
+│                "id":"...","from":"...","task_hash":"<task file sha256>","ts":"<RFC3339>"}
+├── results/     external feedback: strict JSON {"schema":1,"request_id":"e-...",
+│                "task_hash":"<64hex>","ok":true,"code":"done"}
+└── quarantine/  oversize / protocol-invalid envelopes moved out fail-closed
+```
+
+A valid `.json` task is hashed (only its SHA-256 is logged; task id/ref text never leaves the
+organism) and perceived as an addressed stimulus: it enters a bounded addressed-task queue (cap 16)
+promoted oldest-first ahead of ambient items whenever the notice slot is free, so it is noticed even
+when ambient salience is low or another notice/halt is in the way (queue overflow surfaces as
+`NovelIgnored`). Deliberating it emits the closed `world-request` effect, which the runner plans,
+renders through the adapter, writes idempotently into `requests/`, and confirms with `EffectDone`
+(the request id + task hash become a bounded pending entry, cap 16). An external worker answers by writing a result file; a
+result folds into `State.World` only when request id and task hash match a pending entry (success
+mildly satisfies curiosity, failure mildly raises it; unmatched/forged/duplicate results are state
+no-ops). Successful requests are not journals.
+
+The scanner mirrors the inbox confinement rules: channel roots are re-resolved against the pinned
+world root every scan, symlinks/junctions/hard links/missing channels fail closed with
+`Halted{perceive}`, oversize (> min(`MaxBytesPerFile`, 64 KiB)), parser-budget or malformed envelopes
+are quarantined and raise `Halted{caps}`, `FilesPerScan` bounds work with fair rotation, and
+non-`.json` temp files are ignored. `world-request` is accepted only when the workspace adapter is
+configured (sink and governor both enforce this) and boot reconciliation verifies planned artifacts
+in `world/workspace/requests/`.
+
+Workspace organisms expose state via `buddy status` (`world = ...` and JSON `state.world`),
+`buddy self` (`world:` line), `buddy narrative` (a cited world claim) and `buddy simulate` (a `world`
+JSON summary). The adapter name is immutable organism config: enabling it on an existing organism
+requires `--force` or a new `-dir`. The adapter boundary (`internal/shell/worldadapter`: `Adapter`
+interface + registry) is designed so other protocols (e.g. HTTP/API) can register later; LLM-driven
+choice among effects remains deferred.
+
 ## Optional advisory LLM think organ
 
 Off by default; existing organisms and their config hashes stay unchanged. `buddy init -llm` enables
@@ -94,6 +162,43 @@ responses and API keys are never logged. Runtime provider settings are env-only 
 `BUDDY_LLM_MODEL`, optional `BUDDY_LLM_API_KEY`): loopback is the default, while a non-loopback endpoint
 requires `--llm-allow-remote` at init and HTTPS. LLM config is immutable after init: existing organisms refuse `init -llm` without `--force` (or a new `-dir`). Runtime failures/timeouts are soft `ThinkFailed`
 records and never Halt; shutdown cancels and settles in-flight work before the terminal group. Enabling a remote endpoint transmits this bounded state and sanitized operator text to that endpoint. A crash after request submission may lose token accounting until timeout recovery; deadlines use Tick.Ts wall-clock timestamps and inherit existing clock-jump behavior.
+
+## Optional LLM action loop (opt-in)
+
+`buddy init -llm -llm-action-loop` turns the persisted model advice from an advisory note into a closed
+action loop without giving the model any I/O, tool, or free-text control. It is immutable organism
+config (requires `--llm`; enabling on an existing organism requires `--force` or a new `-dir`) and off
+by default, so default and advisory-only organisms keep byte-identical ConfigHash, prompts, logs and
+behavior (ADR-059).
+
+When enabled, prompts use schema version 2 (`SystemPromptActionLoop`): the closed recommendation
+vocabulary adds body actions (`move|forage|eat`) and reasons add `hunger|world_task`, plus safe
+feature-derived context (`allowed_actions`, `pending_notice_kind`, `idle_window_elapsed`, and validated
+habitat/world summaries). Raw perceived content and untrusted task text still never enter a prompt.
+Responses are strictly schema-2 JSON; schema-1 advisory responses and body actions in schema-1 mode
+are rejected.
+
+On the first quiet awake Tick after an accepted `ThinkCompleted`, the reducer applies the advice once
+(`PolicyDecision{think_id, proposal, action, applied, reason}` is logged before the action it governs):
+
+| proposal | applied when | result | otherwise rejected as |
+|---|---|---|---|
+| `noticed` | a notice is pending | existing noticed deliberation (journal/peer reply/world-request) | `no_pending_notice` |
+| `self` | no notice is pending | self journal + self commitment | `notice_pending` |
+| `rest` | awake | voluntary sleep via machine `TrigRest` (`Slept`, same fields as energy sleep) | — |
+| `wait` | always | intentional idle tick; pending notice preserved | — |
+| `abstain` | always | declined; deterministic policy runs | `abstained` |
+| `move|forage|eat` | habitat enabled, legal from the post-input habitat state, quiet body tick | body action instead of `habitat.Decide` | `habitat_disabled`, `illegal_action`, `busy` |
+
+Advice is rejected as `stale` when older than 4 ticks and as `low_confidence` below 0.5 (abstain is
+always honored). Every rejection falls back to deterministic policy, so liveness and addressed
+workspace tasks are never reduced to the model. `PolicyDecision` is the authoritative state fold: it
+consumes the matching think id exactly once and updates bounded counters, so full-log replay matches
+live state independent of batch boundaries; forged/foreign/duplicate decision records are state
+no-ops. `buddy self` shows a `policy:` line (when action loop enabled or counters non-zero), and
+`buddy narrative` emits a cited claim with the applied/rejected counts and latest decision. `simulate`
+still refuses LLM-enabled configs (offline contract).
+
 ## 📦 What's Inside
 
 ```text
@@ -113,6 +218,7 @@ Buddy/
 │   ├── core/
 │   ├── corpsecheck/
 │   ├── drives/
+│   ├── habitat/
 │   ├── health/
 │   ├── hierarchy/
 │   ├── machine/
@@ -123,6 +229,7 @@ Buddy/
 │   ├── session/
 │   ├── shell/
 │   └── vectors/
+├── sandbox/
 ├── COMMERCIAL.md
 ├── go.mod
 ├── LAB.md
@@ -142,7 +249,16 @@ Buddy/
   next action, verify it, report calibration `buddy self`); frozen idle window (forecast and
   behavior agree); seedable 5-seed robustness for the aliveness gate; **self-improvement**
   (bounded, logged self-tuning of `notice_thr` to hold its own tempo in the healthy band).
-- **Hardening done (Runs 12-58):** max-sleep watchdog (max-halt watchdog remains a documented deviation) + log-size cap, `Dead` seal + `tail`,
+- **Minimal habitat (opt-in):** `init -habitat` enables a deterministic two-place world (Den/Grove)
+  with a separate hunger drive, grove regrowth, and closed `Move` / `Forage` / `Eat` actions folded
+  through `HabitatAction` events. Visible in `status`, `self`, `narrative`, and `simulate`; default
+  organisms and liveness calibration stay unchanged (ADR-049, Run 70).
+- **Workspace world adapter (opt-in):** `init -world-adapter workspace` adds a confined file-backed
+  observe → act → feedback loop (`Perceived{Source:"workspace"}` task → `world-request` effect artifact
+  → matched `WorldResult` feedback folded into bounded `State.World`), with strict JSON protocol v1,
+  scanner confinement/quarantine/caps, adapter registry, boot artifact reconciliation, and
+  status/simulate/self/narrative surfaces; default organisms stay unchanged (ADR-058, Run 79).
+- **Hardening done (Runs 12-79):** max-sleep watchdog (max-halt watchdog remains a documented deviation) + log-size cap, `Dead` seal + `tail`,
   torn-tail recovery (`LogTruncated`; a complete final record missing only its newline is kept
   and its separator repaired), replay-equality + codec completeness, minimal ingest redaction
   (`sensitive_unclassified`, preview memory-only), degradation ladder
@@ -211,10 +327,8 @@ Buddy/
   sixth free-model function audit hardening across core/store/effect/perceive/health/
   narrative/corpsecheck/CLI (ADR-035, Run 56), plus lock-release/trash cleanup and
   narrative folded-state citation fixes (ADR-036, Run 57), plus the optional advisory LLM think
-  organ and persisted immutable organism config (ADR-037, Run 58).
-- **LLM boundary:** the optional advisory LLM think organ is off by default (`init -llm`); any
-  action/effect influence, operator chat, untrusted-text reasoning or tool use remains deferred and
-  needs a separate ADR. The max-halt watchdog deviation remains documented.
+  organ and persisted immutable organism config (ADR-037, Run 58), plus post-tick wait-based stall detection with a 2s cadence floor (ADR-038, Run 59), plus third-audit redaction/think/stall/parser/CLI hardening (ADR-039, Run 60), plus free-subagent follow-up fixes (ADR-040, Run 61), plus notice-latency test coverage (ADR-041, Run 62), plus loop-3 security/lock hardening (ADR-042, Run 63), plus loop-4 nooverwrite idempotency (ADR-043, Run 64), plus loop-5 lock/commitment/NaN/narrative fixes (ADR-044, Run 65), plus loop-6 boot/corpse/sensitivity/quarantine fixes (ADR-045, Run 66), plus loop-7 cross-provider review fixes and lock restore/grace hardening (ADR-046, Run 67), plus the manual build-tagged `sandbox` behavior suite (ADR-047, Run 68), plus loop-8 lock trash/grace hardening, trailing-Resume marker fix and sandbox suite strengthening (ADR-048, Run 69), plus the opt-in in-state minimal habitat world (ADR-049, Run 70), plus habitat subagent-review hardening (awake-only fold, negative-zero, tests/docs; ADR-050, Run 71), plus environment-review hardening (confined init/seed writes, snapshot/Tick invalid-state gates, batch fold parity, no-op pointer reuse, guarded rendering; ADR-051, Run 72), plus environment follow-up hardening (one body action per reducer batch, init seed/order durability, status JSON/self invalid guards, allocation-free filter fast path; ADR-052, Run 73), plus environment third-pass hardening (events-only init idempotency, atomic seed notes with rollback, force seed-before-archive, kill cleanup; ADR-053, Run 74), plus environment fourth-pass hardening (corrupt-log init fail-closed, LoadWrite snapshot-anchor preservation, force archive rollback; ADR-054, Run 75), plus environment fifth-pass hardening (flag-init corrupt-log validation, fallback diagnostics, kill preflight and force seed rollback; ADR-055, Run 76), plus environment sixth-pass hardening (fallback-cause parity, corpse-check corrupt-snapshot recovery, post-archive force-init rollback, fuzz emitted-fold/action coverage; ADR-056, Run 77), plus environment seventh-pass hardening (coherent post-input habitat body decisions, negative-zero/Apply/counter guards, init torn-tail repair and rollback diagnostics, pinned world-root scan cache, benchmark repair and durability evidence; ADR-057, Run 78), plus the opt-in workspace world adapter (confined file-backed observe → act → feedback protocol, adapter registry, boot reconciliation, surfaces; ADR-058, Run 79), plus the opt-in closed LLM action loop (`-llm-action-loop`, schema-2 action prompts, `PolicyDecision` fold, `TrigRest`, bounded confidence/staleness/fallback rules; ADR-059, Run 80).
+- **LLM boundary:** the optional LLM think organ is off by default (`init -llm` is advisory; `-llm-action-loop` opts into closed action selection, ADR-059); operator chat, untrusted-text reasoning, free-form plan/tool execution, or open-ended effects remain deferred and need a separate ADR. The max-halt watchdog deviation remains documented.
 
 ## Invariants (tested)
 
@@ -234,19 +348,23 @@ Buddy/
 - **State machine** — every `Mode` change goes through `internal/machine`'s ordered table
   (`Awake`/`Asleep`/`Halt`; `Dead` is a sealed flag, never a Mode) and all 18 mode×trigger
   pairs are exercised.
-- **LLM advisory** - LLM-disabled default keeps ConfigHash/log compatibility; LLM-enabled organisms
-  persist `config.json`, use strict schema/redacted prompts, and cannot influence actions or effects.
+- **LLM advisory / closed action loop** - LLM-disabled default keeps ConfigHash/log compatibility;
+  LLM-enabled organisms persist `config.json` and use strict schema/redacted prompts. Advisory mode
+  never influences actions or effects; opt-in `llm_action_loop` lets validated advice choose among the
+  closed action set on a later Tick, with each choice/rejection logged as `PolicyDecision` and
+  deterministic fallback (ADR-059).
 
 ## Design notes
 
 - New lines are LF; `.gitattributes` pins `* text=auto eol=lf`, so checkout stays LF on every OS.
-- **LLM is optional and advisory only.** The Tier-A baseline and default config contain no LLM:
+- **LLM is optional; advisory by default, closed action loop by opt-in.** The Tier-A baseline and default config contain no LLM:
   every deterministic organ works offline and existing config hashes/logs stay compatible.
   `init -llm` opts an organism into persisted immutable LLM config (`state/config.json`) and an async
   advisory think organ (`ThinkRequested` / `ThinkCompleted` / `ThinkFailed` / `ThinkTimedOut`, new
   forward-incompatible event kinds). Model output is strict closed-schema data and never controls
-  actions or effects; only bounded structural state plus sanitized operator goals/memories are sent
-  (no raw world content/previews). Runtime failures/timeouts are soft, and shutdown cancels and
+  actions or effects in advisory mode; `-llm-action-loop` (ADR-059) opts into closed action selection
+  through logged `PolicyDecision` records with deterministic fallback. Only bounded structural state
+  plus sanitized operator goals/memories are sent (no raw world content/previews). Runtime failures/timeouts are soft, and shutdown cancels and
   settles in-flight work before the terminal group and lock release.
 - **Deterministic core additions remain tested:** cgo C scalar kernel with `CGO_ENABLED=0` parity
   fallback, async effect delivery with leases/reconciliation, social channel, persistent memories,

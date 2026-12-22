@@ -28,17 +28,18 @@ type fileSig struct {
 }
 
 type Perceiver struct {
-	world    string
-	subdir   string // relative channel dir (e.g. "inbox", "social/inbox")
-	source   string // Perceived.Source label ("inbox" or "social")
-	optional bool   // missing channel dir is quiet (social); unsafe is still fail-closed
-	cfg      config.Config
-	root     string             // resolved channel root (EvalSymlinks once)
-	sig      map[string]fileSig // name -> metadata signature when last hashed
-	lastHash map[string]string  // name -> last emitted hash
-	buf      []byte
-	scan     []byte // reusable overlap+chunk scratch for redaction scanning
-	cursor   int    // rotation start for capped scans (fair progress)
+	world     string
+	worldRoot string // resolved world root (resolved lazily if world did not exist at New)
+	subdir    string // relative channel dir (e.g. "inbox", "social/inbox")
+	source    string // Perceived.Source label ("inbox" or "social")
+	optional  bool   // missing channel dir is quiet (social); unsafe is still fail-closed
+	cfg       config.Config
+	root      string             // resolved channel root (revalidated each scan for root-swap fail-closed)
+	sig       map[string]fileSig // name -> metadata signature when last hashed
+	lastHash  map[string]string  // name -> last emitted hash
+	buf       []byte
+	scan      []byte // reusable overlap+chunk scratch for redaction scanning
+	cursor    int    // rotation start for capped scans (fair progress)
 }
 
 // errTooLarge marks a file that exceeded MaxBytesPerFile while being read (it
@@ -66,32 +67,45 @@ func NewSocial(world string, cfg config.Config) *Perceiver {
 }
 
 func newChannel(world string, cfg config.Config, subdir, source string, optional bool) *Perceiver {
+	worldRoot := resolveWorldRoot(world)
+	root := ""
+	if worldRoot != "" {
+		root = resolveChannelRootUnder(worldRoot, filepath.Join(world, subdir))
+	}
 	return &Perceiver{
-		world:    world,
-		subdir:   subdir,
-		source:   source,
-		optional: optional,
-		cfg:      cfg,
-		root:     resolveChannelRoot(world, filepath.Join(world, subdir)),
-		sig:      map[string]fileSig{},
-		lastHash: map[string]string{},
-		buf:      make([]byte, 32*1024),
+		world:     world,
+		worldRoot: worldRoot,
+		subdir:    subdir,
+		source:    source,
+		optional:  optional,
+		cfg:       cfg,
+		root:      root,
+		sig:       map[string]fileSig{},
+		lastHash:  map[string]string{},
+		buf:       make([]byte, 32*1024),
 	}
 }
 
-// resolveChannelRoot resolves a channel directory confined under the resolved
-// world; returns "" when the channel is missing or a link/junction/non-directory.
-func resolveChannelRoot(world, dir string) string {
+func resolveWorldRoot(world string) string {
+	w, err := filepath.EvalSymlinks(world)
+	if err != nil {
+		return ""
+	}
+	return w
+}
+
+// resolveChannelRootUnder resolves a channel directory confined under an
+// already-resolved world root; returns "" when the channel is missing or a
+// link/junction/non-directory.
+func resolveChannelRootUnder(worldResolved, dir string) string {
 	// Refuse a linked inbox root: it must be a real directory inside the world
 	// (otherwise replacing world/inbox redirects perception elsewhere). POSIX
 	// symlinks are caught by ModeSymlink; on Windows a junction reports
 	// non-directory in Lstat, so the !IsDir clause rejects it too.
 	if li, err := os.Lstat(dir); err == nil && li.Mode()&os.ModeSymlink == 0 && li.IsDir() {
 		if r, err := filepath.EvalSymlinks(dir); err == nil {
-			if w, werr := filepath.EvalSymlinks(world); werr == nil {
-				if rel, rerr := filepath.Rel(w, r); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-					return r
-				}
+			if rel, rerr := filepath.Rel(worldResolved, r); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				return r
 			}
 		}
 	}
@@ -110,7 +124,15 @@ func (p *Perceiver) Sense() []core.Event {
 		return nil
 	}
 	if p.root != "" {
-		r := resolveChannelRoot(p.world, inbox)
+		wroot := p.worldRoot
+		if wroot == "" {
+			wroot = resolveWorldRoot(p.world)
+			p.worldRoot = wroot
+		}
+		r := ""
+		if wroot != "" {
+			r = resolveChannelRootUnder(wroot, inbox)
+		}
 		if r == "" {
 			if p.optional {
 				if _, lerr := os.Lstat(inbox); os.IsNotExist(lerr) {
@@ -141,7 +163,15 @@ func (p *Perceiver) Sense() []core.Event {
 		if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
 			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
 		}
-		r := resolveChannelRoot(p.world, inbox)
+		wroot := p.worldRoot
+		if wroot == "" {
+			wroot = resolveWorldRoot(p.world)
+			p.worldRoot = wroot
+		}
+		r := ""
+		if wroot != "" {
+			r = resolveChannelRootUnder(wroot, inbox)
+		}
 		if r == "" {
 			return []core.Event{core.Halted{Reason: core.HaltPerceive}}
 		}
@@ -297,6 +327,14 @@ func socialSender(name string) string {
 // world/quarantine/<name> (with a numeric suffix on name collision) so it stops
 // being re-examined every scan. src must come from confine(). Returns true when
 // the file was moved.
+func sameQuarantineIdentity(pre os.FileInfo, cand string) bool {
+	post, err := os.Lstat(cand)
+	if err != nil || post.Mode()&os.ModeSymlink != 0 || !post.Mode().IsRegular() || !os.SameFile(pre, post) || hasMultipleLinks(cand) {
+		return false
+	}
+	return true
+}
+
 func (p *Perceiver) quarantine(src, name string) bool {
 	if !p.pathUnderRoot(src) {
 		return false
@@ -346,7 +384,15 @@ func (p *Perceiver) quarantine(src, name string) bool {
 		} else if !os.IsNotExist(lerr) {
 			return false
 		}
+		cur, cerr := os.Lstat(src)
+		if cerr != nil || cur.Mode()&os.ModeSymlink != 0 || !cur.Mode().IsRegular() || !os.SameFile(info, cur) {
+			return false
+		}
 		if merr := nooverwrite.Move(src, cand); merr == nil {
+			if !sameQuarantineIdentity(info, cand) {
+				_ = os.Remove(cand)
+				return false
+			}
 			moved = true
 			break
 		} else if errors.Is(merr, os.ErrExist) || os.IsExist(merr) {
@@ -535,7 +581,7 @@ func sanitizePreview(b []byte) string {
 
 var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
+	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY[ A-Z]*-----`),
 	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`),
 	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
 	regexp.MustCompile(`(?i)"?(password|passwd|secret|token|api[_-]?key)"?\s*[:=]\s*"?\S+`),
@@ -558,18 +604,22 @@ var extraSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(postgres|postgresql|mysql|mongodb|redis|amqp)://[^\s:/@]+:[^\s@/]+@`),
 	// Bearer authorization tokens.
 	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{20,}`),
+	// Credentialed HTTP(S)/generic URLs.
+	regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@/]+@`),
 }
 
 // sensitiveContent flags secret patterns and email-shaped PII. Ingest never
 // trusts content; flagging is the minimum for "sensitive_unclassified". Cheap
 // byte preconditions avoid running the regexes on ordinary text (the hot cold-
 // ingest path), while the regexes still validate the full pattern when a marker
-// appears (the caller keeps a 256-byte overlap so boundary-spanning markers are
-// seen).
+// appears. Content is normalized (invalid UTF-8 and Unicode Cf removed) before
+// matching so split/obfuscated secrets are still flagged; the caller keeps a
+// 4096-byte overlap so boundary-spanning markers are seen.
 func sensitiveContent(b []byte) bool {
 	if len(b) == 0 {
 		return false
 	}
+	b = normalizeRedactionBytes(b)
 	if bytes.Contains(b, []byte("AKIA")) && secretPatterns[0].Match(b) {
 		return true
 	}
@@ -606,6 +656,9 @@ func sensitiveContent(b []byte) bool {
 		return true
 	}
 	if bytes.Contains(b, []byte("://")) && extraSecretPatterns[4].Match(b) {
+		return true
+	}
+	if bytes.Contains(b, []byte("://")) && extraSecretPatterns[6].Match(b) {
 		return true
 	}
 	if containsFoldASCII(b, "bearer") && extraSecretPatterns[5].Match(b) {

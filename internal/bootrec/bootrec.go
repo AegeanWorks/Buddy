@@ -10,7 +10,8 @@ import (
 	"buddy/internal/shell/store"
 )
 
-// Orphan is one planned effect that reconciliation declared lost.
+// Orphan is one planned effect reconciliation could not confirm as done:
+// either missing/mismatched (orphaned) or unverifiable (unknown outcome).
 type Orphan struct {
 	ID   string
 	Path string
@@ -27,7 +28,10 @@ type Result struct {
 
 // Reconcile appends and reduces any orphan-recovery events. The Result reports
 // how many effects were reconciled and which were recovered vs orphaned (with
-// the orphaned ids/paths and whether confinement denied a path).
+// the orphaned/unknown ids/paths and whether confinement denied a path).
+//
+// Orphans contains every unresolved effect (both Orphaned and Unknown counts);
+// use the counters for the classification and Orphans only for the ID list.
 //
 // All recovery events are folded and appended as ONE fsynced group, so a crash
 // mid-reconciliation cannot leave a partially recovered set.

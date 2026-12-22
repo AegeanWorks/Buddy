@@ -26,6 +26,8 @@ const (
 	TrigHalt
 	TrigResume
 	TrigMaxSleep
+	// TrigRest is a voluntary sleep chosen by the action-loop policy (ADR-059).
+	TrigRest
 )
 
 // Transition is one ordered rule.
@@ -45,6 +47,7 @@ var table = []Transition{
 	{From: Halt, Trigger: TrigHalt, To: Halt},
 	// Physiology-driven.
 	{From: Awake, Trigger: TrigEnergyHigh, To: Asleep},
+	{From: Awake, Trigger: TrigRest, To: Asleep},
 	{From: Asleep, Trigger: TrigEnergyLow, To: Awake},
 	{From: Asleep, Trigger: TrigMaxSleep, To: Awake},
 	// Ticks never move the mode on their own: there are no Tick rows.

@@ -192,11 +192,17 @@ func FromLogWithStats(recs []store.Sequenced) (samples []Sample, durationSeconds
 		stats.NoticeCount++
 	}
 	mode := core.ModeAwake
+	lastTickMode := core.ModeAwake
 	resumeMarker := false
 	for _, r := range recs {
 		switch e := r.Event.(type) {
 		case core.Tick:
+			firstTick := !seen
+			lastTickMode = mode
 			note(e.Ts)
+			if firstTick {
+				samples = append(samples, Sample{Action: core.ActionIdle, Mode: mode, TsMs: e.Ts})
+			}
 			if resumeMarker {
 				samples = append(samples, Sample{Action: core.ActionIdle, Mode: core.ModeAwake, TsMs: e.Ts})
 				resumeMarker = false
@@ -212,11 +218,13 @@ func FromLogWithStats(recs []store.Sequenced) (samples []Sample, durationSeconds
 			pendingNew = nil
 		case core.Slept:
 			mode = core.ModeAsleep
+			resumeMarker = false
 			if seen {
 				samples = append(samples, Sample{Action: core.ActionSleep, Mode: core.ModeAsleep, TsMs: lastTs, TemplateHash: templateHash("sleep")})
 			}
 		case core.Wake:
 			mode = core.ModeAwake
+			resumeMarker = false
 			if seen {
 				// An awake marker lets the rolling-window clock restart at wake
 				// (it is not a meaningful action and is ignored by the action bands).
@@ -224,6 +232,7 @@ func FromLogWithStats(recs []store.Sequenced) (samples []Sample, durationSeconds
 			}
 		case core.Halted, core.Dead:
 			mode = core.ModeHalt
+			resumeMarker = false
 			if seen {
 				samples = append(samples, Sample{Action: core.ActionIdle, Mode: core.ModeHalt, TsMs: lastTs})
 			}
@@ -267,20 +276,37 @@ func FromLogWithStats(recs []store.Sequenced) (samples []Sample, durationSeconds
 			// ID armed for a later duplicate OK record to retroactively count.
 			if p, ok := pending[e.ID]; ok {
 				delete(pending, e.ID)
-				if e.OK && seen {
-					samples = append(samples, Sample{
-						Action: p.action, Mode: mode, TsMs: lastTs,
-						TemplateHash: p.template, JournalHash: p.contentHash,
-					})
-					if p.noticeHash != "" {
-						resolve(p.noticeHash, lastTs)
+				if e.OK {
+					if seen {
+						samples = append(samples, Sample{
+							Action: p.action, Mode: mode, TsMs: lastTs,
+							TemplateHash: p.template, JournalHash: p.contentHash,
+						})
+						if p.noticeHash != "" {
+							resolve(p.noticeHash, lastTs)
+						}
 					}
+				} else if p.noticeHash != "" && !resolved[p.noticeHash] {
+					// A failed noticed attempt did not respond to the stimulus;
+					// put its hash back at the front so a retry can resolve it.
+					novelQueue = append([]string{p.noticeHash}, novelQueue...)
 				}
 			}
 		}
 	}
 	if !seen {
 		return samples, 0, stats
+	}
+	// Terminal marker: silence after the last meaningful action is measurable
+	// against the final Tick timestamp using the mode at that tick. A trailing
+	// Resume has no timestamp of its own, so it must not turn an earlier halted
+	// tick into an awake marker.
+	if len(samples) == 0 || samples[len(samples)-1].TsMs < lastTs {
+		terminalMode := mode
+		if resumeMarker {
+			terminalMode = lastTickMode
+		}
+		samples = append(samples, Sample{Action: core.ActionIdle, Mode: terminalMode, TsMs: lastTs})
 	}
 	// Any novel hash never resolved by the trace's end ages as "never noticed";
 	// a trace long past it fails the latency gate.

@@ -50,12 +50,10 @@ func isJournal(a core.Action) bool { return a == core.ActionNoticed || a == core
 func Evaluate(samples []Sample, windowHours float64) Verdict {
 	v := Verdict{Pass: true}
 	var actions []core.Action
-	var times []int64
 	var acts []Sample
 	for _, s := range samples {
 		if isJournal(s.Action) || s.Action == core.ActionSleep {
 			actions = append(actions, s.Action)
-			times = append(times, s.TsMs)
 			acts = append(acts, s)
 		}
 	}
@@ -103,7 +101,8 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 	}
 	v.Entropy = h
 	v.JournalPerHour = float64(v.ActionCount) / math.Max(windowHours, 1e-9)
-	v.IntervalCV = intervalCV(times)
+	var cvOK bool
+	v.IntervalCV, cvOK = intervalCV(acts)
 
 	// Variety: a zombie does one thing. Two is the honest floor for a real
 	// stimulus-poor world (self-journal + sleep); regularity, not the count, is
@@ -130,7 +129,7 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 	// small-jitter timer metronome (<=15% jitter) stays under 0.1, so 0.25
 	// separates them robustly. Wide artificial jitter can approach the natural
 	// band, so this gate is paired with diversity, entropy and max-share.
-	if len(times) >= 3 && v.IntervalCV < 0.25 {
+	if len(acts) >= 3 && cvOK && v.IntervalCV < 0.25 {
 		v.Pass = false
 		v.Reasons = append(v.Reasons, "action intervals too regular (metronome signature)")
 	}
@@ -163,23 +162,26 @@ func Evaluate(samples []Sample, windowHours float64) Verdict {
 	return v
 }
 
-// intervalCV is the coefficient of variation (std/mean) of consecutive action gaps.
-// Duplicate timestamps and backward clock jumps are skipped as non-intervals; with
-// fewer than two positive gaps it returns 0 so the check simply doesn't fire.
-func intervalCV(times []int64) float64 {
-	if len(times) < 3 {
-		return 0
+// intervalCV is the coefficient of variation (std/mean) of consecutive awake action
+// gaps. Gaps originating from a sleep sample/asleep mode (the sleep span) are
+// skipped, while the gap into sleep still counts as awake time; duplicate or
+// backward timestamps are skipped. With fewer than two positive gaps it returns
+// (0, false) so the check does not fire.
+func intervalCV(acts []Sample) (float64, bool) {
+	if len(acts) < 3 {
+		return 0, false
 	}
-	gaps := make([]float64, 0, len(times)-1)
-	for i := 1; i < len(times); i++ {
-		g := float64(times[i] - times[i-1])
-		if g <= 0 {
+	gaps := make([]float64, 0, len(acts)-1)
+	for i := 1; i < len(acts); i++ {
+		prev := acts[i-1]
+		g := float64(acts[i].TsMs - prev.TsMs)
+		if g <= 0 || prev.Action == core.ActionSleep || prev.Mode == core.ModeAsleep {
 			continue
 		}
 		gaps = append(gaps, g)
 	}
 	if len(gaps) < 2 {
-		return 0
+		return 0, false
 	}
 	mean := 0.0
 	for _, g := range gaps {
@@ -187,7 +189,7 @@ func intervalCV(times []int64) float64 {
 	}
 	mean /= float64(len(gaps))
 	if mean == 0 {
-		return 0
+		return 0, false
 	}
 	varsum := 0.0
 	for _, g := range gaps {
@@ -195,7 +197,7 @@ func intervalCV(times []int64) float64 {
 		varsum += d * d
 	}
 	std := math.Sqrt(varsum / float64(len(gaps)))
-	return std / mean
+	return std / mean, true
 }
 
 // Histogram returns counts sorted by action value (for debugging output).

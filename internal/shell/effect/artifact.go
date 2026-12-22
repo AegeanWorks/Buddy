@@ -52,13 +52,23 @@ func sameDir(a, b string) bool {
 // or hash-mismatched: boot reconciliation maps a denial to HaltVeto and a
 // missing/mismatched artifact to HaltAppend, mirroring the live effect path.
 func ArtifactCheck(world, path, contentHash string) (matched, denied bool) {
+	return ArtifactCheckWith(world, path, contentHash, nil)
+}
+
+// ArtifactCheckWith is ArtifactCheck with extra confined artifact directories
+// (e.g. an active world adapter's request directory). The extra dirs are
+// validated with the same link/junction/hard-link rules as the built-in dirs.
+func ArtifactCheckWith(world, path, contentHash string, extraDirs [][]string) (matched, denied bool) {
 	cleanWorld := filepath.Clean(world)
 	wReal, err := filepath.EvalSymlinks(cleanWorld)
 	if err != nil {
 		return false, true
 	}
 	clean := filepath.Clean(path)
-	for _, parts := range artifactDirs {
+	dirs := make([][]string, 0, len(artifactDirs)+len(extraDirs))
+	dirs = append(dirs, artifactDirs...)
+	dirs = append(dirs, extraDirs...)
+	for _, parts := range dirs {
 		realDir, ok, bad := artifactDir(wReal, cleanWorld, parts)
 		if bad {
 			return false, true
@@ -101,7 +111,7 @@ func ArtifactCheck(world, path, contentHash string) (matched, denied bool) {
 	// A missing allowed directory with a path under its lexical location is an
 	// ordinary orphan (the artifact cannot exist yet), matching the pre-social
 	// "no journal yet" behavior. Anything else outside the closed dirs is denied.
-	for _, parts := range artifactDirs {
+	for _, parts := range dirs {
 		lexDir := filepath.Join(append([]string{cleanWorld}, parts...)...)
 		realShell := filepath.Join(append([]string{wReal}, parts...)...)
 		parent := filepath.Dir(clean)

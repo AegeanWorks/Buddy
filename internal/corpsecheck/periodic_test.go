@@ -45,10 +45,10 @@ func TestPeriodicSpectrumRejectsDilutedRhythmBeyondCV(t *testing.T) {
 	}
 }
 
-// Alternating action kinds with irregular gaps clear the CV gate but have a
-// strong lag-1 autocorrelation and must be rejected.
+// Alternating action kinds with irregular awake gaps clear the CV gate but have
+// a strong lag-1 autocorrelation and must be rejected.
 func TestAutocorrRejectsAlternatingKinds(t *testing.T) {
-	gaps := []int64{30_000, 180_000, 50_000, 120_000, 40_000, 150_000}
+	gaps := []int64{30_000, 180_000, 80_000, 120_000, 40_000, 150_000}
 	var samples []corpsecheck.Sample
 	ts := int64(0)
 	for i := 0; i < 30; i++ {
@@ -156,10 +156,15 @@ func TestFromLogNoticeLatencyGate(t *testing.T) {
 	if stats.NoticeCount != 1 || stats.NoticeLatencyMaxS != 0 {
 		t.Fatalf("same-tick stats: count=%d max=%.2fs, want count=1 max=0", stats.NoticeCount, stats.NoticeLatencyMaxS)
 	}
-	if len(samples) != 1 || samples[0].JournalHash != "content-1" || samples[0].TemplateHash == "" {
+	actionSamples := filterActions(samples)
+	if len(actionSamples) != 1 || actionSamples[0].JournalHash != "content-1" || actionSamples[0].TemplateHash == "" {
 		t.Fatalf("sample did not carry journal/template hash: %+v", samples)
 	}
-	if v, _ := corpsecheck.EvaluateLog(same); hasReason(v, "inbox notice latency") {
+	v, _ := corpsecheck.EvaluateLog(same)
+	if v.NoticeCount != 1 || v.NoticeLatencyS != 0 {
+		t.Fatalf("same-tick verdict fields: count=%d latency=%.2fs", v.NoticeCount, v.NoticeLatencyS)
+	}
+	if hasReason(v, "inbox notice latency") {
 		t.Fatalf("same-tick notice must not trip latency: %v", v.Reasons)
 	}
 
@@ -177,7 +182,10 @@ func TestFromLogNoticeLatencyGate(t *testing.T) {
 	if stats.NoticeCount != 1 || stats.NoticeLatencyMaxS != 180 {
 		t.Fatalf("late stats: count=%d max=%.1fs, want count=1 max=180", stats.NoticeCount, stats.NoticeLatencyMaxS)
 	}
-	v, _ := corpsecheck.EvaluateLog(late)
+	v, _ = corpsecheck.EvaluateLog(late)
+	if v.NoticeCount != 1 || v.NoticeLatencyS != 180 {
+		t.Fatalf("late verdict fields: count=%d latency=%.1fs", v.NoticeCount, v.NoticeLatencyS)
+	}
 	if v.Pass || !hasReason(v, "inbox notice latency") {
 		t.Fatalf("late notice must trip latency gate: pass=%v reasons=%v", v.Pass, v.Reasons)
 	}
@@ -194,8 +202,28 @@ func TestFromLogNoticeLatencyGate(t *testing.T) {
 		t.Fatalf("never-noticed stats: count=%d max=%.1fs, want count=1 max=199", stats.NoticeCount, stats.NoticeLatencyMaxS)
 	}
 	v, _ = corpsecheck.EvaluateLog(never)
+	if v.NoticeCount != 1 || v.NoticeLatencyS != 199 {
+		t.Fatalf("never verdict fields: count=%d latency=%.1fs", v.NoticeCount, v.NoticeLatencyS)
+	}
 	if !hasReason(v, "inbox notice latency") {
 		t.Fatalf("never-noticed stimulus must trip latency gate: %v", v.Reasons)
+	}
+
+	// NovelIgnored is a valid latency endpoint: stimulus seen at t=1s, ignored 180s later.
+	ignored := []store.Sequenced{
+		rec(1, core.Tick{Ts: 0}),
+		rec(2, core.Perceived{Hash: "ignored", IsNovel: true}),
+		rec(3, core.Tick{Ts: 1000}),
+		rec(4, core.Tick{Ts: 181_000}),
+		rec(5, core.NovelIgnored{Hash: "ignored", Salience: 0.1}),
+	}
+	_, _, stats = corpsecheck.FromLogWithStats(ignored)
+	if stats.NoticeCount != 1 || stats.NoticeLatencyMaxS != 180 {
+		t.Fatalf("novel-ignored stats: count=%d max=%.1fs, want count=1 max=180", stats.NoticeCount, stats.NoticeLatencyMaxS)
+	}
+	v, _ = corpsecheck.EvaluateLog(ignored)
+	if v.Pass || !hasReason(v, "inbox notice latency") || v.NoticeCount != 1 || v.NoticeLatencyS != 180 {
+		t.Fatalf("late NovelIgnored must trip latency gate: pass=%v count=%d latency=%.1fs reasons=%v", v.Pass, v.NoticeCount, v.NoticeLatencyS, v.Reasons)
 	}
 }
 
@@ -229,5 +257,112 @@ func TestFromLogWakeMarkerMeasuresAwakeComa(t *testing.T) {
 	}
 	if !hasReason(v, "awake coma") {
 		t.Fatalf("awake coma after wake must be rejected, got %v", v.Reasons)
+	}
+}
+
+func TestFromLogTrailingResumeAfterHaltDoesNotFabricateAwakeMarker(t *testing.T) {
+	recs := []store.Sequenced{
+		rec(1, core.Tick{Ts: 0}),
+		rec(2, core.Halted{Reason: core.HaltVeto}),
+		rec(3, core.Tick{Ts: 400_000}),
+		rec(4, core.Resume{Cause: core.CauseOperator}),
+	}
+	samples, durS := corpsecheck.FromLog(recs)
+	for _, s := range samples {
+		if s.Action == core.ActionIdle && s.Mode == core.ModeAwake && s.TsMs == 400_000 {
+			t.Fatalf("trailing Resume fabricated an awake marker at an earlier halted tick: %+v", samples)
+		}
+	}
+	v := corpsecheck.Evaluate(samples, durS/3600.0)
+	if v.MaxAwakeGapS >= 300 {
+		t.Fatalf("halt span with trailing Resume counted as awake gap: %.0fs", v.MaxAwakeGapS)
+	}
+}
+
+func TestFromLogResumeMarkerClearedByExplicitTransitions(t *testing.T) {
+	recs := []store.Sequenced{
+		rec(1, core.Tick{Ts: 0}),
+		rec(2, core.Halted{Reason: core.HaltVeto}),
+		rec(3, core.Resume{Cause: core.CauseOperator}),
+		rec(4, core.Slept{Energy: 0.9}),
+		rec(5, core.Tick{Ts: 301_000}),
+	}
+	samples, _ := corpsecheck.FromLog(recs)
+	for _, s := range samples {
+		if s.Action == core.ActionIdle && s.Mode == core.ModeAwake && s.TsMs >= 301_000 {
+			t.Fatalf("stale resume marker fabricated an awake sample at terminal tick: %+v", samples)
+		}
+	}
+}
+
+func filterActions(samples []corpsecheck.Sample) []corpsecheck.Sample {
+	out := make([]corpsecheck.Sample, 0, len(samples))
+	for _, s := range samples {
+		if s.Action != core.ActionIdle {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func TestFromLogMeasuresAwakeGapBeforeSleep(t *testing.T) {
+	recs := []store.Sequenced{
+		rec(1, core.Tick{Ts: 0}),
+		rec(2, core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "self"}),
+		rec(3, core.EffectDone{ID: "e1", OK: true, Path: "p", Hash: "j1"}),
+		rec(4, core.Tick{Ts: 400_000}),
+		rec(5, core.Slept{Energy: 0.9}),
+	}
+	samples, durS := corpsecheck.FromLog(recs)
+	v := corpsecheck.Evaluate(samples, durS/3600.0)
+	if v.MaxAwakeGapS < 399 || !hasReason(v, "awake coma") {
+		t.Fatalf("awake gap before sleep was not measured: gap=%.0fs reasons=%v", v.MaxAwakeGapS, v.Reasons)
+	}
+}
+
+func TestFromLogLeadingAndTrailingSilenceMeasured(t *testing.T) {
+	leading := []store.Sequenced{
+		rec(1, core.Tick{Ts: 0}),
+		rec(2, core.Tick{Ts: 400_000}),
+		rec(3, core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "self"}),
+		rec(4, core.EffectDone{ID: "e1", OK: true, Path: "p", Hash: "j1"}),
+	}
+	samples, durS := corpsecheck.FromLog(leading)
+	v := corpsecheck.Evaluate(samples, durS/3600.0)
+	if v.MaxAwakeGapS < 399 || !hasReason(v, "awake coma") {
+		t.Fatalf("leading silence was not measured: gap=%.0fs reasons=%v", v.MaxAwakeGapS, v.Reasons)
+	}
+	trailing := []store.Sequenced{
+		rec(1, core.Tick{Ts: 0}),
+		rec(2, core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "self"}),
+		rec(3, core.EffectDone{ID: "e1", OK: true, Path: "p", Hash: "j1"}),
+		rec(4, core.Tick{Ts: 400_000}),
+	}
+	samples, durS = corpsecheck.FromLog(trailing)
+	v = corpsecheck.Evaluate(samples, durS/3600.0)
+	if v.MaxAwakeGapS < 399 || !hasReason(v, "awake coma") {
+		t.Fatalf("trailing silence was not measured: gap=%.0fs reasons=%v", v.MaxAwakeGapS, v.Reasons)
+	}
+}
+
+func TestFromLogFailedNoticedRetryResolvesOriginalStimulus(t *testing.T) {
+	recs := []store.Sequenced{
+		rec(1, core.Tick{Ts: 0}),
+		rec(2, core.Perceived{Hash: "retry", IsNovel: true}),
+		rec(3, core.Tick{Ts: 1000}),
+		rec(4, core.EffectRequested{ID: "e1", Type: "write-journal", KindName: "noticed"}),
+		rec(5, core.EffectDone{ID: "e1", OK: false, Reason: "disk"}),
+		rec(6, core.Tick{Ts: 11_000}),
+		rec(7, core.EffectRequested{ID: "e2", Type: "write-journal", KindName: "noticed"}),
+		rec(8, core.EffectDone{ID: "e2", OK: true, Path: "p", Hash: "j"}),
+		rec(9, core.Tick{Ts: 300_000}),
+	}
+	_, _, stats := corpsecheck.FromLogWithStats(recs)
+	if stats.NoticeCount != 1 || stats.NoticeLatencyMaxS != 10 {
+		t.Fatalf("retry stats: count=%d max=%.1fs, want count=1 max=10", stats.NoticeCount, stats.NoticeLatencyMaxS)
+	}
+	v, _ := corpsecheck.EvaluateLog(recs)
+	if v.NoticeLatencyS != 10 || hasReason(v, "inbox notice latency") {
+		t.Fatalf("failed attempt + retry must resolve original stimulus: latency=%.1fs reasons=%v", v.NoticeLatencyS, v.Reasons)
 	}
 }

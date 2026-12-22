@@ -1,9 +1,11 @@
 // Package effect interprets closed EffectRequested values. The allowlist is
-// exactly two local, sandboxed effects:
+// local, sandboxed effects:
 //   - write-journal: idempotent world/journal/<id>.md (noticed/self journals)
 //   - write-message: idempotent world/social/outbox/<id>.json (templated peer reply)
+//   - world-request: idempotent adapter-owned request artifact (only when the
+//     configured world adapter serves the type)
 //
-// Both are idempotent (filename derived from the effect ID, atomic same-bytes
+// All are idempotent (filename derived from the effect ID, atomic same-bytes
 // write) and confined under the world; egress delivery is rejected.
 package effect
 
@@ -22,13 +24,22 @@ import (
 
 	"buddy/internal/core"
 	"buddy/internal/shell/nooverwrite"
+	worldpkg "buddy/internal/shell/worldadapter"
 )
 
 type Effector struct {
-	world string
+	world   string
+	adapter worldpkg.Adapter
 }
 
 func New(world string) *Effector { return &Effector{world: world} }
+
+// NewWithAdapter enables the adapter's closed effect type (e.g. world-request)
+// in addition to the built-in journal/message effects. A nil adapter keeps the
+// default allowlist unchanged.
+func NewWithAdapter(world string, adapter worldpkg.Adapter) *Effector {
+	return &Effector{world: world, adapter: adapter}
+}
 
 type Result struct {
 	OK       bool
@@ -46,10 +57,17 @@ var tempArtifactRe = regexp.MustCompile(`^e-[0-9a-f]{16}\.(md|json)\.tmp-[0-9]+$
 // SweepStaleTemps removes leftover uncommitted effect temp files from journal
 // and social outbox directories. Files must match the exact effect temp naming
 // pattern and be plain single-link files in a confined directory; best effort.
-func SweepStaleTemps(world string) int {
+func SweepStaleTemps(world string) int { return SweepStaleTempsFor(world, nil) }
+
+// SweepStaleTempsFor also sweeps adapter artifact directories (confined like
+// the built-in dirs). Extra dirs are typically world.ArtifactDirsFor(cfg).
+func SweepStaleTempsFor(world string, extraDirs [][]string) int {
 	e := New(world)
 	cleaned := 0
-	for _, parts := range [][]string{{"journal"}, {"social", "outbox"}} {
+	dirs := make([][]string, 0, 2+len(extraDirs))
+	dirs = append(dirs, []string{"journal"}, []string{"social", "outbox"})
+	dirs = append(dirs, extraDirs...)
+	for _, parts := range dirs {
 		dir, ok := e.existingSafeDir(parts...)
 		if !ok {
 			continue
@@ -129,7 +147,18 @@ func IsDenied(err error) bool {
 // only the allowlisted types and a server-generated hex ID are accepted, so a
 // crafted ID cannot influence the filename or path. write-message additionally
 // requires a valid peer target (it flows into the rendered envelope only).
-func checkRequest(req core.EffectRequested) error {
+// Adapter effect types are accepted only when the configured adapter serves
+// that exact type and validates the request itself.
+func (e *Effector) checkRequest(req core.EffectRequested) error {
+	if req.Type == core.WorldEffectRequest {
+		if e.adapter == nil || e.adapter.EffectType() != req.Type {
+			return deny(fmt.Sprintf("effect type %q not allowlisted", req.Type))
+		}
+		if err := e.adapter.ValidateRequest(req); err != nil {
+			return deny(err.Error())
+		}
+		return nil
+	}
 	switch req.Type {
 	case "write-journal":
 		if req.To != "" {
@@ -214,8 +243,16 @@ func (e *Effector) safeDir(parts ...string) (string, error) {
 
 // target resolves the confined directory and filename for an effect request.
 func (e *Effector) target(req core.EffectRequested) (dir, name string, err error) {
-	if err := checkRequest(req); err != nil {
+	if err := e.checkRequest(req); err != nil {
 		return "", "", err
+	}
+	if req.Type == core.WorldEffectRequest {
+		dir, err = e.safeDir(e.adapter.TargetDir()...)
+		name = req.ID + e.adapter.ArtifactSuffix()
+		if err != nil {
+			return "", "", err
+		}
+		return dir, name, nil
 	}
 	switch req.Type {
 	case "write-message":
@@ -250,6 +287,7 @@ func (e *Effector) Plan(req core.EffectRequested, body string) (core.EffectPlann
 		Path:        path,
 		ContentHash: hex.EncodeToString(sum[:]),
 		To:          req.To,
+		TaskHash:    req.TaskHash,
 	}, nil
 }
 
@@ -263,7 +301,7 @@ func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body s
 // RunContext is Run with cancellation checks before doing work and immediately
 // before the atomic commit. A canceled run never commits and reports Canceled.
 func (e *Effector) RunContext(ctx context.Context, req core.EffectRequested, plan core.EffectPlanned, body string) Result {
-	if err := checkRequest(req); err != nil {
+	if err := e.checkRequest(req); err != nil {
 		return Result{OK: false, Denied: true, Path: plan.Path, Reason: err.Error()}
 	}
 	if err := ctx.Err(); err != nil {
@@ -281,7 +319,7 @@ func (e *Effector) RunContext(ctx context.Context, req core.EffectRequested, pla
 	// fake idempotency with a foreign hash.
 	bodySum := sha256.Sum256([]byte(body))
 	wantHash := hex.EncodeToString(bodySum[:])
-	if plan.ID != req.ID || plan.Type != req.Type || plan.To != req.To || filepath.Clean(plan.Path) != filepath.Join(dir, name) {
+	if plan.ID != req.ID || plan.Type != req.Type || plan.To != req.To || plan.TaskHash != req.TaskHash || filepath.Clean(plan.Path) != filepath.Join(dir, name) {
 		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan does not match request"}
 	}
 	if plan.ContentHash != wantHash {

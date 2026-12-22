@@ -2,6 +2,7 @@ package core
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -29,12 +30,16 @@ func ValidOperatorID(id string) bool {
 }
 
 func cleanOperatorText(s string, maxRunes int) (string, bool) {
+	if !utf8.ValidString(s) {
+		return "", false
+	}
 	s = strings.TrimSpace(s)
 	if s == "" || utf8.RuneCountInString(s) > maxRunes {
 		return "", false
 	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			r == 0x2028 || r == 0x2029 || unicode.Is(unicode.Cf, r) {
 			return "", false
 		}
 	}

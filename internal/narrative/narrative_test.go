@@ -307,6 +307,23 @@ func TestNarrativeDoesNotCiteNonDreamRecordAsDream(t *testing.T) {
 	}
 }
 
+func TestNarrativeDoesNotCiteUnrelatedGoalOrMemoryRecord(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "buddy-n"
+	st.Goals = []core.Goal{{ID: "g-1", Text: "rest well", Provenance: "operator", Mutability: core.GoalMutabilityFixed}}
+	st.Memories = []core.Memory{{ID: "m-1", Text: "sky", Provenance: "operator"}}
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "buddy-n", SoftIdentity: "curious"}},
+		{Seq: 2, Kind: "Tick", Event: core.Tick{Ts: 1, Dt: 1}},
+	}
+	out := narrative.Render(narrative.Build(cfg, rs, st))
+	if strings.Contains(out, "persistent goal(s)") || strings.Contains(out, "latest goal change") ||
+		strings.Contains(out, "persistent memory(ies)") || strings.Contains(out, "latest memory change") {
+		t.Fatalf("state-only goal/memory count must not cite an unrelated record:\n%s", out)
+	}
+}
+
 func TestNarrativeTerminalNextIsNone(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()
@@ -324,6 +341,28 @@ func TestNarrativeTerminalNextIsNone(t *testing.T) {
 				t.Fatalf("terminal narrative must forecast none:\n%s", out)
 			}
 		})
+	}
+}
+
+func TestNarrativeSanitizesIdentityAndKeepsRetainedSleepWakeCounts(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.OrganismID = "id"
+	st.SleepCount = 10
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: core.Genesis{OrganismID: "bad\nid", SoftIdentity: "soft\u2028id"}},
+		{Seq: 2, Kind: "Slept", Event: core.Slept{Energy: 0.9}},
+		{Seq: 3, Kind: "Wake", Event: core.Wake{Cause: core.CauseScheduled}},
+	}
+	n := narrative.Build(cfg, rs, st)
+	rendered := narrative.Render(n)
+	for _, line := range strings.Split(strings.TrimSuffix(rendered, "\n"), "\n") {
+		if !strings.HasPrefix(line, "- ") || !strings.Contains(line, "[seq ") {
+			t.Fatalf("identity control character broke claim formatting: %q", rendered)
+		}
+	}
+	if !strings.Contains(rendered, "slept 1 time(s) and woken 1 time(s)") {
+		t.Fatalf("sleep/wake counts mixed folded and retained windows:\n%s", rendered)
 	}
 }
 

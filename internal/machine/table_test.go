@@ -32,6 +32,7 @@ func TestAllModesAndTriggersCovered(t *testing.T) {
 		{Awake, TrigHalt, Halt, true},
 		{Awake, TrigResume, Awake, false},
 		{Awake, TrigEnergyHigh, Asleep, true},
+		{Awake, TrigRest, Asleep, true},
 		{Awake, TrigTick, Awake, false},
 		{Awake, TrigEnergyLow, Awake, false},
 		{Awake, TrigMaxSleep, Awake, false},
@@ -42,6 +43,7 @@ func TestAllModesAndTriggersCovered(t *testing.T) {
 		{Asleep, TrigMaxSleep, Awake, true},
 		{Asleep, TrigTick, Asleep, false},
 		{Asleep, TrigEnergyHigh, Asleep, false},
+		{Asleep, TrigRest, Asleep, false},
 
 		{Halt, TrigHalt, Halt, true},
 		{Halt, TrigResume, Awake, true},
@@ -49,10 +51,11 @@ func TestAllModesAndTriggersCovered(t *testing.T) {
 		{Halt, TrigEnergyHigh, Halt, false},
 		{Halt, TrigEnergyLow, Halt, false},
 		{Halt, TrigMaxSleep, Halt, false},
+		{Halt, TrigRest, Halt, false},
 	}
-	// 3 modes x 6 triggers = 18 pairs, all covered above.
-	if len(cases) != 18 {
-		t.Fatalf("expected 18 pairs, got %d", len(cases))
+	// 3 modes x 7 triggers = 21 pairs, all covered above.
+	if len(cases) != 21 {
+		t.Fatalf("expected 21 pairs, got %d", len(cases))
 	}
 	exercised := make(map[[2]int]bool)
 	for _, c := range cases {

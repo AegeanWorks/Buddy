@@ -22,6 +22,7 @@ import (
 	"buddy/internal/shell/safety"
 	"buddy/internal/shell/store"
 	"buddy/internal/shell/think"
+	worldpkg "buddy/internal/shell/worldadapter"
 )
 
 type asyncCompletion struct {
@@ -43,10 +44,12 @@ type Runner struct {
 	store       *store.Store
 	perc        *perceive.Perceiver
 	soc         *perceive.Perceiver
+	world       worldpkg.Adapter
 	eff         *effect.Effector
 	gov         *safety.Governor
 	clk         clock.Clock
 	last        time.Time
+	lastEnd     time.Time
 	interval    time.Duration
 	stalls      uint64
 	asyncCh     chan asyncCompletion
@@ -54,10 +57,12 @@ type Runner struct {
 	asyncCancel context.CancelFunc
 	runEffect   func(context.Context, core.EffectRequested, core.EffectPlanned, string) effect.Result
 
-	thinker     think.Thinker
-	thinkCh     chan thinkCompletion
-	thinkWG     sync.WaitGroup
-	thinkCancel context.CancelFunc
+	thinker         think.Thinker
+	thinkMu         sync.Mutex
+	thinkDone       []thinkCompletion
+	thinkWG         sync.WaitGroup
+	thinkCancel     context.CancelFunc
+	thinkInFlightID string
 
 	// Degradation ladder (shell-level, logged via BudgetTrip/Degraded/Recovered).
 	workBudget     time.Duration // 0 => use interval
@@ -69,20 +74,25 @@ type Runner struct {
 
 func New(cfg config.Config, sess *session.Session, st *store.Store, world string, clk clock.Clock) *Runner {
 	now := clk.Now()
+	// The configured world adapter is constructed per runner (scanner state is
+	// per process). Unknown adapters are already rejected by config.Validate;
+	// a lookup error leaves the adapter disabled, so any forged world-request
+	// effect is denied by the sink instead of silently served.
+	adapter, _ := worldpkg.ForConfig(cfg, world)
 	return &Runner{
 		cfg:            cfg,
 		sess:           sess,
 		store:          st,
 		perc:           perceive.New(world, cfg),
 		soc:            perceive.NewSocial(world, cfg),
-		eff:            effect.New(world),
+		world:          adapter,
+		eff:            effect.NewWithAdapter(world, adapter),
 		gov:            safety.New(cfg, now),
 		clk:            clk,
 		last:           now,
 		interval:       500 * time.Millisecond,
 		coldScanBudget: 100 * time.Millisecond,
 		asyncCh:        make(chan asyncCompletion, 4),
-		thinkCh:        make(chan thinkCompletion, 1),
 
 		// Restore the ladder rung from folded state so shell behavior and the
 		// reducer agree after a restart/resume (no split brain). Recovery timing
@@ -106,7 +116,8 @@ func (r *Runner) SetThinker(t think.Thinker) {
 	r.thinker = t
 }
 
-// Stalls reports how many Awake ticks arrived late (> 2x interval).
+// Stalls reports how many Awake ticks waited longer than the stall threshold
+// (2s floor, or 2x the cadence when larger), measured from the previous tick's end.
 func (r *Runner) Stalls() uint64 { return r.stalls }
 
 // SetWorkBudget overrides the per-tick work budget used by the degradation
@@ -137,6 +148,19 @@ const maxDegradeLevel = 4
 // Tick runs one iteration at time now. It returns a non-nil error only on a fatal
 // append failure (the caller should shut down with a non-zero exit).
 func (r *Runner) Tick(now time.Time) error {
+	tickStart := r.clk.Now()
+	defer func() {
+		if r.sess.St.Dead || r.sess.St.Mode == core.ModeHalt {
+			r.lastEnd = time.Time{}
+			r.last = now
+			return
+		}
+		processing := r.clk.Now().Sub(tickStart)
+		if processing < 0 {
+			processing = 0
+		}
+		r.lastEnd = now.Add(processing)
+	}()
 	// A halted or sealed organism must not tick: no appends, no self-tuning, no
 	// sensing. It waits for an operator Resume (or a fresh state dir when sealed).
 	if r.sess.St.Dead {
@@ -164,7 +188,7 @@ func (r *Runner) Tick(now time.Time) error {
 		return err
 	}
 	// Log-size cap: warn at 75%, halt at 100% (reached only when rotation is
-	// disabled; an enabled rotation resets the active segment before the cap).
+	// disabled or deferred by an in-flight async effect; the cap still fails safe).
 	if r.cfg.MaxLogBytes > 0 {
 		if r.store.Bytes() >= r.cfg.MaxLogBytes {
 			return r.halt(core.HaltBudget, "log size cap reached", now)
@@ -178,17 +202,18 @@ func (r *Runner) Tick(now time.Time) error {
 		}
 	}
 	start := r.clk.Now()
-	if r.sess.St.Mode == core.ModeAwake && r.sess.St.TickCount > 0 && !r.last.IsZero() {
-		gap := now.Sub(r.last)
-		wallGap := time.Duration(now.UnixNano() - r.last.UnixNano())
+	if r.sess.St.Mode == core.ModeAwake && r.sess.St.TickCount > 0 && !r.lastEnd.IsZero() {
+		gap := now.Sub(r.lastEnd)
+		wallGap := time.Duration(now.UnixNano() - r.lastEnd.UnixNano())
+		threshold := stallThreshold(r.Cadence(r.interval))
 		// A wall/monotonic divergence is a system sleep or a wall-clock set, not
-		// a stall: skip the stall diagnostic and let the baseline reset to now.
-		if !clockDiverged(wallGap, gap) && gap > 2*r.interval {
+		// a stall: skip the stall diagnostic and let the baseline reset at end.
+		if !clockDiverged(wallGap, gap) && gap > threshold {
 			r.stalls++
 			// Diagnostic stream only: a stall is a defect to surface, not a state
 			// event (adding a non-state event to the log would break reducer-delta).
-			warn(fmt.Sprintf("warning: stalled %s (>2x interval %s) at tick %d",
-				gap.Round(time.Millisecond), r.interval, r.sess.St.TickCount),
+			warn(fmt.Sprintf("warning: stalled %s (>%s threshold) at tick %d",
+				gap.Round(time.Millisecond), threshold, r.sess.St.TickCount),
 				"tick", r.sess.St.TickCount, "gap", gap.String())
 		}
 	}
@@ -207,6 +232,11 @@ func (r *Runner) Tick(now time.Time) error {
 		// sensing. The social channel is optional (missing dir is quiet).
 		if !containsHalt(sensed) {
 			sensed = append(sensed, r.soc.Sense()...)
+		}
+		// The opt-in world adapter senses its own confined channels (workspace
+		// inbox tasks and results). A fail-closed halt stops further sensing.
+		if r.world != nil && !containsHalt(sensed) {
+			sensed = append(sensed, r.world.Sense()...)
 		}
 		if trip, ok := coldScanTrip(time.Since(senseStart), r.coldScanBudget); ok {
 			coldTrip = &trip
@@ -231,15 +261,18 @@ func (r *Runner) Tick(now time.Time) error {
 	// append never leaves live state ahead of the log.
 	nextSt, emitted, reqs := r.sess.Preview(evs)
 	thinkRequested := false
+	habitatAction := false
 	for _, ev := range emitted {
-		if _, ok := ev.(core.ThinkRequested); ok {
+		switch ev.(type) {
+		case core.ThinkRequested:
 			thinkRequested = true
-			break
+		case core.HabitatAction:
+			habitatAction = true
 		}
 	}
-	// fsync when this group carries an effect, a halt, or a ThinkRequested (the
-	// request must be durable before any HTTP call).
-	fsync := len(reqs) > 0 || nextSt.Mode == core.ModeHalt || coldTrip != nil || thinkRequested
+	// fsync when this group carries an effect, a halt, a ThinkRequested (the
+	// request must be durable before any HTTP call), or a habitat transition.
+	fsync := len(reqs) > 0 || nextSt.Mode == core.ModeHalt || coldTrip != nil || thinkRequested || habitatAction
 	if err := r.store.AppendGroup(evs, emitted, fsync); err != nil {
 		return fmt.Errorf("append: %w", err)
 	}
@@ -275,8 +308,12 @@ func (r *Runner) Tick(now time.Time) error {
 				return err
 			}
 		case core.ThinkTimedOut:
-			if r.thinkCancel != nil {
-				r.thinkCancel()
+			if r.thinkInFlightID == e.ID {
+				if r.thinkCancel != nil {
+					r.thinkCancel()
+					r.thinkCancel = nil
+				}
+				r.thinkInFlightID = ""
 			}
 		}
 	}
@@ -290,7 +327,10 @@ func (r *Runner) processRequest(req core.EffectRequested, now time.Time) error {
 	if err := r.gov.Allow(req, now); err != nil {
 		return r.halt(core.HaltVeto, err.Error(), now)
 	}
-	body := r.render(req, now)
+	body, rerr := r.render(req, now)
+	if rerr != nil {
+		return r.halt(core.HaltVeto, "render: "+rerr.Error(), now)
+	}
 	plan, err := r.eff.Plan(req, body)
 	if err != nil {
 		reason := core.HaltAppend
@@ -309,7 +349,7 @@ func (r *Runner) processRequest(req core.EffectRequested, now time.Time) error {
 		return r.startAsync(req, plan, body, now)
 	}
 	res := r.eff.Run(req, plan, body)
-	done := core.EffectDone{ID: req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason, Type: req.Type, To: req.To}
+	done := core.EffectDone{ID: req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason, Type: req.Type, To: req.To, TaskHash: req.TaskHash}
 	if !res.OK {
 		// P2: a denied/failed live effect halts, never continues silently. The
 		// failure and the Halt are appended as ONE fsynced group so a crash
@@ -460,13 +500,13 @@ func (r *Runner) logThinkFailure(id, failure string) error {
 }
 
 func (r *Runner) startThink(req core.ThinkRequested, now time.Time) error {
-	if r.thinkCancel != nil {
+	if r.thinkInFlightID != "" {
 		return r.logThinkFailure(req.ID, core.LLMFailureOther)
 	}
 	if r.thinker == nil {
 		return r.logThinkFailure(req.ID, core.LLMFailureConfig)
 	}
-	prompt, err := think.BuildPrompt(r.sess.St)
+	prompt, err := think.BuildPromptFor(r.sess.St, r.cfg)
 	if err != nil {
 		return r.logThinkFailure(req.ID, core.LLMFailureConfig)
 	}
@@ -476,29 +516,42 @@ func (r *Runner) startThink(req core.ThinkRequested, now time.Time) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	r.thinkCancel = cancel
+	r.thinkInFlightID = req.ID
 	r.thinkWG.Add(1)
 	go func() {
 		defer r.thinkWG.Done()
 		defer cancel()
 		res := r.thinker.Think(ctx, prompt)
-		r.thinkCh <- thinkCompletion{req: req, res: res}
+		r.thinkMu.Lock()
+		r.thinkDone = append(r.thinkDone, thinkCompletion{req: req, res: res})
+		r.thinkMu.Unlock()
 	}()
 	return nil
 }
 
 func (r *Runner) drainThink(now time.Time) error {
-	select {
-	case c := <-r.thinkCh:
-		if r.thinkCancel != nil {
-			r.thinkCancel()
-			r.thinkCancel = nil
-		}
-		if r.sess.St.Dead || r.sess.St.Mode == core.ModeHalt {
+	for {
+		r.thinkMu.Lock()
+		if len(r.thinkDone) == 0 {
+			r.thinkMu.Unlock()
 			return nil
 		}
-		return r.logEvents([]core.Event{thinkEventForResult(c.req.ID, c.res)})
-	default:
-		return nil
+		c := r.thinkDone[0]
+		r.thinkDone = r.thinkDone[1:]
+		if r.thinkInFlightID == c.req.ID {
+			if r.thinkCancel != nil {
+				r.thinkCancel()
+				r.thinkCancel = nil
+			}
+			r.thinkInFlightID = ""
+		}
+		r.thinkMu.Unlock()
+		if r.sess.St.Dead || r.sess.St.Mode == core.ModeHalt {
+			continue
+		}
+		if err := r.logEvents([]core.Event{thinkEventForResult(c.req.ID, c.res)}); err != nil {
+			return err
+		}
 	}
 }
 
@@ -520,7 +573,7 @@ drain:
 func (r *Runner) finishAsync(c asyncCompletion, now time.Time) error {
 	res := c.res
 	r.asyncCancel = nil
-	done := core.EffectDone{ID: c.req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason, Type: c.req.Type, To: c.req.To}
+	done := core.EffectDone{ID: c.req.ID, OK: res.OK, Path: res.Path, Hash: res.Hash, Reason: res.Reason, Type: c.req.Type, To: c.req.To, TaskHash: c.req.TaskHash}
 	stateDir := r.store.Dir()
 	// Release the reserve lease on EVERY terminal path, including append failures;
 	// otherwise a stranded lease blocks a retry until boot clears it.
@@ -612,6 +665,14 @@ func (r *Runner) maybeRotate() error {
 func clockDiverged(wall, mono time.Duration) bool {
 	d := wall - mono
 	return d > time.Second || d < -time.Second
+}
+
+func stallThreshold(interval time.Duration) time.Duration {
+	threshold := 2 * time.Second
+	if twice := 2 * interval; twice > threshold {
+		return twice
+	}
+	return threshold
 }
 
 // observeBudget is the degradation ladder: a tick whose work exceeded the budget
@@ -767,16 +828,24 @@ func reasonString(r core.HaltReason) string {
 	}
 }
 
-func (r *Runner) render(req core.EffectRequested, now time.Time) string {
+func (r *Runner) render(req core.EffectRequested, now time.Time) (string, error) {
 	st := r.sess.St
 	ts := now.UTC().Format(time.RFC3339)
+	if req.Type == core.WorldEffectRequest {
+		if r.world == nil {
+			return "", fmt.Errorf("no world adapter is configured")
+		}
+		// Closed adapter-rendered envelope: only validated ids/hashes/timestamp;
+		// untrusted task content never enters an outbound request.
+		return r.world.RenderRequest(req, st.OrganismID, ts)
+	}
 	switch req.KindName {
 	case "noticed":
 		return fmt.Sprintf("%s | noticed %s | felt energy_deficit=%.2f curiosity_deficit=%.2f | chose noticed | because novel item\n",
-			ts, shortHash(st.LastNoticed), st.Energy.Deficit, st.Curiosity.Deficit)
+			ts, shortHash(st.LastNoticed), st.Energy.Deficit, st.Curiosity.Deficit), nil
 	case "self":
 		return fmt.Sprintf("%s | noticed self | felt energy_deficit=%.2f curiosity_deficit=%.2f | chose self | because idle\n",
-			ts, st.Energy.Deficit, st.Curiosity.Deficit)
+			ts, st.Energy.Deficit, st.Curiosity.Deficit), nil
 	case "reply":
 		// Closed, templated envelope only: peer id, organism id, noticed hash and
 		// timestamp. No perceived text/preview can enter an outbound message (P9).
@@ -793,9 +862,9 @@ func (r *Runner) render(req core.EffectRequested, now time.Time) string {
 			RefHash: st.LastNoticed,
 			Ts:      ts,
 		})
-		return string(b) + "\n"
+		return string(b) + "\n", nil
 	default:
-		return fmt.Sprintf("%s | journal %s\n", ts, req.ID)
+		return fmt.Sprintf("%s | journal %s\n", ts, req.ID), nil
 	}
 }
 

@@ -156,6 +156,36 @@ func TestWallSilenceOverridesFrozenIdle(t *testing.T) {
 	}
 }
 
+func TestWakeResetsAwakeAgeAfterLongSleep(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	recs := []store.Sequenced{
+		rec(1, core.Tick{Ts: 1000}),
+		rec(2, core.Slept{Energy: 0.9}),
+		rec(3, core.Tick{Ts: 500_000}),
+		rec(4, core.Wake{Cause: core.CauseScheduled}),
+	}
+	r := health.Assess(cfg, recs, st, 501_000)
+	if r.Verdict != health.ALIVE || r.LastActionAgeS > 2 {
+		t.Fatalf("fresh wake after long sleep should be ALIVE, got %s age=%.1f (%s)", r.Verdict, r.LastActionAgeS, r.Reason)
+	}
+}
+
+func TestNonFiniteIdleWindowFallsBackToConfig(t *testing.T) {
+	cfg := config.Default()
+	st := core.NewState()
+	st.IdleWindowS = math.NaN()
+	recs := []store.Sequenced{
+		rec(1, core.Tick{Ts: 1000}),
+		rec(2, core.EffectDone{ID: "e", OK: true}),
+	}
+	now := int64(1000 + int64(3*cfg.IdleAfterMaxS)*1000)
+	r := health.Assess(cfg, recs, st, now)
+	if r.Verdict != health.ZOMBIE {
+		t.Fatalf("NaN idle window must fall back to config and read ZOMBIE, got %s (%s)", r.Verdict, r.Reason)
+	}
+}
+
 func TestDeadIsSealedNotHalted(t *testing.T) {
 	cfg := config.Default()
 	st := core.NewState()

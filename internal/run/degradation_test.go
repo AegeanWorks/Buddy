@@ -349,7 +349,7 @@ func TestNoteScheduleLagWithinBudgetIgnored(t *testing.T) {
 	}
 }
 
-// A large backward clock jump (> 1 minute) rebases the shell clock so later
+// A backward clock jump rebases the shell clock so later
 // ticks resume normal dt instead of freezing until wall time catches up.
 func TestRunnerBackwardClockRebase(t *testing.T) {
 	h := newHarness(t)

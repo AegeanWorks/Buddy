@@ -182,10 +182,15 @@ func TestNewClientEnvironmentValidation(t *testing.T) {
 	})); err == nil {
 		t.Fatal("control-character model must be rejected")
 	}
-	if _, err := NewClient(cfg, envMap(map[string]string{
-		"BUDDY_LLM_URL": "http://127.0.0.1:8080/v1", "BUDDY_LLM_MODEL": "m", "BUDDY_LLM_API_KEY": "line\nbreak",
-	})); err == nil {
-		t.Fatal("API key with line break must be rejected")
+	for _, key := range []string{
+		"line\nbreak", "nul\x00key", "del\x7fkey", "c1\u0085key",
+		"zwsp\u200bkey", "sep\u2028key", string([]byte{'k', 0xff}),
+	} {
+		if _, err := NewClient(cfg, envMap(map[string]string{
+			"BUDDY_LLM_URL": "http://127.0.0.1:8080/v1", "BUDDY_LLM_MODEL": "m", "BUDDY_LLM_API_KEY": key,
+		})); err == nil {
+			t.Fatalf("invalid API key %q must be rejected", key)
+		}
 	}
 	remoteCfg := cfg
 	if _, err := NewClient(remoteCfg, envMap(map[string]string{

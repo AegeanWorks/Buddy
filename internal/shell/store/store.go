@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"buddy/internal/core"
 )
@@ -35,6 +37,7 @@ type Store struct {
 	bytes     int64
 	truncated int64
 	poisoned  bool // a failed/partial write may have left torn bytes
+	syncs     atomic.Uint64
 }
 
 // Base is the chain position a log segment continues from. The zero Base is
@@ -148,6 +151,90 @@ type Sequenced struct {
 	Seq   uint64
 	Kind  string
 	Event core.Event
+}
+
+// FirstRecordValid reports whether path exists and its first line is a valid
+// genesis-rooted record. It reads only the first line; a false result may be a
+// missing/empty file, a torn first record, or interior corruption, so callers
+// that must distinguish those cases fall back to ReadFile.
+func FirstRecordValid(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer f.Close()
+	line, rerr := bufio.NewReader(f).ReadBytes('\n')
+	if rerr != nil && !errors.Is(rerr, io.EOF) {
+		return false, rerr
+	}
+	if len(bytes.TrimSpace(line)) == 0 {
+		return false, nil
+	}
+	if _, _, perr := parseRecord(line, 0, genesisPrev); perr != nil {
+		return false, nil
+	}
+	return true, nil
+}
+
+// TailNeedsRepair reports whether a non-empty log does not end in one clean,
+// newline-terminated record line (a partial final line, trailing blank lines,
+// or a final line that is not a decodable record). It reads only a bounded tail
+// so init's already-initialized check stays O(1); it is a conservative
+// pre-check, and Open remains the authority on cutting a torn tail.
+func TailNeedsRepair(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	size := fi.Size()
+	if size == 0 {
+		return false, nil
+	}
+	const maxTail = 64 * 1024
+	n := size
+	if n > maxTail {
+		n = maxTail
+	}
+	buf := make([]byte, n)
+	if _, rerr := f.ReadAt(buf, size-n); rerr != nil && !errors.Is(rerr, io.EOF) {
+		return false, rerr
+	}
+	if buf[len(buf)-1] != '\n' {
+		return true, nil
+	}
+	body := buf[:len(buf)-1]
+	idx := bytes.LastIndexByte(body, '\n')
+	if idx < 0 && size > maxTail {
+		// The final record is larger than the suffix window: defer to Open.
+		return true, nil
+	}
+	line := body[idx+1:]
+	if len(bytes.TrimSpace(line)) == 0 {
+		return true, nil
+	}
+	var r Record
+	if err := json.Unmarshal(line, &r); err != nil {
+		return true, nil
+	}
+	if r.Seq == 0 || r.Type == "" || !validChainHash(r.Hash) ||
+		(r.Seq == 1 && r.Prev != "") || (r.Seq > 1 && !validChainHash(r.Prev)) {
+		return true, nil
+	}
+	if _, err := core.Decode(r.Type, r.Payload); err != nil {
+		return true, nil
+	}
+	return false, nil
 }
 
 // ReadSequenced re-reads and verifies the log, returning records with their seq.
@@ -311,7 +398,7 @@ func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
 	all = append(all, emitted...)
 	if len(all) == 0 {
 		if fsync {
-			if err := s.file.Sync(); err != nil {
+			if err := s.syncFile(); err != nil {
 				s.poisoned = true
 				return err
 			}
@@ -356,7 +443,7 @@ func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
 	s.lastSeq = seq
 	s.lastHash = lastHash
 	if fsync {
-		if err := s.file.Sync(); err != nil {
+		if err := s.syncFile(); err != nil {
 			// The bytes may be on disk but not durable; refuse further appends from
 			// this handle so the caller cannot chain from an unconfirmed head.
 			s.poisoned = true
@@ -366,9 +453,20 @@ func (s *Store) AppendGroup(input, emitted []core.Event, fsync bool) error {
 	return nil
 }
 
-func (s *Store) Sync() error { return s.file.Sync() }
+// syncFile records an fsync attempt and syncs the active log handle. Syncs is
+// an observation seam for durability-cadence tests; it never changes behavior.
+func (s *Store) syncFile() error {
+	s.syncs.Add(1)
+	return s.file.Sync()
+}
+
+// Syncs reports how many fsync calls this store has attempted on its active log
+// handle since Open (group fsyncs, Sync, Rotate and Close).
+func (s *Store) Syncs() uint64 { return s.syncs.Load() }
+
+func (s *Store) Sync() error { return s.syncFile() }
 func (s *Store) Close() error {
-	if err := s.file.Sync(); err != nil {
+	if err := s.syncFile(); err != nil {
 		_ = s.file.Close()
 		return err
 	}
