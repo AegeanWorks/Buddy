@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"time"
 
 	"buddy/internal/core"
 )
@@ -77,6 +78,11 @@ func decodeStrict(raw []byte, dst any) error {
 	if len(raw) > MaxEnvelopeBytes {
 		return fmt.Errorf("envelope exceeds %d bytes", MaxEnvelopeBytes)
 	}
+	// Reject duplicate object keys: Go's decoder is last-wins, which would let an
+	// ambiguous envelope silently re-identify a task/result/ack field.
+	if err := rejectDuplicateKeys(raw); err != nil {
+		return fmt.Errorf("decode envelope: %w", err)
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
@@ -89,6 +95,67 @@ func decodeStrict(raw []byte, dst any) error {
 	return nil
 }
 
+// rejectDuplicateKeys token-walks a JSON value and rejects any object with a
+// repeated key at any nesting depth.
+func rejectDuplicateKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := walkJSONObject(dec); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("trailing data after JSON value")
+	}
+	return nil
+}
+
+func walkJSONObject(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			ktok, kerr := dec.Token()
+			if kerr != nil {
+				return fmt.Errorf("invalid JSON: %w", kerr)
+			}
+			key, ok := ktok.(string)
+			if !ok {
+				return fmt.Errorf("object key must be a string")
+			}
+			if seen[key] {
+				return fmt.Errorf("duplicate key %q", key)
+			}
+			seen[key] = true
+			if werr := walkJSONObject(dec); werr != nil {
+				return werr
+			}
+		}
+		if _, err := dec.Token(); err != nil { // '}'
+			return fmt.Errorf("invalid JSON: %w", err)
+		}
+		return nil
+	case '[':
+		for dec.More() {
+			if werr := walkJSONObject(dec); werr != nil {
+				return werr
+			}
+		}
+		if _, err := dec.Token(); err != nil { // ']'
+			return fmt.Errorf("invalid JSON: %w", err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unexpected JSON delimiter %q", delim)
+	}
+}
+
 // ParseTask validates a strict task envelope: schema 1, safe token id, optional
 // safe token ref, no unknown fields, no trailing data.
 func ParseTask(raw []byte) (Task, error) {
@@ -96,6 +163,10 @@ func ParseTask(raw []byte) (Task, error) {
 	if err := decodeStrict(raw, &w); err != nil {
 		return Task{}, err
 	}
+	return parseTaskWire(w)
+}
+
+func parseTaskWire(w taskWire) (Task, error) {
 	if w.Schema != SchemaVersion {
 		return Task{}, fmt.Errorf("unsupported task schema %d", w.Schema)
 	}
@@ -115,6 +186,10 @@ func ParseResult(raw []byte) (core.WorldResult, error) {
 	if err := decodeStrict(raw, &w); err != nil {
 		return core.WorldResult{}, err
 	}
+	return parseResultWire(w)
+}
+
+func parseResultWire(w resultWire) (core.WorldResult, error) {
 	if w.Schema != SchemaVersion {
 		return core.WorldResult{}, fmt.Errorf("unsupported result schema %d", w.Schema)
 	}
@@ -137,6 +212,13 @@ func ParseResult(raw []byte) (core.WorldResult, error) {
 // validated effect ids, organism ids, task hashes and an RFC3339 timestamp can
 // appear in the body; untrusted task text is never copied out.
 func RenderRequest(req core.EffectRequested, from, ts string) (string, error) {
+	return renderRequestBody("workspace-request", req, from, ts)
+}
+
+// renderRequestBody renders the closed outbound request envelope with the
+// adapter-specific kind label. Only validated effect ids, organism ids, task
+// hashes and an RFC3339 timestamp can appear in the body.
+func renderRequestBody(kind string, req core.EffectRequested, from, ts string) (string, error) {
 	if req.Type != core.WorldEffectRequest {
 		return "", fmt.Errorf("unexpected effect type %q", req.Type)
 	}
@@ -152,9 +234,12 @@ func RenderRequest(req core.EffectRequested, from, ts string) (string, error) {
 	if ts == "" || len(ts) > 40 {
 		return "", fmt.Errorf("invalid timestamp")
 	}
+	if _, err := time.Parse(time.RFC3339, ts); err != nil {
+		return "", fmt.Errorf("invalid timestamp")
+	}
 	b, err := json.Marshal(requestWire{
 		Schema:   SchemaVersion,
-		Kind:     "workspace-request",
+		Kind:     kind,
 		ID:       req.ID,
 		From:     from,
 		TaskHash: req.TaskHash,

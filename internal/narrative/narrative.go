@@ -39,6 +39,178 @@ func (n Narrative) Uncited() []Claim {
 	return out
 }
 
+// summarizePlanFold mirrors the reducer's plan fold over the log so narrative
+// counts only reflect plans/steps the reducer actually adopted/executed: a
+// PlanSet is adopted only when its payload matches the accepted completion, an
+// applied plan-adoption decision folded first, no plan is active, the bound goal
+// exists, and at least one Tick ran; step decisions count only when they match
+// the active plan's id/think/next index/proposal.
+func summarizePlanFold(recs []store.Sequenced) (adopted, stepsApplied, stepsRejected uint64, clearReason string) {
+	type planView struct {
+		id, thinkID, goalID string
+		steps               []string
+		next                int
+	}
+	var cur *planView
+	ticks := uint64(0)
+	halted := false
+	dead := false
+	clearOnHalt := func() {
+		if cur != nil {
+			cur = nil
+			clearReason = core.PlanClearHalted
+		}
+	}
+	goals := map[string]bool{}
+	var lastThinkID string
+	var lastPlan []string
+	var lastGoalID string
+	pendingThinkID := ""
+	consumedID := ""
+	lastPolicyAction := ""
+	lastPolicyReason := ""
+	for _, r := range recs {
+		switch ev := r.Event.(type) {
+		case core.Tick:
+			ticks++
+		case core.Halted:
+			halted = true
+			clearOnHalt()
+		case core.Dead:
+			dead = true
+			halted = true
+			clearOnHalt()
+		case core.Degraded:
+			if ev.Level >= 4 {
+				halted = true
+				clearOnHalt()
+			}
+		case core.OutcomeUnknown:
+			halted = true
+			clearOnHalt()
+		case core.EffectDone:
+			if !ev.OK {
+				halted = true
+				clearOnHalt()
+			}
+		case core.Resume:
+			if !dead {
+				halted = false
+			}
+		case core.GoalSet:
+			if ev.ID != "" && core.ValidOperatorID(ev.ID) {
+				goals[ev.ID] = true
+			}
+		case core.GoalRetired:
+			if ev.ID != "" && core.ValidOperatorID(ev.ID) {
+				delete(goals, ev.ID)
+				if cur != nil && cur.goalID == ev.ID {
+					cur = nil
+					clearReason = core.PlanClearGoalRetired
+				}
+			}
+		case core.ThinkRequested:
+			if core.ValidThinkRequested(ev) && pendingThinkID == "" {
+				pendingThinkID = ev.ID
+			}
+		case core.ThinkCompleted:
+			// Mirror the reducer's pending-id guard: a late/ignored completion
+			// (e.g. after ThinkTimedOut) never replaces the accepted last think.
+			if core.ValidThinkCompleted(ev) && pendingThinkID == ev.ID {
+				pendingThinkID = ""
+				lastThinkID = ev.ID
+				lastPlan = append([]string(nil), ev.Plan...)
+				lastGoalID = ev.GoalID
+			}
+		case core.ThinkFailed:
+			if core.ValidThinkFailed(ev) && pendingThinkID == ev.ID {
+				pendingThinkID = ""
+			}
+		case core.ThinkTimedOut:
+			if core.ValidThinkID(ev.ID) && pendingThinkID == ev.ID {
+				pendingThinkID = ""
+			}
+		case core.PolicyDecision:
+			if !core.ValidPolicyDecision(ev) {
+				break
+			}
+			if ev.PlanID != "" {
+				if cur == nil || cur.id != ev.PlanID || cur.next != ev.StepIndex || cur.thinkID != ev.ThinkID ||
+					cur.next < 0 || cur.next >= len(cur.steps) || cur.steps[cur.next] != ev.Proposal {
+					break
+				}
+				if ev.Applied {
+					stepsApplied++
+					cur.next++
+					if cur.next >= len(cur.steps) {
+						cur = nil
+					}
+				} else {
+					stepsRejected++
+					cur = nil
+				}
+				break
+			}
+			if ev.ThinkID != lastThinkID || consumedID == ev.ThinkID {
+				break
+			}
+			consumedID = ev.ThinkID
+			lastPolicyAction = ev.Action
+			lastPolicyReason = ev.Reason
+		case core.PlanSet:
+			if cur != nil || halted || dead || ticks == 0 || ev.ThinkID == "" || ev.ThinkID != lastThinkID ||
+				consumedID != ev.ThinkID || lastPolicyAction != core.PolicyActionPlan || lastPolicyReason != core.PolicyReasonOK ||
+				ev.GoalID != lastGoalID || len(ev.Steps) != len(lastPlan) ||
+				ev.CreatedTick == 0 || ev.CreatedTick > ticks {
+				break
+			}
+			stepsMatch := true
+			for i := range ev.Steps {
+				if ev.Steps[i] != lastPlan[i] {
+					stepsMatch = false
+					break
+				}
+			}
+			if !stepsMatch {
+				break
+			}
+			if ev.GoalID != "" && !goals[ev.GoalID] {
+				break
+			}
+			if !core.ValidPlanID(ev.ID) || len(ev.Steps) == 0 || len(ev.Steps) > core.PlanMaxSteps {
+				break
+			}
+			validSteps := true
+			for _, step := range ev.Steps {
+				if !core.ValidPlanStep(step) {
+					validSteps = false
+					break
+				}
+			}
+			if !validSteps {
+				break
+			}
+			adopted++
+			cur = &planView{id: ev.ID, thinkID: ev.ThinkID, goalID: ev.GoalID, steps: append([]string(nil), ev.Steps...), next: 0}
+		case core.PlanCleared:
+			if !core.ValidPlanID(ev.ID) || !core.ValidPlanClearReason(ev.Reason) {
+				break
+			}
+			if cur != nil && cur.id == ev.ID {
+				cur = nil
+				clearReason = ev.Reason
+			}
+		}
+	}
+	if cur != nil {
+		// The narrative's invalid-state branch is selected by st.Plan, so the
+		// replay only needs to summarize counts; an active plan is reflected by
+		// st.Plan itself.
+		_ = cur
+	}
+	return adopted, stepsApplied, stepsRejected, clearReason
+}
+
 // Build derives the narrative from verified records and the folded state.
 func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	var n Narrative
@@ -87,6 +259,7 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 	var habitatSeqs []uint64
 	var worldReqSeqs, worldResultSeqs []uint64
 	var policySeqs []uint64
+	var planSeqs []uint64
 	// Mirror the reducer's per-ID idempotency (AppliedIDs, capped at 256) so the
 	// "most recent entry" citation never points at a duplicate/unapplied record.
 	const appliedJournalCap = 256
@@ -161,6 +334,12 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 			worldResultSeqs = append(worldResultSeqs, r.Seq)
 		case core.PolicyDecision:
 			policySeqs = append(policySeqs, r.Seq)
+			d := r.Event.(core.PolicyDecision)
+			if d.PlanID != "" || d.Action == core.PolicyActionPlan {
+				planSeqs = append(planSeqs, r.Seq)
+			}
+		case core.PlanSet, core.PlanCleared:
+			planSeqs = append(planSeqs, r.Seq)
 		}
 	}
 
@@ -292,32 +471,33 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		}
 	}
 
-	if len(worldReqSeqs) > 0 || len(worldResultSeqs) > 0 || st.World != nil {
-		worldAll := append(append([]uint64{}, worldReqSeqs...), worldResultSeqs...)
+	// World claim: only when real world request/result records exist, so the
+	// citation always points at an actual world record (never an unrelated anchor).
+	worldAll := append(append([]uint64{}, worldReqSeqs...), worldResultSeqs...)
+	if len(worldAll) > 0 {
 		sort.Slice(worldAll, func(i, j int) bool { return worldAll[i] < worldAll[j] })
-		if len(worldAll) == 0 && anchor > 0 {
-			worldAll = []uint64{anchor}
-		}
-		if len(worldAll) > 0 {
-			latest := worldAll[len(worldAll)-1]
-			if st.World != nil && !core.ValidWorld(st.World) {
-				add(fmt.Sprintf("My world-adapter state is invalid; the latest world record is logged at seq %d.", latest), worldAll...)
+		latest := worldAll[len(worldAll)-1]
+		if st.World != nil && !core.ValidWorld(st.World) {
+			add(fmt.Sprintf("My world-adapter state is invalid; the latest world record is logged at seq %d.", latest), worldAll...)
+		} else {
+			var submitted, results, okCount, failed uint64
+			var pending, queued int
+			code := ""
+			if st.World != nil {
+				submitted, results, okCount, failed = st.World.Submitted, st.World.Results, st.World.OK, st.World.Failed
+				pending, queued, code = len(st.World.Pending), len(st.World.Queued), st.World.LastResultCode
 			} else {
-				var submitted, results, okCount, failed uint64
-				var pending, queued int
-				code := ""
-				if st.World != nil {
-					submitted, results, okCount, failed = st.World.Submitted, st.World.Results, st.World.OK, st.World.Failed
-					pending, queued, code = len(st.World.Pending), len(st.World.Queued), st.World.LastResultCode
-				} else {
-					submitted, results = uint64(len(worldReqSeqs)), uint64(len(worldResultSeqs))
-				}
-				if code == "" {
-					code = "none"
-				}
-				add(fmt.Sprintf("I sent %d workspace request(s) to the outside world and received %d result(s) (%d ok, %d failed); %d request(s) await a result, %d task(s) wait to be noticed and my last result code is %s; the latest world record is logged at seq %d.",
-					submitted, results, okCount, failed, pending, queued, oneLine(code, 32), latest), worldAll...)
+				submitted, results = uint64(len(worldReqSeqs)), uint64(len(worldResultSeqs))
 			}
+			if code == "" {
+				code = "none"
+			}
+			adapterWord := cfg.WorldAdapter
+			if adapterWord == "" {
+				adapterWord = "unknown"
+			}
+			add(fmt.Sprintf("I sent %d %s request(s) to the outside world and received %d result(s) (%d ok, %d failed); %d request(s) await a result, %d task(s) wait to be noticed and my last result code is %s; the latest world record is logged at seq %d.",
+				submitted, oneLine(adapterWord, 24), results, okCount, failed, pending, queued, oneLine(code, 32), latest), worldAll...)
 		}
 	}
 
@@ -363,6 +543,27 @@ func Build(cfg config.Config, recs []store.Sequenced, st core.State) Narrative {
 		}
 		add(fmt.Sprintf("I applied model advice to choose an action %d time(s) and rejected or declined %d proposal(s); my latest policy decision was %s -> %s (%s) at seq %d.",
 			applied, rejected, oneLine(proposal, 24), oneLine(action, 24), oneLine(reason, 24), latest), policySeqs...)
+	}
+	if len(planSeqs) > 0 {
+		latest := planSeqs[len(planSeqs)-1]
+		adopted, stepsApplied, stepsRejected, clearReason := summarizePlanFold(recs)
+		if st.Plan != nil && !core.ValidPlan(st.Plan) {
+			add(fmt.Sprintf("My plan state is invalid; I adopted %d plan(s), executed %d applied and %d rejected plan step(s), and the latest plan record is logged at seq %d.",
+				adopted, stepsApplied, stepsRejected, latest), planSeqs...)
+		} else {
+			current := "none"
+			if st.Plan != nil {
+				goal := st.Plan.GoalID
+				if goal == "" {
+					goal = "none"
+				}
+				current = fmt.Sprintf("%s (goal %s, next %d/%d)", st.Plan.ID, oneLine(goal, 32), st.Plan.Next, len(st.Plan.Steps))
+			} else if clearReason != "" {
+				current = "none (last cleared: " + oneLine(clearReason, 24) + ")"
+			}
+			add(fmt.Sprintf("I adopted %d plan(s) and executed %d applied and %d rejected plan step(s); my current plan is %s and the latest plan record is logged at seq %d.",
+				adopted, stepsApplied, stepsRejected, current, latest), planSeqs...)
+		}
 	}
 	// Present + forecast — from state, cited to the latest record.
 	if len(recs) > 0 {

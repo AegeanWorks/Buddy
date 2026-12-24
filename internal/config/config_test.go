@@ -45,6 +45,62 @@ func TestEnabledLLMConfigValid(t *testing.T) {
 	}
 }
 
+func TestHTTPWorldAdapterConfigValidationAndHash(t *testing.T) {
+	c := config.Default()
+	c.WorldAdapter = config.WorldAdapterHTTP
+	if err := c.Validate(); err != nil {
+		t.Fatalf("http adapter config should be valid: %v", err)
+	}
+	h, err := c.Hash()
+	if err != nil || len(h) != 64 {
+		t.Fatalf("http adapter Hash = %q, %v", h, err)
+	}
+	dh, _ := config.Default().Hash()
+	wh := c
+	wh.WorldAdapter = config.WorldAdapterWorkspace
+	whHash, _ := wh.Hash()
+	if h == dh || h == whHash {
+		t.Fatal("http adapter hash must differ from default and workspace")
+	}
+	defJSON, _ := json.Marshal(config.Default())
+	if strings.Contains(string(defJSON), "world_adapter") || strings.Contains(string(defJSON), "world_allow_remote") || strings.Contains(string(defJSON), "world_timeout_ms") {
+		t.Fatalf("default config must omit world adapter fields: %s", defJSON)
+	}
+
+	remote := c
+	remote.WorldAllowRemote = true
+	remote.WorldTimeoutMs = 3000
+	if err := remote.Validate(); err != nil {
+		t.Fatalf("http allow_remote+timeout should be valid: %v", err)
+	}
+	rh, _ := remote.Hash()
+	if rh == h {
+		t.Fatal("allow_remote/timeout must change the hash")
+	}
+	b, _ := json.Marshal(remote)
+	if !strings.Contains(string(b), `"world_allow_remote":true`) || !strings.Contains(string(b), `"world_timeout_ms":3000`) {
+		t.Fatalf("http adapter fields did not serialize: %s", b)
+	}
+
+	bad := []func(*config.Config){
+		func(x *config.Config) { x.WorldAdapter = config.WorldAdapterWorkspace; x.WorldAllowRemote = true },
+		func(x *config.Config) { x.WorldAdapter = config.WorldAdapterWorkspace; x.WorldTimeoutMs = 1000 },
+		func(x *config.Config) { x.WorldAdapter = ""; x.WorldAllowRemote = true },
+		func(x *config.Config) { x.WorldAdapter = ""; x.WorldTimeoutMs = 1000 },
+		func(x *config.Config) { x.WorldTimeoutMs = 50 },
+		func(x *config.Config) { x.WorldTimeoutMs = 60001 },
+		func(x *config.Config) { x.WorldTimeoutMs = -1 },
+		func(x *config.Config) { x.WorldAdapter = "HTTP" },
+	}
+	for i, mut := range bad {
+		x := c
+		mut(&x)
+		if err := x.Validate(); err == nil {
+			t.Fatalf("invalid world adapter config case %d accepted: %+v", i, x)
+		}
+	}
+}
+
 func TestEnabledLLMActionLoopConfigRoundTripAndHash(t *testing.T) {
 	c := config.Default()
 	c.LLMEnabled = true

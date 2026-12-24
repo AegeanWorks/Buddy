@@ -85,6 +85,15 @@ type Facts struct {
 	LLMPolicyProposal     string
 	LLMPolicyAction       string
 	LLMPolicyReason       string
+	LLMPolicyEffect       string
+
+	PlanActive  bool
+	PlanInvalid bool
+	PlanID      string
+	PlanGoalID  string
+	PlanNext    int
+	PlanTotal   int
+	PlanSteps   []string
 
 	HabitatEnabled    bool
 	HabitatInvalid    bool
@@ -99,6 +108,7 @@ type Facts struct {
 
 	WorldEnabled    bool
 	WorldInvalid    bool
+	WorldAdapter    string
 	WorldSubmitted  uint64
 	WorldResults    uint64
 	WorldOK         uint64
@@ -194,6 +204,19 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 		f.LLMPolicyProposal = st.LLM.LastPolicyProposal
 		f.LLMPolicyAction = st.LLM.LastPolicyAction
 		f.LLMPolicyReason = st.LLM.LastPolicyReason
+		f.LLMPolicyEffect = st.LLM.LastPolicyEffect
+	}
+	if st.Plan != nil {
+		f.PlanActive = true
+		if !core.ValidPlan(st.Plan) {
+			f.PlanInvalid = true
+		} else {
+			f.PlanID = st.Plan.ID
+			f.PlanGoalID = st.Plan.GoalID
+			f.PlanNext = st.Plan.Next
+			f.PlanTotal = len(st.Plan.Steps)
+			f.PlanSteps = append([]string(nil), st.Plan.Steps...)
+		}
 	}
 	if st.Habitat != nil {
 		f.HabitatEnabled = true
@@ -212,6 +235,7 @@ func Describe(cfg config.Config, st core.State, chainSeq uint64) Facts {
 	}
 	if cfg.WorldAdapter != "" || st.World != nil {
 		f.WorldEnabled = true
+		f.WorldAdapter = cfg.WorldAdapter
 		if st.World != nil {
 			if !core.ValidWorld(st.World) {
 				f.WorldInvalid = true
@@ -261,8 +285,12 @@ func Render(f Facts, cfg config.Config) string {
 			if code == "" {
 				code = "none"
 			}
+			adapterName := f.WorldAdapter
+			if adapterName == "" {
+				adapterName = "unknown"
+			}
 			fmt.Fprintf(&b, "  world: adapter=%s submitted=%d results=%d ok=%d failed=%d pending=%d queued=%d last_code=%s\n",
-				selfOneLine(cfg.WorldAdapter, 32), f.WorldSubmitted, f.WorldResults, f.WorldOK, f.WorldFailed,
+				selfOneLine(adapterName, 32), f.WorldSubmitted, f.WorldResults, f.WorldOK, f.WorldFailed,
 				f.WorldPending, f.WorldQueued, selfOneLine(code, 32))
 		}
 	}
@@ -318,9 +346,26 @@ func Render(f Facts, cfg config.Config) string {
 		if reason == "" {
 			reason = "none"
 		}
-		fmt.Fprintf(&b, "  policy: action_loop=%t applied=%d rejected=%d last=%s->%s (%s)\n",
+		effectSuffix := ""
+		if f.LLMPolicyEffect != "" {
+			effectSuffix = " effect=" + selfOneLine(f.LLMPolicyEffect, 24)
+		}
+		fmt.Fprintf(&b, "  policy: action_loop=%t applied=%d rejected=%d last=%s->%s (%s%s)\n",
 			f.LLMActionLoop, f.LLMPolicyApplied, f.LLMPolicyRejected,
-			selfOneLine(proposal, 24), selfOneLine(action, 24), selfOneLine(reason, 24))
+			selfOneLine(proposal, 24), selfOneLine(action, 24), selfOneLine(reason, 24), effectSuffix)
+	}
+	if f.PlanActive {
+		if f.PlanInvalid {
+			fmt.Fprintln(&b, "  plan: invalid")
+		} else {
+			goal := f.PlanGoalID
+			if goal == "" {
+				goal = "none"
+			}
+			fmt.Fprintf(&b, "  plan: id=%s goal=%s next=%d/%d steps=%s\n",
+				selfOneLine(f.PlanID, 24), selfOneLine(goal, 32), f.PlanNext, f.PlanTotal,
+				selfOneLine(strings.Join(f.PlanSteps, ","), 120))
+		}
 	}
 	if f.TunedCount > 0 {
 		fmt.Fprintf(&b, "  tuned: notice_thr %.2f (default %.2f) after %d adjustment(s)\n",

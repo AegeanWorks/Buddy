@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -218,9 +219,16 @@ func TestAdapterRegistryAndLayout(t *testing.T) {
 
 func TestAdapterValidateRequest(t *testing.T) {
 	a := workspaceAdapter(t, workspaceCfg(), t.TempDir())
-	if a.Name() != config.WorldAdapterWorkspace || a.EffectType() != core.WorldEffectRequest ||
-		!reflect.DeepEqual(a.TargetDir(), []string{"workspace", "requests"}) || a.ArtifactSuffix() != ".json" {
-		t.Fatalf("adapter metadata mismatch: %s %s %v %s", a.Name(), a.EffectType(), a.TargetDir(), a.ArtifactSuffix())
+	fa, ok := a.(worldadapter.FileAdapter)
+	if !ok {
+		t.Fatalf("workspace adapter does not implement FileAdapter: %T", a)
+	}
+	if a.Name() != config.WorldAdapterWorkspace || fa.EffectType() != core.WorldEffectRequest ||
+		!reflect.DeepEqual(fa.TargetDir(), []string{"workspace", "requests"}) || fa.ArtifactSuffix() != ".json" {
+		t.Fatalf("adapter metadata mismatch: %s %s %v %s", a.Name(), fa.EffectType(), fa.TargetDir(), fa.ArtifactSuffix())
+	}
+	if !reflect.DeepEqual(a.StateDirs(), [][]string{{"workspace"}}) {
+		t.Fatalf("workspace StateDirs = %v", a.StateDirs())
 	}
 	id := "e-0123456789abcdef"
 	hash := strings.Repeat("a", 64)
@@ -523,5 +531,75 @@ func TestScannerRotationCoversAllFiles(t *testing.T) {
 		if !seen[shaHex(b)] {
 			t.Fatalf("rotation starved task %s; seen=%v", b, seen)
 		}
+	}
+}
+
+func TestScannerTempFilesDoNotStarveCandidates(t *testing.T) {
+	cfg := workspaceCfg()
+	cfg.FilesPerScan = 1
+	dir := t.TempDir()
+	a := workspaceAdapter(t, cfg, dir)
+	inbox := filepath.Join(dir, "workspace", "inbox")
+	for i := 0; i < 250; i++ {
+		name := fmt.Sprintf("tmp-%03d.json.tmp", i)
+		if err := os.WriteFile(filepath.Join(inbox, name), []byte("partial"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := []byte(`{"schema":1,"id":"real-task"}`)
+	if err := os.WriteFile(filepath.Join(inbox, "a.json"), task, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evs := a.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("Sense with 250 temp files = %+v, want one Perceived task", evs)
+	}
+	if perc, ok := evs[0].(core.Perceived); !ok || perc.Hash != shaHex(task) {
+		t.Fatalf("event = %+v, want task Perceived", evs[0])
+	}
+}
+
+func TestScannerCursorStableWhenProcessedFileVanishes(t *testing.T) {
+	cfg := workspaceCfg()
+	cfg.FilesPerScan = 1
+	dir := t.TempDir()
+	a := workspaceAdapter(t, cfg, dir)
+	inbox := filepath.Join(dir, "workspace", "inbox")
+	if err := os.WriteFile(filepath.Join(inbox, "m.json"), []byte(`{"schema":1,"id":"m"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inbox, "z.json"), []byte(`{"schema":1,"id":"z"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evs := a.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("first scan = %+v, want one task", evs)
+	}
+	if p, ok := evs[0].(core.Perceived); !ok || p.Hash != shaHex([]byte(`{"schema":1,"id":"m"}`)) {
+		t.Fatalf("first scan event = %+v, want m", evs[0])
+	}
+	// The last-processed file is gone and a new earlier-sorting file appears:
+	// rotation must restart from the first candidate (a.json), not from a stale
+	// positional index that would skip a.json and reprocess z.json.
+	if err := os.Remove(filepath.Join(inbox, "m.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inbox, "a.json"), []byte(`{"schema":1,"id":"a"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evs = a.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("second scan = %+v, want one task", evs)
+	}
+	if p, ok := evs[0].(core.Perceived); !ok || p.Hash != shaHex([]byte(`{"schema":1,"id":"a"}`)) {
+		t.Fatalf("second scan event = %+v, want a (cursor restarted from first candidate)", evs[0])
+	}
+	// Wrap-around reaches the remaining task next.
+	evs = a.Sense()
+	if len(evs) != 1 {
+		t.Fatalf("third scan = %+v, want one task", evs)
+	}
+	if p, ok := evs[0].(core.Perceived); !ok || p.Hash != shaHex([]byte(`{"schema":1,"id":"z"}`)) {
+		t.Fatalf("third scan event = %+v, want z", evs[0])
 	}
 }

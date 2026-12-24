@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"buddy/internal/config"
 	"buddy/internal/core"
@@ -361,6 +362,38 @@ func TestPolicyConfidenceAndStaleGates(t *testing.T) {
 	}
 }
 
+func TestPolicyFullLogReplayMultiTickBatches(t *testing.T) {
+	cfg := actionLoopCfg()
+	genSt, _, _ := core.Reduce(cfg, core.NewState(), []core.Event{core.Genesis{OrganismID: "buddy-multi", SoftIdentity: "curious"}})
+	base := giveAdvice(genSt, testPolicyThinkID, core.LLMRecommendationSelf, 0.8, core.LLMReasonIdleAlignment)
+	tick1 := core.Tick{Ts: 1000, Dt: int64(500 * time.Millisecond)}
+	tick2 := core.Tick{Ts: 1500, Dt: int64(500 * time.Millisecond)}
+
+	// Live grouping: one Tick per batch, emitted records folded after each Tick.
+	live := base
+	logEvs := make([]core.Event, 0, 8)
+	for _, tk := range []core.Tick{tick1, tick2} {
+		next, em, _ := core.Reduce(cfg, live, []core.Event{tk})
+		live = foldEmitted(t, cfg, next, em)
+		logEvs = append(logEvs, tk)
+		logEvs = append(logEvs, em...)
+	}
+	if live.LLM == nil || live.LLM.PolicyApplied != 1 {
+		t.Fatalf("live policy state = %+v", live.LLM)
+	}
+	// Full-log replay: the same records folded in one Reduce call.
+	replayed, _, _ := core.Reduce(cfg, base, logEvs)
+	if !reflect.DeepEqual(replayed.LLM, live.LLM) {
+		t.Fatalf("multi-tick replay LLM diverged:\nlive=%+v\nreplay=%+v", live.LLM, replayed.LLM)
+	}
+	if replayed.LastAction != live.LastAction || replayed.JournalCount != live.JournalCount ||
+		replayed.CommitmentActive != live.CommitmentActive {
+		t.Fatalf("multi-tick replay state diverged:\nlive action=%v journals=%d commit=%v\nreplay action=%v journals=%d commit=%v",
+			live.LastAction, live.JournalCount, live.CommitmentActive,
+			replayed.LastAction, replayed.JournalCount, replayed.CommitmentActive)
+	}
+}
+
 func TestPolicyFullLogReplayIndependentOfBatchBoundaries(t *testing.T) {
 	cfg := actionLoopCfg()
 	cfg.HabitatEnabled = true
@@ -399,7 +432,7 @@ func TestPolicyDecisionFoldValidation(t *testing.T) {
 	base.LLM = &core.LLMState{LastThinkID: testPolicyThinkID}
 	valid := core.PolicyDecision{
 		ThinkID: testPolicyThinkID, Proposal: core.LLMRecommendationSelf,
-		Action: core.LLMRecommendationSelf, Applied: true, Reason: core.PolicyReasonOK,
+		Action: core.LLMRecommendationSelf, Effect: "write-journal", Applied: true, Reason: core.PolicyReasonOK,
 	}
 	before := base.Clone()
 	after, _, _ := core.Reduce(cfg, base, []core.Event{valid})
@@ -419,7 +452,7 @@ func TestPolicyDecisionFoldValidation(t *testing.T) {
 	// Non-current think id is ignored.
 	foreign, _, _ := core.Reduce(cfg, base, []core.Event{core.PolicyDecision{
 		ThinkID: "t-0000000000000000", Proposal: core.LLMRecommendationSelf,
-		Action: core.LLMRecommendationSelf, Applied: true, Reason: core.PolicyReasonOK,
+		Action: core.LLMRecommendationSelf, Effect: "write-journal", Applied: true, Reason: core.PolicyReasonOK,
 	}})
 	if !reflect.DeepEqual(foreign, base) {
 		t.Fatalf("foreign PolicyDecision changed state: %+v", foreign.LLM)

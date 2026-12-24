@@ -89,8 +89,15 @@ type Config struct {
 
 	// Optional external world adapter. "" disables it (omitempty retains the
 	// default ConfigHash); "workspace" enables the confined file-backed
-	// workspace protocol under world/workspace/.
+	// workspace protocol under world/workspace/; "http" enables the remote
+	// HTTP world protocol (endpoint/token come from BUDDY_WORLD_HTTP_URL and
+	// BUDDY_WORLD_HTTP_TOKEN, never from config).
 	WorldAdapter string `json:"world_adapter,omitempty"`
+	// WorldAllowRemote permits a non-loopback HTTPS endpoint for the http world
+	// adapter (loopback HTTP is the default). Only valid with world_adapter=http.
+	WorldAllowRemote bool `json:"world_allow_remote,omitempty"`
+	// WorldTimeoutMs bounds each http world adapter request; 0 uses the default.
+	WorldTimeoutMs int `json:"world_timeout_ms,omitempty"`
 }
 
 const (
@@ -103,6 +110,11 @@ const (
 	// WorldAdapterWorkspace selects the confined file-backed workspace
 	// adapter (world/workspace/{inbox,requests,results,quarantine}).
 	WorldAdapterWorkspace = "workspace"
+	// WorldAdapterHTTP selects the remote HTTP world protocol.
+	WorldAdapterHTTP      = "http"
+	DefaultWorldTimeoutMs = 5000
+	minWorldTimeoutMs     = 100
+	maxWorldTimeoutMs     = 60000
 )
 
 func Default() Config {
@@ -248,8 +260,21 @@ func (c Config) Validate() error {
 		return fmt.Errorf("limits invalid: parse_ms=%d (0..%d) effects_per_min=%d tick_cap_per_sec=%d seed_notes=%d",
 			c.ParseMs, maxParseMs, c.EffectsPerMin, c.TickCapPerSec, c.SeedNotes)
 	}
-	if c.WorldAdapter != "" && c.WorldAdapter != WorldAdapterWorkspace {
-		return fmt.Errorf("world_adapter %q is not supported (supported: %q; empty disables)", c.WorldAdapter, WorldAdapterWorkspace)
+	switch c.WorldAdapter {
+	case "", WorldAdapterWorkspace, WorldAdapterHTTP:
+	default:
+		return fmt.Errorf("world_adapter %q is not supported (supported: %q, %q; empty disables)",
+			c.WorldAdapter, WorldAdapterWorkspace, WorldAdapterHTTP)
+	}
+	if c.WorldAdapter != WorldAdapterHTTP {
+		if c.WorldAllowRemote {
+			return fmt.Errorf("world_allow_remote is only valid with world_adapter=%q", WorldAdapterHTTP)
+		}
+		if c.WorldTimeoutMs != 0 {
+			return fmt.Errorf("world_timeout_ms is only valid with world_adapter=%q", WorldAdapterHTTP)
+		}
+	} else if c.WorldTimeoutMs != 0 && (c.WorldTimeoutMs < minWorldTimeoutMs || c.WorldTimeoutMs > maxWorldTimeoutMs) {
+		return fmt.Errorf("world_timeout_ms must be 0 or in [%d,%d], got %d", minWorldTimeoutMs, maxWorldTimeoutMs, c.WorldTimeoutMs)
 	}
 	if !c.LLMEnabled {
 		if c.LLMActionLoop {

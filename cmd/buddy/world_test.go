@@ -146,8 +146,9 @@ func TestStatusSimulateSelfNarrativeWorldSurfaces(t *testing.T) {
 	if !strings.Contains(status, "world = adapter=workspace pending=1 queued=0 submitted=1 results=0 ok=0 failed=0 last_code=none") {
 		t.Fatalf("status missing world line:\n%s", status)
 	}
-	if !strings.Contains(status, `"world"`) || !strings.Contains(status, `"submitted": 1`) {
-		t.Fatalf("status JSON missing world state:\n%s", status)
+	if !strings.Contains(status, `"world"`) || !strings.Contains(status, `"submitted": 1`) ||
+		!strings.Contains(status, `"world_adapter": "workspace"`) {
+		t.Fatalf("status JSON missing world state/adapter:\n%s", status)
 	}
 	self, err := captureCLI(t, func() error { return doSelf([]string{"-dir", state, "-world", world}) })
 	if err != nil || !strings.Contains(self, "world: adapter=workspace submitted=1 results=0 ok=0 failed=0 pending=1 queued=0 last_code=none") {

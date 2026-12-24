@@ -124,3 +124,55 @@ func TestNarrativeWorldPendingWithoutResult(t *testing.T) {
 		t.Fatalf("no pending world claim: %+v", n.Claims)
 	}
 }
+
+func TestNarrativeWorldEmptyStateHasNoFabricatedClaim(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldAdapter = config.WorldAdapterWorkspace
+	gen := core.Genesis{OrganismID: "buddy-w", SoftIdentity: "curious"}
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: gen},
+		{Seq: 2, Kind: "Halted", Event: core.Halted{Reason: core.HaltCaps}},
+	}
+	st := core.NewState()
+	st.World = &core.WorldState{} // e.g. created by halt requeue path without world records
+	n := narrative.Build(cfg, rs, st)
+	for _, c := range n.Claims {
+		if strings.Contains(c.Text, "world record") || strings.Contains(c.Text, "outside world") {
+			t.Fatalf("fabricated world claim with no world records: %q (cites %v)", c.Text, c.Cites)
+		}
+	}
+	if u := n.Uncited(); len(u) != 0 {
+		t.Fatalf("uncited claims: %+v", u)
+	}
+}
+
+func TestNarrativeUnknownAdapterNameNotHardcodedWorkspace(t *testing.T) {
+	cfg := config.Default() // no adapter configured
+	gen := core.Genesis{OrganismID: "buddy-w", SoftIdentity: "curious"}
+	hash := strings.Repeat("a", 64)
+	done := core.EffectDone{ID: "e-0123456789abcdef", OK: true, Path: "/p", Hash: "h", Reason: "ok", Type: core.WorldEffectRequest, TaskHash: hash}
+	rs := []store.Sequenced{
+		{Seq: 1, Kind: "Genesis", Event: gen},
+		{Seq: 2, Kind: "EffectDone", Event: done},
+	}
+	st := core.NewState()
+	n := narrative.Build(cfg, rs, st)
+	found := false
+	for _, c := range n.Claims {
+		if strings.Contains(c.Text, "outside world") {
+			found = true
+			if !strings.Contains(c.Text, "I sent 1 unknown request(s) to the outside world") {
+				t.Fatalf("adapter name hardcoded in world claim: %q", c.Text)
+			}
+			if strings.Contains(c.Text, "workspace") {
+				t.Fatalf("world claim hardcoded workspace: %q", c.Text)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing world claim:\n%s", narrative.Render(n))
+	}
+	if u := n.Uncited(); len(u) != 0 {
+		t.Fatalf("uncited claims: %+v", u)
+	}
+}

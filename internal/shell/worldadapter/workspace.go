@@ -37,11 +37,11 @@ type workspaceAdapter struct {
 
 	inboxSig    map[string]fileSig
 	inboxHash   map[string]string
-	inboxCursor int
+	inboxCursor string // last processed candidate name (stable under churn)
 
 	resultSig    map[string]fileSig
 	resultHash   map[string]string
-	resultCursor int
+	resultCursor string
 }
 
 func init() {
@@ -64,6 +64,16 @@ func (a *workspaceAdapter) ArtifactSuffix() string { return envelopeExt }
 func (a *workspaceAdapter) ArtifactDirs() [][]string {
 	return [][]string{{workspaceDir, requestsDir}}
 }
+
+// StateDirs returns the adapter-owned world directory archived by init --force.
+func (a *workspaceAdapter) StateDirs() [][]string {
+	return [][]string{{workspaceDir}}
+}
+
+var (
+	_ Adapter     = (*workspaceAdapter)(nil)
+	_ FileAdapter = (*workspaceAdapter)(nil)
+)
 
 // ValidateRequest enforces the closed world-request shape before the effect
 // sink plans or writes an artifact: addressed task hash only, inline trusted
@@ -154,7 +164,7 @@ func (a *workspaceAdapter) resolveRoot() (string, bool) {
 	return a.worldRoot, true
 }
 
-func (a *workspaceAdapter) scanChannel(root string, sigs *map[string]fileSig, hashes *map[string]string, cursor *int, kind string, parts ...string) ([]core.Event, *core.Halted) {
+func (a *workspaceAdapter) scanChannel(root string, sigs *map[string]fileSig, hashes *map[string]string, cursor *string, kind string, parts ...string) ([]core.Event, *core.Halted) {
 	dir := filepath.Join(append([]string{a.world}, parts...)...)
 	li, err := os.Lstat(dir)
 	if err != nil || li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
@@ -173,40 +183,45 @@ func (a *workspaceAdapter) scanChannel(root string, sigs *map[string]fileSig, ha
 		limit = MaxEnvelopeBytes
 	}
 	var out []core.Event
-	examined := 0
-	capped := false
-	nFiles := len(entries)
-	start := 0
-	if nFiles > a.cfg.FilesPerScan {
-		if *cursor >= nFiles {
-			*cursor = 0
-		}
-		start = *cursor
-	} else {
-		*cursor = 0
-	}
+	// Only protocol envelopes (.json non-directory entries) are scan candidates;
+	// temp/non-protocol files (workers write *.tmp then rename) are ignored and
+	// must not consume the FilesPerScan budget, or churn in temp files could
+	// starve real tasks.
+	cands := make([]os.DirEntry, 0, len(entries))
 	current := make(map[string]bool, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), envelopeExt) {
-			current[e.Name()] = true
+		if e.IsDir() || !strings.HasSuffix(e.Name(), envelopeExt) {
+			continue
+		}
+		cands = append(cands, e)
+		current[e.Name()] = true
+	}
+	examined := 0
+	capped := false
+	nFiles := len(cands)
+	start := 0
+	if nFiles > a.cfg.FilesPerScan && *cursor != "" {
+		// Cursors are candidate names (os.ReadDir order is filename-sorted), so
+		// adding/removing files between scans cannot make the cursor point at a
+		// different envelope and starve a task; if the last processed file is
+		// gone the rotation restarts from the first candidate.
+		for i, e := range cands {
+			if e.Name() == *cursor {
+				start = (i + 1) % nFiles
+				break
+			}
 		}
 	}
 	rawReached := 0
-	for k := 0; k < len(entries); k++ {
+	for k := 0; k < nFiles; k++ {
 		if examined >= a.cfg.FilesPerScan {
 			capped = true
 			break
 		}
-		e := entries[(start+k)%nFiles]
+		e := cands[(start+k)%nFiles]
 		examined++
 		rawReached = k + 1
-		if e.IsDir() {
-			continue
-		}
 		name := e.Name()
-		if !strings.HasSuffix(name, envelopeExt) {
-			continue // temp/non-protocol files are ignored (workers write *.tmp then rename)
-		}
 		info, ierr := e.Info()
 		if ierr != nil {
 			delete(*sigs, name)
@@ -240,7 +255,6 @@ func (a *workspaceAdapter) scanChannel(root string, sigs *map[string]fileSig, ha
 			delete(*hashes, name)
 			continue
 		}
-		startRead := time.Now()
 		f, oerr := os.Open(full)
 		if oerr != nil {
 			delete(*sigs, name)
@@ -248,11 +262,17 @@ func (a *workspaceAdapter) scanChannel(root string, sigs *map[string]fileSig, ha
 			continue
 		}
 		post, serr := f.Stat()
-		if serr != nil || !post.Mode().IsRegular() || !os.SameFile(info, post) || post.Size() != info.Size() || hasMultipleLinks(full) {
+		if serr != nil || !post.Mode().IsRegular() || !os.SameFile(info, post) || post.Size() != info.Size() {
 			_ = f.Close()
 			delete(*sigs, name)
 			delete(*hashes, name)
 			continue
+		}
+		if hasMultipleLinksFile(f) {
+			// Inspect the open handle's link count (no path re-resolution): a
+			// hard-linked envelope fails closed, never skipped.
+			_ = f.Close()
+			return nil, &core.Halted{Reason: core.HaltPerceive}
 		}
 		data, rerr := io.ReadAll(io.LimitReader(f, limit+1))
 		_ = f.Close()
@@ -268,19 +288,16 @@ func (a *workspaceAdapter) scanChannel(root string, sigs *map[string]fileSig, ha
 			}
 			return nil, &core.Halted{Reason: core.HaltCaps}
 		}
-		if budget := time.Duration(a.cfg.ParseMs) * time.Millisecond; budget > 0 && time.Since(startRead) > budget {
-			if a.quarantine(root, full, name) {
-				delete(*sigs, name)
-				delete(*hashes, name)
-			}
-			return nil, &core.Halted{Reason: core.HaltCaps}
-		}
 		sum := sha256.Sum256(data)
 		h := hex.EncodeToString(sum[:])
 		(*sigs)[name] = sig
 		if (*hashes)[name] == h {
 			continue // metadata changed, content identical
 		}
+		// Parse budget bounds the envelope parser itself (the file read is
+		// already hard-capped); it must not count confinement/IO time, which can
+		// spike on a loaded host and would spuriously quarantine valid input.
+		parseStart := time.Now()
 		var ev core.Event
 		switch kind {
 		case "task":
@@ -295,13 +312,20 @@ func (a *workspaceAdapter) scanChannel(root string, sigs *map[string]fileSig, ha
 			}
 			ev = res
 		}
+		if budget := time.Duration(a.cfg.ParseMs) * time.Millisecond; budget > 0 && time.Since(parseStart) > budget {
+			if a.quarantine(root, full, name) {
+				delete(*sigs, name)
+				delete(*hashes, name)
+			}
+			return nil, &core.Halted{Reason: core.HaltCaps}
+		}
 		(*hashes)[name] = h
 		out = append(out, ev)
 	}
-	if capped {
-		*cursor = (start + rawReached) % nFiles
+	if capped && rawReached > 0 {
+		*cursor = cands[(start+rawReached-1)%nFiles].Name()
 	} else {
-		*cursor = 0
+		*cursor = ""
 	}
 	for name := range *sigs {
 		if !current[name] {
@@ -336,7 +360,12 @@ func confineEntry(root, channel, name string) (path string, ok bool, unsafe bool
 	if err != nil {
 		return "", false, false
 	}
-	if li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() || hasMultipleLinks(full) {
+	if li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() {
+		return "", false, true
+	}
+	if hasMultipleLinksPath(full) {
+		// Hard link or uninspectable link count: fail closed (an unverifiable
+		// count must not let a hard-linked envelope be skipped indefinitely).
 		return "", false, true
 	}
 	resolved, err := filepath.EvalSymlinks(full)
@@ -364,7 +393,10 @@ func (a *workspaceAdapter) quarantine(root, src, name string) bool {
 		return false
 	}
 	info, err := os.Lstat(src)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || hasMultipleLinks(src) {
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return false
+	}
+	if hasMultipleLinksPath(src) {
 		return false
 	}
 	moved := false
@@ -379,12 +411,19 @@ func (a *workspaceAdapter) quarantine(root, src, name string) bool {
 			return false
 		}
 		cur, cerr := os.Lstat(src)
-		if cerr != nil || cur.Mode()&os.ModeSymlink != 0 || !cur.Mode().IsRegular() || !os.SameFile(info, cur) || hasMultipleLinks(src) {
+		if cerr != nil || cur.Mode()&os.ModeSymlink != 0 || !cur.Mode().IsRegular() || !os.SameFile(info, cur) {
+			return false
+		}
+		if hasMultipleLinksPath(src) {
 			return false
 		}
 		if merr := nooverwrite.Move(src, cand); merr == nil {
 			post, perr := os.Lstat(cand)
-			if perr != nil || post.Mode()&os.ModeSymlink != 0 || !post.Mode().IsRegular() || !os.SameFile(info, post) || hasMultipleLinks(cand) {
+			if perr != nil || post.Mode()&os.ModeSymlink != 0 || !post.Mode().IsRegular() || !os.SameFile(info, post) {
+				_ = os.Remove(cand)
+				return false
+			}
+			if hasMultipleLinksPath(cand) {
 				_ = os.Remove(cand)
 				return false
 			}

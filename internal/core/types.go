@@ -227,6 +227,10 @@ type State struct {
 	// Optional workspace world-adapter state; nil when disabled so legacy
 	// snapshots/checksums stay byte-identical. Cloned copy-on-write.
 	World *WorldState `json:"world,omitempty"`
+
+	// Optional bounded action-loop plan; nil when no plan is active so legacy
+	// snapshots/checksums stay byte-identical. Cloned copy-on-write.
+	Plan *Plan `json:"plan,omitempty"`
 }
 
 // LLMState is bounded advisory think-organ audit/state.
@@ -263,6 +267,11 @@ type LLMState struct {
 	LastPolicyProposal string `json:"last_policy_proposal,omitempty"`
 	LastPolicyAction   string `json:"last_policy_action,omitempty"`
 	LastPolicyReason   string `json:"last_policy_reason,omitempty"`
+	LastPolicyEffect   string `json:"last_policy_effect,omitempty"`
+	// LastPlan/LastGoalID carry the schema-3 plan proposal of the last accepted
+	// completion until the policy engine consumes it.
+	LastPlan   []string `json:"last_plan,omitempty"`
+	LastGoalID string   `json:"last_goal_id,omitempty"`
 }
 
 // Peer is one remembered social interlocutor (bounded by PeerCap).
@@ -319,6 +328,7 @@ func (s State) Clone() State {
 	c.Memories = cloneSlice(s.Memories)
 	if s.LLM != nil {
 		v := *s.LLM
+		v.LastPlan = cloneSlice(s.LLM.LastPlan)
 		c.LLM = &v
 	}
 	if s.Habitat != nil {
@@ -330,6 +340,11 @@ func (s State) Clone() State {
 		v.Pending = cloneSlice(s.World.Pending)
 		v.Queued = cloneSlice(s.World.Queued)
 		c.World = &v
+	}
+	if s.Plan != nil {
+		v := *s.Plan
+		v.Steps = cloneSlice(s.Plan.Steps)
+		c.Plan = &v
 	}
 	return c
 }

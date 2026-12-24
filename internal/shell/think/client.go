@@ -297,14 +297,16 @@ func (c *Client) Think(ctx context.Context, prompt []byte) Result {
 	}
 	res.InputTokens = clampClientStat(wire.Usage.PromptTokens)
 	res.OutputTokens = clampClientStat(wire.Usage.CompletionTokens)
-	rec, conf, reason, perr := ParseResponseFor(wire.Choices[0].Message.Content, c.actionLoop)
+	parsed, perr := ParseResponseFull(wire.Choices[0].Message.Content, c.actionLoop)
 	if perr != nil {
 		return fail(core.LLMFailureSchema)
 	}
 	res.OK = true
-	res.Recommendation = rec
-	res.Confidence = conf
-	res.Reason = reason
+	res.Recommendation = parsed.Recommendation
+	res.Confidence = parsed.Confidence
+	res.Reason = parsed.Reason
+	res.Plan = parsed.Plan
+	res.GoalID = parsed.GoalID
 	res.Failure = ""
 	res.DurationMs = durationResult(start)
 	return res

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -84,15 +85,23 @@ func TestBuildPromptForActionLoopAddsClosedFeatures(t *testing.T) {
 		t.Fatalf("schema_version = %v, want %d", doc["schema_version"], ActionLoopPromptVersion)
 	}
 	recs := toStrings(doc["allowed_recommendations"])
-	for _, want := range []string{"noticed", "self", "rest", "wait", "abstain", "move", "forage", "eat"} {
+	for _, want := range []string{"noticed", "self", "rest", "wait", "abstain", "move", "forage", "eat", "journal", "reply", "world_request"} {
 		if !contains(recs, want) {
 			t.Fatalf("allowed_recommendations missing %q: %v", want, recs)
 		}
 	}
+	// Feature-derived actions: a workspace notice is pending, so notice intents
+	// (noticed/journal/world_request) are legal, but self (needs no pending
+	// notice) and reply (needs a social peer) are not; plan is legal (no active plan).
 	actions := toStrings(doc["allowed_actions"])
-	for _, want := range []string{"noticed", "self", "rest", "wait", "abstain", "move", "forage", "eat"} {
+	for _, want := range []string{"noticed", "journal", "world_request", "rest", "wait", "abstain", "move", "forage", "eat", "plan"} {
 		if !contains(actions, want) {
 			t.Fatalf("allowed_actions missing %q: %v", want, actions)
+		}
+	}
+	for _, notWant := range []string{"self", "reply"} {
+		if contains(actions, notWant) {
+			t.Fatalf("allowed_actions wrongly advertised %q for pending workspace notice: %v", notWant, actions)
 		}
 	}
 	reasons := toStrings(doc["allowed_reasons"])
@@ -177,6 +186,36 @@ func TestBuildPromptForActionLoopAddsClosedFeatures(t *testing.T) {
 	if _, hasHab := doc4["habitat"]; hasHab {
 		t.Fatalf("invalid habitat state was summarized: %s", p4)
 	}
+	noneActions := toStrings(doc4["allowed_actions"])
+	if !contains(noneActions, "self") || contains(noneActions, "noticed") || contains(noneActions, "world_request") {
+		t.Fatalf("no-notice allowed_actions = %v", noneActions)
+	}
+
+	// Active plan: plan is no longer advertised, and the remaining steps are
+	// exposed (closed action names only).
+	planned := none
+	planned.Plan = &core.Plan{
+		ID: "p-0123456789abcdef", ThinkID: "t-0123456789abcdef", GoalID: "g-learn",
+		Steps: []string{core.LLMRecommendationSelf, core.LLMRecommendationJournal}, Next: 1,
+		CreatedTick: 1, UpdatedTick: 1,
+	}
+	p5, err := BuildPromptFor(planned, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc5 map[string]any
+	if err := json.Unmarshal(p5, &doc5); err != nil {
+		t.Fatal(err)
+	}
+	if doc5["plan_active"] != true || doc5["plan_goal_id"] != "g-learn" {
+		t.Fatalf("plan prompt fields = %v / %v", doc5["plan_active"], doc5["plan_goal_id"])
+	}
+	if rem := toStrings(doc5["plan_remaining_steps"]); len(rem) != 1 || rem[0] != "journal" {
+		t.Fatalf("plan_remaining_steps = %v, want [journal]", rem)
+	}
+	if contains(toStrings(doc5["allowed_actions"]), "plan") {
+		t.Fatalf("active plan still advertised plan: %v", doc5["allowed_actions"])
+	}
 }
 
 func toStrings(v any) []string {
@@ -208,13 +247,24 @@ func TestParseResponseActionLoopStrict(t *testing.T) {
 		rec     string
 		conf    float64
 		reason  string
+		plan    []string
+		goalID  string
 	}{
-		{`{"schema":2,"recommendation":"move","confidence":0.8,"reason":"hunger"}`, core.LLMRecommendationMove, 0.8, core.LLMReasonHunger},
-		{`{"schema":2,"recommendation":"eat","confidence":0.8,"reason":"hunger"}`, core.LLMRecommendationEat, 0.8, core.LLMReasonHunger},
-		{`{"schema":2,"recommendation":"noticed","confidence":0.8,"reason":"world_task"}`, core.LLMRecommendationNoticed, 0.8, core.LLMReasonWorldTask},
-		{`{"schema":2,"recommendation":"self","confidence":0.5,"reason":"idle_alignment"}`, core.LLMRecommendationSelf, 0.5, core.LLMReasonIdleAlignment},
+		{`{"schema":3,"recommendation":"move","confidence":0.8,"reason":"hunger"}`, core.LLMRecommendationMove, 0.8, core.LLMReasonHunger, nil, ""},
+		{`{"schema":3,"recommendation":"eat","confidence":0.8,"reason":"hunger"}`, core.LLMRecommendationEat, 0.8, core.LLMReasonHunger, nil, ""},
+		{`{"schema":3,"recommendation":"noticed","confidence":0.8,"reason":"world_task"}`, core.LLMRecommendationNoticed, 0.8, core.LLMReasonWorldTask, nil, ""},
+		{`{"schema":3,"recommendation":"self","confidence":0.5,"reason":"idle_alignment"}`, core.LLMRecommendationSelf, 0.5, core.LLMReasonIdleAlignment, nil, ""},
+		{`{"schema":3,"recommendation":"journal","confidence":0.7,"reason":"novelty_pending"}`, core.LLMRecommendationJournal, 0.7, core.LLMReasonNoveltyPending, nil, ""},
+		{`{"schema":3,"recommendation":"reply","confidence":0.7,"reason":"world_task"}`, core.LLMRecommendationReply, 0.7, core.LLMReasonWorldTask, nil, ""},
+		{`{"schema":3,"recommendation":"world_request","confidence":0.7,"reason":"world_task"}`, core.LLMRecommendationWorldRequest, 0.7, core.LLMReasonWorldTask, nil, ""},
+		{`{"schema":3,"recommendation":"self","confidence":0.7,"reason":"goal_focus","plan":["noticed","self"],"goal_id":"g-learn"}`, core.LLMRecommendationSelf, 0.7, core.LLMReasonGoalFocus, []string{"noticed", "self"}, "g-learn"},
 	}
 	for _, g := range good {
+		resp, err := ParseResponseFull(g.content, true)
+		if err != nil || resp.Recommendation != g.rec || resp.Confidence != g.conf || resp.Reason != g.reason ||
+			!reflect.DeepEqual(resp.Plan, g.plan) || resp.GoalID != g.goalID {
+			t.Fatalf("ParseResponseFull(%s) = %+v %v", g.content, resp, err)
+		}
 		rec, conf, reason, err := ParseResponseFor(g.content, true)
 		if err != nil || rec != g.rec || conf != g.conf || reason != g.reason {
 			t.Fatalf("ParseResponseFor(%s) = %q %v %q %v", g.content, rec, conf, reason, err)
@@ -223,25 +273,42 @@ func TestParseResponseActionLoopStrict(t *testing.T) {
 	badAction := []string{
 		"",
 		`{"schema":1,"recommendation":"move","confidence":0.8,"reason":"hunger"}`,
-		`{"schema":2,"recommendation":"bogus","confidence":0.8,"reason":"hunger"}`,
-		`{"schema":2,"recommendation":"move","confidence":0.8,"reason":"bogus"}`,
-		`{"schema":2,"recommendation":"move","confidence":0.8}`,
-		`{"schema":2,"recommendation":"move","confidence":0.8,"reason":"hunger","extra":1}`,
-		`{"schema":2,"recommendation":"move","confidence":1.5,"reason":"hunger"}`,
+		`{"schema":2,"recommendation":"move","confidence":0.8,"reason":"hunger"}`,
+		`{"schema":3,"recommendation":"bogus","confidence":0.8,"reason":"hunger"}`,
+		`{"schema":3,"recommendation":"move","confidence":0.8,"reason":"bogus"}`,
+		`{"schema":3,"recommendation":"move","confidence":0.8}`,
+		`{"schema":3,"recommendation":"move","confidence":0.8,"reason":"hunger","extra":1}`,
+		`{"schema":3,"recommendation":"move","confidence":1.5,"reason":"hunger"}`,
+		`{"schema":3,"recommendation":"self","confidence":0.8,"reason":"other","plan":[]}`,
+		`{"schema":3,"recommendation":"self","confidence":0.8,"reason":"other","plan":["noticed","self","journal","reply","world_request"]}`,
+		`{"schema":3,"recommendation":"self","confidence":0.8,"reason":"other","plan":["abstain"]}`,
+		`{"schema":3,"recommendation":"self","confidence":0.8,"reason":"other","plan":["bogus"]}`,
+		`{"schema":3,"recommendation":"self","confidence":0.8,"reason":"other","plan":null}`,
+		`{"schema":3,"recommendation":"self","confidence":0.8,"reason":"other","plan":"noticed"}`,
+		`{"schema":3,"recommendation":"self","confidence":0.8,"reason":"other","goal_id":""}`,
+		`{"schema":3,"recommendation":"self","confidence":0.8,"reason":"other","goal_id":"bad id"}`,
+		`{"schema":3,"recommendation":"self","confidence":0.8,"reason":"other","plan":["self"],"plan":["noticed"]}`,
 	}
 	for _, s := range badAction {
-		if _, _, _, err := ParseResponseFor(s, true); err == nil {
-			t.Fatalf("ParseResponseFor(actionLoop=true) accepted %q", s)
+		if _, err := ParseResponseFull(s, true); err == nil {
+			t.Fatalf("ParseResponseFull(actionLoop=true) accepted %q", s)
 		}
 	}
-	// Schema 2 is rejected for advisory prompts; body recommendations remain
-	// rejected in schema 1 (advisory vocabulary).
+	// Schema 3 and plan/goal_id are rejected for advisory prompts; new intents
+	// remain rejected in schema 1 (advisory vocabulary).
 	badAdvisory := []string{
+		`{"schema":3,"recommendation":"self","confidence":0.5,"reason":"other"}`,
 		`{"schema":2,"recommendation":"self","confidence":0.5,"reason":"other"}`,
 		`{"schema":1,"recommendation":"move","confidence":0.5,"reason":"hunger"}`,
 		`{"schema":1,"recommendation":"move","confidence":0.5,"reason":"other"}`,
+		`{"schema":1,"recommendation":"journal","confidence":0.5,"reason":"other"}`,
+		`{"schema":1,"recommendation":"self","confidence":0.5,"reason":"other","plan":["self"]}`,
+		`{"schema":1,"recommendation":"self","confidence":0.5,"reason":"other","goal_id":"g-1"}`,
 	}
 	for _, s := range badAdvisory {
+		if _, err := ParseResponseFull(s, false); err == nil {
+			t.Fatalf("ParseResponseFull(advisory) accepted %q", s)
+		}
 		if _, _, _, err := ParseResponse(s); err == nil {
 			t.Fatalf("ParseResponse accepted %q", s)
 		}
@@ -261,7 +328,7 @@ func TestClientThinkActionLoopUsesSchema2(t *testing.T) {
 			t.Errorf("action-loop system prompt not sent: %+v", req.Messages)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"schema\":2,\"recommendation\":\"forage\",\"confidence\":0.85,\"reason\":\"hunger\"}"}}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"schema\":3,\"recommendation\":\"forage\",\"confidence\":0.85,\"reason\":\"hunger\",\"plan\":[\"noticed\",\"forage\"],\"goal_id\":\"g-learn\"}"}}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`)
 	}))
 	defer srv.Close()
 	c, err := NewClient(cfg, envMap(map[string]string{
@@ -273,7 +340,8 @@ func TestClientThinkActionLoopUsesSchema2(t *testing.T) {
 	}
 	res := c.Think(context.Background(), prompt)
 	if !res.OK || res.Recommendation != core.LLMRecommendationForage || res.Reason != core.LLMReasonHunger ||
-		res.PromptSHA256 != PromptDigestFor(SystemPromptActionLoop, prompt) {
+		res.PromptSHA256 != PromptDigestFor(SystemPromptActionLoop, prompt) ||
+		!reflect.DeepEqual(res.Plan, []string{"noticed", "forage"}) || res.GoalID != "g-learn" {
 		t.Fatalf("action-loop Think result = %+v", res)
 	}
 	if res.PromptSHA256 == PromptDigest(prompt) {

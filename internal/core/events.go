@@ -90,6 +90,38 @@ type PolicyDecision struct {
 	Action   string `json:"action,omitempty"`
 	Applied  bool   `json:"applied"`
 	Reason   string `json:"reason"`
+	// Effect is the closed effect type an applied effect intent resolves to
+	// (write-journal/write-message/world-request); empty for non-effect actions.
+	Effect string `json:"effect,omitempty"`
+	// PlanID/StepIndex identify a plan-step decision (ADR-061). A plan-step
+	// decision advances or clears the active plan in the fold; an adoption
+	// decision has Action=="plan" and no PlanID (followed by PlanSet).
+	PlanID    string `json:"plan_id,omitempty"`
+	StepIndex int    `json:"step_index,omitempty"`
+	// Tick is the TickCount of the Tick that emitted this decision (stamped so
+	// plan UpdatedTick is deterministic independent of batch boundaries).
+	Tick uint64 `json:"tick,omitempty"`
+}
+
+// PlanSet adopts a bounded multi-step plan proposed by a completed think result.
+// It folds to State.Plan only when the current LastThinkID matches ThinkID and no
+// plan is active; the preceding PolicyDecision{Action:"plan"} consumes the advice.
+type PlanSet struct {
+	ID      string   `json:"id"`
+	ThinkID string   `json:"think_id"`
+	GoalID  string   `json:"goal_id,omitempty"`
+	Steps   []string `json:"steps"`
+	// CreatedTick is the TickCount of the adopting Tick (deterministic plan
+	// CreatedTick/UpdatedTick independent of batch boundaries).
+	CreatedTick uint64 `json:"created_tick,omitempty"`
+}
+
+// PlanCleared clears the active plan (matching ID) for an external reason
+// (halted/stale/goal_retired/superseded). Step completion/failure clears the plan
+// via the step PolicyDecision fold.
+type PlanCleared struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
 }
 
 // WorldResult is the outcome of a submitted workspace request returned through
@@ -306,6 +338,10 @@ type ThinkCompleted struct {
 	InputTokens    int64   `json:"input_tokens,omitempty"`
 	OutputTokens   int64   `json:"output_tokens,omitempty"`
 	DurationMs     int64   `json:"duration_ms,omitempty"`
+	// Optional bounded multi-step plan (schema 3, ADR-061) and the operator goal
+	// it is bound to (must exist in State.Goals when non-empty).
+	Plan   []string `json:"plan,omitempty"`
+	GoalID string   `json:"goal_id,omitempty"`
 }
 
 type ThinkFailed struct {
@@ -368,3 +404,5 @@ func (ThinkTimedOut) Kind() string     { return "ThinkTimedOut" }
 func (HabitatAction) Kind() string     { return "HabitatAction" }
 func (WorldResult) Kind() string       { return "WorldResult" }
 func (PolicyDecision) Kind() string    { return "PolicyDecision" }
+func (PlanSet) Kind() string           { return "PlanSet" }
+func (PlanCleared) Kind() string       { return "PlanCleared" }

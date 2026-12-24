@@ -119,6 +119,9 @@ func (s Snapshot) Validate() error {
 	if s.State.World != nil && !core.ValidWorld(s.State.World) {
 		return fmt.Errorf("%w: invalid world state", ErrSnapshotCorrupt)
 	}
+	if s.State.Plan != nil && !core.ValidPlan(s.State.Plan) {
+		return fmt.Errorf("%w: invalid plan state", ErrSnapshotCorrupt)
+	}
 	return nil
 }
 

@@ -315,3 +315,19 @@ Runner tests include a fake slow thinker proving Tick does not block and a shutd
   (`allowed_actions`, pending-notice kind, idle-window flag, validated habitat/world counters)
   under the same 16 KiB cap and trim loop. No dedicated action-loop timing benchmark is
   recorded yet (backlog).
+
+### Run 81 — workspace scanner benchmarks/budget gate and plan/HTTP adapter notes
+
+Recorded `internal/shell/worldadapter/bench_test.go` (`go test ./internal/shell/worldadapter -bench=BenchmarkSense -benchmem -run=^$ -count=3`, Windows i5-14400F):
+
+| Benchmark | ns/op (3 runs) | B/op | allocs/op | notes |
+|---|---|---|---|---|
+| **Sense steady state (200 unchanged task envelopes, FilesPerScan=250)** | 1,099,516 / 1,067,953 / 1,065,594 | 54.9–55.6K | 576 | stat-first skip; ReadDir + DirEntry.Info dominates |
+| **Sense cold 1 task (+200 unchanged)** | 3,534,588 / 2,903,413 / 3,252,484 | 70.8–72.9K | 740–762 | one confine/read/hash/parse plus the steady scan |
+| **Sense cold 10 tasks** | 12,485,734 / 11,020,596 / 9,412,666 | 115.1–116.7K | 1257–1258 | ~0.94–1.25 ms per cold envelope |
+| **Sense quarantine (1 malformed envelope per scan)** | 6,480,472 / 6,491,454 / 6,467,048 | 114.5–116.3K | 1212–1227 | includes no-clobber quarantine move + dir sync |
+
+`TestWorkspaceSenseBudgetGate` (real timing): steady (200 unchanged, 30 scans) p50 1.10 ms / worst 3.30 ms against the lenient p50 ≤25 ms primary gate (still catches order-of-magnitude regressions such as re-hashing 200 unchanged envelopes every scan; worst ≤150 ms catastrophic guard so parallel package test runs cannot flake); cold (10 newly changed envelopes) 17.9 ms against the ≤100 ms budget in the Run 81 baseline (the committed gate is a 1 s catastrophic-regression guard because the host was measured at 130 ms cold under load). The parse budget now measures only the envelope parser, not confinement/IO time (a loaded-host IO spike previously tripped `ParseMs=50` and quarantined a valid task; fixed in Run 81). `hardlink` inspection errors (transient sharing violations) are treated as skip-and-retry rather than a confinement halt.
+
+- Action-loop schema-3/plan additions (ADR-060/061): disabled by default so default/advisory cost is unchanged (advisory prompt stays byte-identical). When enabled, policy evaluation stays O(1) over folded state; plans are bounded (1-4 steps) and step decisions are folded from logged records; `PlanSet`/`PlanCleared` add at most one record per adoption/clear. No dedicated plan timing benchmark yet (backlog).
+- HTTP world adapter (ADR-063): per-tick `GET /tasks` + `GET /results` with a 5 s default timeout (config 100 ms–60 s), 64 KiB response caps and 64-entry list caps; request POSTs run on the existing async lease path (never inside the tick loop), so tick latency does not include network I/O. Boot reconciliation classifies synthetic `remote:http/<id>` plans without any local artifact I/O; secret-free synthetic paths avoid leaking endpoints/tokens into logs.

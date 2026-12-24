@@ -451,14 +451,26 @@ func validThinkStat(v int64) bool { return v >= 0 && v <= maxThinkStat }
 func thinkEventForResult(id string, res think.Result) core.Event {
 	if res.OK {
 		confOK := !math.IsNaN(res.Confidence) && !math.IsInf(res.Confidence, 0) && res.Confidence >= 0 && res.Confidence <= 1
+		planOK := len(res.Plan) <= core.PlanMaxSteps
+		for _, step := range res.Plan {
+			if !core.ValidPlanStep(step) {
+				planOK = false
+				break
+			}
+		}
+		if res.GoalID != "" && !core.ValidOperatorID(res.GoalID) {
+			planOK = false
+		}
 		if core.ValidLLMRecommendation(res.Recommendation) && confOK && core.ValidLLMReason(res.Reason) &&
 			core.ValidLLMModel(res.Model) && core.ValidLLMPromptSHA256(res.PromptSHA256) && res.PromptSHA256 != "" &&
-			validThinkStat(res.InputTokens) && validThinkStat(res.OutputTokens) && validThinkStat(res.DurationMs) {
+			validThinkStat(res.InputTokens) && validThinkStat(res.OutputTokens) && validThinkStat(res.DurationMs) && planOK {
 			return core.ThinkCompleted{
 				ID:             id,
 				Recommendation: res.Recommendation,
 				Confidence:     res.Confidence,
 				Reason:         res.Reason,
+				Plan:           res.Plan,
+				GoalID:         res.GoalID,
 				Model:          res.Model,
 				PromptSHA256:   res.PromptSHA256,
 				InputTokens:    res.InputTokens,

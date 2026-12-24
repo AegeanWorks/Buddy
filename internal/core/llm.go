@@ -15,11 +15,17 @@ const (
 	LLMRecommendationRest    = "rest"
 	LLMRecommendationWait    = "wait"
 	LLMRecommendationAbstain = "abstain"
-	// Closed body-action recommendations, valid only for action-loop (schema 2)
+	// Closed body-action recommendations, valid only for action-loop (schema 3)
 	// prompts; advisory organisms keep the original five-item vocabulary.
 	LLMRecommendationMove   = "move"
 	LLMRecommendationForage = "forage"
 	LLMRecommendationEat    = "eat"
+	// Closed effect-intent recommendations (schema 3): let validated advice
+	// choose among legal effect intents instead of always using the deterministic
+	// mapping. The reducer still enforces notice-kind legality and fallback.
+	LLMRecommendationJournal      = "journal"
+	LLMRecommendationReply        = "reply"
+	LLMRecommendationWorldRequest = "world_request"
 
 	LLMReasonNoveltyPending = "novelty_pending"
 	LLMReasonIdleAlignment  = "idle_alignment"
@@ -41,6 +47,15 @@ const (
 	PolicyReasonHabitatDisabled = "habitat_disabled"
 	PolicyReasonIllegalAction   = "illegal_action"
 	PolicyReasonBusy            = "busy"
+	PolicyReasonWrongNoticeKind = "wrong_notice_kind"
+	PolicyReasonUnknownGoal     = "unknown_goal"
+	PolicyReasonPlanInvalid     = "plan_invalid"
+	PolicyReasonPlanActive      = "plan_active"
+	PolicyReasonAlreadyConsumed = "already_consumed"
+
+	// PolicyActionPlan is the PolicyDecision.Action for adopting a plan; the
+	// plan itself is folded from the following PlanSet event.
+	PolicyActionPlan = "plan"
 
 	// PolicyMinConfidence and PolicyMaxAgeTicks are fixed v1 action-loop gates
 	// (not config knobs): advice below the confidence floor is rejected, and
@@ -82,7 +97,8 @@ func ValidLLMRecommendation(v string) bool {
 	switch v {
 	case LLMRecommendationNoticed, LLMRecommendationSelf, LLMRecommendationRest,
 		LLMRecommendationWait, LLMRecommendationAbstain,
-		LLMRecommendationMove, LLMRecommendationForage, LLMRecommendationEat:
+		LLMRecommendationMove, LLMRecommendationForage, LLMRecommendationEat,
+		LLMRecommendationJournal, LLMRecommendationReply, LLMRecommendationWorldRequest:
 		return true
 	default:
 		return false
@@ -127,13 +143,46 @@ func IsBodyRecommendation(v string) bool {
 	return v == LLMRecommendationMove || v == LLMRecommendationForage || v == LLMRecommendationEat
 }
 
+// IsNoticeIntent reports whether v is an intent that consumes the pending notice.
+func IsNoticeIntent(v string) bool {
+	switch v {
+	case LLMRecommendationNoticed, LLMRecommendationJournal, LLMRecommendationReply, LLMRecommendationWorldRequest:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsEffectIntent reports whether v resolves to a concrete effect type.
+func IsEffectIntent(v string) bool {
+	switch v {
+	case LLMRecommendationNoticed, LLMRecommendationSelf, LLMRecommendationJournal,
+		LLMRecommendationReply, LLMRecommendationWorldRequest:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidEffectName reports whether v is a closed effect type name (or empty).
+func ValidEffectName(v string) bool {
+	switch v {
+	case "", "write-journal", "write-message", WorldEffectRequest:
+		return true
+	default:
+		return false
+	}
+}
+
 // ValidPolicyAction reports whether v is a resolved PolicyDecision.Action:
 // empty means no policy override (rejected/abstained/fallback); "wait" means an
-// intentional idle tick; noticed/self/rest/move/forage/eat are applied actions.
+// intentional idle tick; "plan" means plan adoption; noticed/self/journal/reply/
+// world_request/rest/move/forage/eat are applied actions.
 func ValidPolicyAction(v string) bool {
 	switch v {
-	case "", PolicyActionWait, LLMRecommendationNoticed, LLMRecommendationSelf,
-		LLMRecommendationRest, LLMRecommendationMove, LLMRecommendationForage, LLMRecommendationEat:
+	case "", PolicyActionWait, PolicyActionPlan, LLMRecommendationNoticed, LLMRecommendationSelf,
+		LLMRecommendationRest, LLMRecommendationMove, LLMRecommendationForage, LLMRecommendationEat,
+		LLMRecommendationJournal, LLMRecommendationReply, LLMRecommendationWorldRequest:
 		return true
 	default:
 		return false
@@ -148,7 +197,9 @@ func ValidPolicyReason(v string) bool {
 	switch v {
 	case PolicyReasonOK, PolicyReasonAbstained, PolicyReasonStale, PolicyReasonLowConfidence,
 		PolicyReasonNoPendingNotice, PolicyReasonNoticePending, PolicyReasonHabitatDisabled,
-		PolicyReasonIllegalAction, PolicyReasonBusy:
+		PolicyReasonIllegalAction, PolicyReasonBusy, PolicyReasonWrongNoticeKind,
+		PolicyReasonUnknownGoal, PolicyReasonPlanInvalid, PolicyReasonPlanActive,
+		PolicyReasonAlreadyConsumed:
 		return true
 	default:
 		return false
@@ -196,11 +247,40 @@ func validThinkRequested(e ThinkRequested) bool {
 		!math.IsNaN(e.NextDueAwakeS) && !math.IsInf(e.NextDueAwakeS, 0) && e.NextDueAwakeS >= 0
 }
 
+// ValidThinkRequested reports whether a ThinkRequested record would be accepted
+// by the reducer fold.
+func ValidThinkRequested(e ThinkRequested) bool { return validThinkRequested(e) }
+
+// ValidPolicyDecision reports whether a PolicyDecision record would be accepted
+// by the reducer fold (closed fields, valid plan-step identity when present,
+// and consistent applied/effect combinations). Narrative replay uses it to keep
+// claimed policy/plan counts aligned with what the reducer actually folded.
+func ValidPolicyDecision(e PolicyDecision) bool { return validPolicyDecision(e) }
+
+// ValidThinkCompleted reports whether a ThinkCompleted record would be accepted
+// by the reducer fold (closed ids/enums, finite confidence, bounded stats, and
+// a valid optional plan/goal payload).
+func ValidThinkCompleted(e ThinkCompleted) bool { return validThinkCompleted(e) }
+
 func validThinkCompleted(e ThinkCompleted) bool {
-	return ValidThinkID(e.ID) && ValidLLMRecommendation(e.Recommendation) &&
-		validLLMConfidence(e.Confidence) && ValidLLMReason(e.Reason) &&
-		ValidLLMModel(e.Model) && validHexExact(e.PromptSHA256, 64) &&
-		validLLMStat(e.InputTokens) && validLLMStat(e.OutputTokens) && validLLMStat(e.DurationMs)
+	if !ValidThinkID(e.ID) || !ValidLLMRecommendation(e.Recommendation) ||
+		!validLLMConfidence(e.Confidence) || !ValidLLMReason(e.Reason) ||
+		!ValidLLMModel(e.Model) || !validHexExact(e.PromptSHA256, 64) ||
+		!validLLMStat(e.InputTokens) || !validLLMStat(e.OutputTokens) || !validLLMStat(e.DurationMs) {
+		return false
+	}
+	if e.GoalID != "" && !ValidOperatorID(e.GoalID) {
+		return false
+	}
+	if len(e.Plan) > PlanMaxSteps {
+		return false
+	}
+	for _, step := range e.Plan {
+		if !ValidPlanStep(step) {
+			return false
+		}
+	}
+	return true
 }
 
 func validThinkFailed(e ThinkFailed) bool {
@@ -208,3 +288,7 @@ func validThinkFailed(e ThinkFailed) bool {
 		ValidLLMModel(e.Model) && ValidLLMPromptSHA256(e.PromptSHA256) &&
 		validLLMStat(e.InputTokens) && validLLMStat(e.OutputTokens) && validLLMStat(e.DurationMs)
 }
+
+// ValidThinkFailed reports whether a ThinkFailed record would be accepted by
+// the reducer fold.
+func ValidThinkFailed(e ThinkFailed) bool { return validThinkFailed(e) }

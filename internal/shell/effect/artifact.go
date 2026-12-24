@@ -10,21 +10,42 @@ import (
 	"strings"
 )
 
+// MaxArtifactBytes bounds the artifact size boot reconciliation will hash. Live
+// effect bodies are at most a few hundred bytes; a larger file at an artifact
+// path is a planted/foreign file and is treated as a mismatch without hashing
+// it to completion (prevents a gigabyte file from blocking startup).
+const MaxArtifactBytes = 64 * 1024
+
+// hashArtifact streams f up to MaxArtifactBytes+1 bytes. ok=false means the
+// file exceeds the cap (mismatch, never hashed to completion).
+func hashArtifact(f *os.File) (digest string, ok bool, err error) {
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, MaxArtifactBytes+1))
+	if err != nil {
+		return "", false, err
+	}
+	if n > MaxArtifactBytes {
+		return "", false, nil
+	}
+	return hex.EncodeToString(h.Sum(nil)), true, nil
+}
+
 // ArtifactMatches reports whether path exists and its bytes hash to contentHash.
 // Used by boot reconciliation to distinguish "effect ran" from "effect lost".
+// Hashing is bounded by MaxArtifactBytes so a planted large file cannot block
+// boot.
 func ArtifactMatches(path, contentHash string) bool {
-	// Stream the hash: the path comes from the log, so a large file at that path
-	// must not be slurped whole into memory at boot.
 	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	post, err := f.Stat()
+	if err != nil || !post.Mode().IsRegular() || post.Size() > MaxArtifactBytes {
 		return false
 	}
-	return hex.EncodeToString(h.Sum(nil)) == contentHash
+	digest, ok, err := hashArtifact(f)
+	return err == nil && ok && digest == contentHash
 }
 
 // ArtifactMatchesConfined is ArtifactCheck's boolean form: true only when the
@@ -140,11 +161,19 @@ func artifactMatchesChecked(path string, pre os.FileInfo, contentHash string) (m
 	if !post.Mode().IsRegular() || pre == nil || !os.SameFile(pre, post) || hasMultipleLinks(path) {
 		return false, true
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if post.Size() > MaxArtifactBytes {
+		// Oversize planted file: never hash it to completion; classify as a
+		// plain mismatch (boot halts on the orphan) rather than a slow scan.
+		return false, false
+	}
+	digest, ok, err := hashArtifact(f)
+	if err != nil {
 		return false, true
 	}
-	return hex.EncodeToString(h.Sum(nil)) == contentHash, false
+	if !ok {
+		return false, false
+	}
+	return digest == contentHash, false
 }
 
 // artifactDir validates a confined directory chain ("journal" or

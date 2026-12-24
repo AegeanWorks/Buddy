@@ -367,8 +367,11 @@ func TestWorldQueuedTaskSurvivesPendingNotice(t *testing.T) {
 	if len(effects) != 1 || effects[0].Type != "write-journal" {
 		t.Fatalf("first batch effects = %+v, want pending inbox write-journal", effects)
 	}
-	if next.World == nil || len(next.World.Queued) != 0 || next.PendingNotice != wsHash || next.PendingSource != core.WorldSourceWorkspace {
-		t.Fatalf("after first batch: world=%+v pending=%q source=%q", next.World, next.PendingNotice, next.PendingSource)
+	// The queued task stays queued (not promoted in the same batch): the Tick
+	// already deliberated the pending inbox notice, and the next Tick's normal
+	// path promotes the queued task after its commitment slot is free.
+	if next.World == nil || len(next.World.Queued) != 1 || next.World.Queued[0] != wsHash || next.PendingNotice != "" || next.PendingSource != "" {
+		t.Fatalf("after first batch: world=%+v pending=%q source=%q, want queued [%s] and no pending notice", next.World, next.PendingNotice, next.PendingSource, wsHash)
 	}
 	next2, emitted2, effects2 := core.Reduce(cfg, next, []core.Event{core.Tick{Ts: 1500, Dt: int64(500 * time.Millisecond)}})
 	if len(effects2) != 1 || effects2[0].Type != core.WorldEffectRequest || effects2[0].TaskHash != wsHash {
@@ -458,6 +461,56 @@ func TestWorldQueueBoundAndHaltRequeue(t *testing.T) {
 	})
 	if len(resumedEffects) != 1 || resumedEffects[0].Type != core.WorldEffectRequest || resumedEffects[0].TaskHash != wsHash {
 		t.Fatalf("resume effects = %+v, want queued world-request", resumedEffects)
+	}
+}
+
+func TestWorldHTTPAdapterAddressedSourceAndResultFold(t *testing.T) {
+	cfg := config.Default()
+	cfg.WorldAdapter = config.WorldAdapterHTTP
+	st := worldGenesis(t, cfg)
+	// HTTP task perceived: addressed, queued, promoted, deliberated to async world-request.
+	next, emitted, effects := core.Reduce(cfg, st, []core.Event{
+		core.Perceived{Source: core.WorldSourceHTTP, Hash: taskHash('a'), Size: 32, IsNovel: true},
+		core.Tick{Ts: 1000, Dt: int64(500 * time.Millisecond)},
+	})
+	if len(effects) != 1 || effects[0].Type != core.WorldEffectRequest || effects[0].Delivery != core.DeliveryAsync ||
+		effects[0].TaskHash != taskHash('a') {
+		t.Fatalf("http task effects = %+v, want async world-request", effects)
+	}
+	for _, ev := range emitted {
+		if c, ok := ev.(core.Committed); ok && c.Action == core.ActionNoticed && c.Target == taskHash('a') {
+			goto committed
+		}
+	}
+	t.Fatalf("http task not committed: %+v", emitted)
+committed:
+	next, _, _ = core.Reduce(cfg, next, emitted)
+	if next.PendingNotice != "" || next.PendingSource != "" {
+		t.Fatalf("http notice left pending: %q %q", next.PendingNotice, next.PendingSource)
+	}
+	// A workspace-source task under an http adapter is NOT addressed (no adapter match).
+	wsNext, wsEmitted, wsEffects := core.Reduce(cfg, st.Clone(), []core.Event{
+		core.Perceived{Source: core.WorldSourceWorkspace, Hash: taskHash('b'), Size: 32, IsNovel: true},
+		core.Tick{Ts: 1000, Dt: int64(500 * time.Millisecond)},
+	})
+	for _, er := range wsEffects {
+		if er.Type == core.WorldEffectRequest {
+			t.Fatalf("workspace task addressed under http adapter: %+v", er)
+		}
+	}
+	if wsNext.World != nil && len(wsNext.World.Queued) != 0 {
+		t.Fatalf("workspace task queued under http adapter: %+v", wsNext.World)
+	}
+	_ = wsEmitted
+
+	// Matched result folds under the http adapter.
+	id := "e-0123456789abcdef"
+	stResult := worldGenesis(t, cfg)
+	stResult.World = &core.WorldState{Pending: []core.WorldPending{{ID: id, TaskHash: taskHash('a')}}}
+	folded, _, _ := core.Reduce(cfg, stResult, []core.Event{core.WorldResult{RequestID: id, TaskHash: taskHash('a'), OK: true, Code: "done"}})
+	if folded.World == nil || folded.World.Results != 1 || folded.World.OK != 1 || len(folded.World.Pending) != 0 ||
+		folded.World.LastResultCode != "done" {
+		t.Fatalf("http WorldResult fold = %+v", folded.World)
 	}
 }
 
@@ -602,5 +655,161 @@ func TestWorldReplayEqualityAndReducerDelta(t *testing.T) {
 	unmatched, _, _ := core.Reduce(cfg, st, []core.Event{core.WorldResult{RequestID: "e-0000000000000000", TaskHash: hash, OK: true, Code: "done"}})
 	if !reflect.DeepEqual(unmatched, st) {
 		t.Fatal("unmatched WorldResult changed state")
+	}
+}
+
+// Two addressed world tasks sensed in one poll batch: only the first is
+// promoted and requested; the second must stay queued (no second/orphan
+// Committed record) and be promoted on the next quiet Tick after the first
+// commitment resolves.
+func TestWorldTwoTasksOneBatchSingleCommitment(t *testing.T) {
+	cfg := worldConfig()
+	st := worldGenesis(t, cfg)
+	h1 := taskHash('a')
+	h2 := taskHash('b')
+	inputs := []core.Event{
+		core.Perceived{Source: core.WorldSourceWorkspace, Hash: h1, Size: 32, IsNovel: true},
+		core.Perceived{Source: core.WorldSourceWorkspace, Hash: h2, Size: 32, IsNovel: true},
+		core.Tick{Ts: 1000, Dt: int64(500 * time.Millisecond)},
+	}
+	next, em, effs := core.Reduce(cfg, st, inputs)
+	if len(effs) != 1 || effs[0].Type != core.WorldEffectRequest || effs[0].TaskHash != h1 {
+		t.Fatalf("batch effects = %+v, want single world-request for h1", effs)
+	}
+	committed := 0
+	for _, ev := range em {
+		if c, ok := ev.(core.Committed); ok && c.Action == core.ActionNoticed {
+			committed++
+			if c.Target != h1 {
+				t.Fatalf("unexpected Committed target: %+v", c)
+			}
+		}
+	}
+	if committed != 1 {
+		t.Fatalf("batch emitted %d noticed Committed records, want exactly 1: %+v", committed, em)
+	}
+	folded, _, _ := core.Reduce(cfg, next, em)
+	if folded.PendingNotice != "" || folded.PendingSource != "" {
+		t.Fatalf("after fold: pending=%q source=%q, want empty (h2 not promoted yet)", folded.PendingNotice, folded.PendingSource)
+	}
+	// Full-log replay of inputs + emitted records in one Reduce call must match
+	// the live fold exactly (the emitted-only fold in Session.Preview must not
+	// promote h2 either).
+	log := append(append([]core.Event{}, inputs...), em...)
+	replayed, _, _ := core.Reduce(cfg, st, log)
+	if !reflect.DeepEqual(replayed, folded) {
+		t.Fatalf("full-log replay diverged from live fold:\nreplay world=%+v pending=%q source=%q commit=%v target=%q\nlive world=%+v pending=%q source=%q commit=%v target=%q",
+			replayed.World, replayed.PendingNotice, replayed.PendingSource, replayed.CommitmentActive, replayed.CommitmentTarget,
+			folded.World, folded.PendingNotice, folded.PendingSource, folded.CommitmentActive, folded.CommitmentTarget)
+	}
+	if folded.World == nil || len(folded.World.Queued) != 1 || folded.World.Queued[0] != h2 {
+		t.Fatalf("after fold queued = %+v, want [h2]", folded.World)
+	}
+	if !folded.CommitmentActive || folded.CommitmentTarget != h1 {
+		t.Fatalf("after fold commitment = active %v target %q, want active h1", folded.CommitmentActive, folded.CommitmentTarget)
+	}
+
+	// Complete the h1 request -> CommitmentKept for h1, slot freed.
+	done1 := core.EffectDone{ID: effs[0].ID, OK: true, Path: "/w/requests/" + effs[0].ID + ".json", Hash: "h", Reason: "ok", Type: core.WorldEffectRequest, TaskHash: h1}
+	afterDone, emDone, _ := core.Reduce(cfg, folded, []core.Event{done1})
+	kept := 0
+	for _, ev := range emDone {
+		if k, ok := ev.(core.CommitmentKept); ok && k.Target == h1 {
+			kept++
+		}
+	}
+	if kept != 1 || afterDone.CommitmentsKept != 1 || afterDone.CommitmentsBroken != 0 {
+		t.Fatalf("h1 completion: kept=%d state kept=%d broken=%d em=%+v", kept, afterDone.CommitmentsKept, afterDone.CommitmentsBroken, emDone)
+	}
+	afterDone, _, _ = core.Reduce(cfg, afterDone, emDone)
+	if afterDone.CommitmentActive {
+		t.Fatalf("commitment still active after h1 done: %+v", afterDone.CommitmentTarget)
+	}
+
+	// Next Tick promotes h2 and requests it.
+	next2, em2, effs2 := core.Reduce(cfg, afterDone, []core.Event{core.Tick{Ts: 1500, Dt: int64(500 * time.Millisecond)}})
+	if len(effs2) != 1 || effs2[0].Type != core.WorldEffectRequest || effs2[0].TaskHash != h2 {
+		t.Fatalf("second tick effects = %+v, want world-request for h2", effs2)
+	}
+	committed2 := 0
+	for _, ev := range em2 {
+		if c, ok := ev.(core.Committed); ok && c.Action == core.ActionNoticed && c.Target == h2 {
+			committed2++
+		}
+	}
+	if committed2 != 1 {
+		t.Fatalf("second tick emitted %d Committed(h2), want 1: %+v", committed2, em2)
+	}
+	folded2, _, _ := core.Reduce(cfg, next2, em2)
+	if folded2.CommitmentActive != true || folded2.CommitmentTarget != h2 || folded2.PendingNotice != "" {
+		t.Fatalf("after h2 promotion: commitment active=%v target=%q pending=%q", folded2.CommitmentActive, folded2.CommitmentTarget, folded2.PendingNotice)
+	}
+
+	// Complete h2 -> CommitmentKept for h2 as well.
+	done2 := core.EffectDone{ID: effs2[0].ID, OK: true, Path: "/w/requests/" + effs2[0].ID + ".json", Hash: "h", Reason: "ok", Type: core.WorldEffectRequest, TaskHash: h2}
+	final, emFinal, _ := core.Reduce(cfg, folded2, []core.Event{done2})
+	kept2 := 0
+	for _, ev := range emFinal {
+		if k, ok := ev.(core.CommitmentKept); ok && k.Target == h2 {
+			kept2++
+		}
+	}
+	if kept2 != 1 || final.CommitmentsKept != 2 || final.CommitmentsBroken != 0 {
+		t.Fatalf("h2 completion: kept=%d state kept=%d broken=%d em=%+v", kept2, final.CommitmentsKept, final.CommitmentsBroken, emFinal)
+	}
+}
+
+// A forged/out-of-order world-request EffectDone for a task hash still sitting
+// in the addressed queue must not leave both a pending entry and a queued copy
+// for the same task (WorldState invariant); the queued copy is dropped.
+func TestWorldRequestDoneDropsQueuedDuplicate(t *testing.T) {
+	cfg := worldConfig()
+	st := worldGenesis(t, cfg)
+	h := taskHash('a')
+	evs := []core.Event{
+		core.Perceived{Source: core.WorldSourceWorkspace, Hash: h, Size: 32, IsNovel: true},
+		core.EffectDone{ID: "e-0000000000000005", OK: true, Path: "/w/workspace/requests/e-0000000000000005.json", Hash: "wh", Reason: "ok", Type: core.WorldEffectRequest, TaskHash: h},
+	}
+	out, _, _ := core.Reduce(cfg, st, evs)
+	if out.World == nil || !core.ValidWorld(out.World) {
+		t.Fatalf("world state invalid after out-of-order EffectDone: %+v", out.World)
+	}
+	if len(out.World.Pending) != 1 || out.World.Pending[0].TaskHash != h {
+		t.Fatalf("pending = %+v, want single entry for task hash", out.World.Pending)
+	}
+	if len(out.World.Queued) != 0 {
+		t.Fatalf("queued = %+v, want queued copy dropped after request completion", out.World.Queued)
+	}
+	if out.World.Submitted != 1 {
+		t.Fatalf("submitted = %d, want 1", out.World.Submitted)
+	}
+}
+
+// A Perceived for a task hash already tracked in Pending (e.g. a forged or
+// out-of-order completion earlier in the batch) is not queued again: pending
+// and queued must stay disjoint.
+func TestWorldPendingHashNotQueuedAgain(t *testing.T) {
+	cfg := worldConfig()
+	st := worldGenesis(t, cfg)
+	h := taskHash('a')
+	evs := []core.Event{
+		core.EffectDone{ID: "e-000000000000007f", OK: true, Path: "/w/workspace/requests/e-000000000000007f.json", Hash: "wh", Reason: "ok", Type: core.WorldEffectRequest, TaskHash: h},
+		core.Perceived{Source: core.WorldSourceWorkspace, Hash: h, Size: 32, IsNovel: true},
+	}
+	out, em, _ := core.Reduce(cfg, st, evs)
+	if out.World == nil || !core.ValidWorld(out.World) {
+		t.Fatalf("world state invalid after pending-then-perceived: %+v", out.World)
+	}
+	if len(out.World.Pending) != 1 || len(out.World.Queued) != 0 {
+		t.Fatalf("world = %+v, want pending only (no queued duplicate)", out.World)
+	}
+	ignored := false
+	for _, ev := range em {
+		if ni, ok := ev.(core.NovelIgnored); ok && ni.Hash == h {
+			ignored = true
+		}
+	}
+	if !ignored {
+		t.Fatalf("already-pending task not surfaced NovelIgnored: %+v", em)
 	}
 }

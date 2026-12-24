@@ -23,7 +23,7 @@ func fuzzEvents(data []byte) []core.Event {
 		c := data[i+3]
 		id := fmt.Sprintf("e-%016x", b&0x7f)
 		taskHash := fmt.Sprintf("%064x", uint64(b))
-		switch data[i] % 45 {
+		switch data[i] % 47 {
 		case 0:
 			evs = append(evs, core.Genesis{OrganismID: fmt.Sprintf("g%d", a%10), SoftIdentity: "fuzz"})
 		case 1:
@@ -109,10 +109,22 @@ func fuzzEvents(data []byte) []core.Event {
 		case 36:
 			recs := []string{core.LLMRecommendationNoticed, core.LLMRecommendationSelf, core.LLMRecommendationRest,
 				core.LLMRecommendationWait, core.LLMRecommendationAbstain, core.LLMRecommendationMove,
-				core.LLMRecommendationForage, core.LLMRecommendationEat}
+				core.LLMRecommendationForage, core.LLMRecommendationEat,
+				core.LLMRecommendationJournal, core.LLMRecommendationReply, core.LLMRecommendationWorldRequest}
 			reasons := []string{core.LLMReasonNoveltyPending, core.LLMReasonIdleAlignment, core.LLMReasonLowEnergy,
 				core.LLMReasonGoalFocus, core.LLMReasonHunger, core.LLMReasonWorldTask, core.LLMReasonOther}
-			evs = append(evs, core.ThinkCompleted{ID: fmt.Sprintf("t-%016x", b&0x7f), Recommendation: recs[int(c)%len(recs)], Confidence: float64(c%11) / 10, Reason: reasons[int(a)%len(reasons)], Model: "fuzz", PromptSHA256: fmt.Sprintf("%064x", uint64(a)), InputTokens: int64(b), OutputTokens: int64(c), DurationMs: a})
+			tc := core.ThinkCompleted{ID: fmt.Sprintf("t-%016x", b&0x7f), Recommendation: recs[int(c)%len(recs)], Confidence: float64(c%11) / 10, Reason: reasons[int(a)%len(reasons)], Model: "fuzz", PromptSHA256: fmt.Sprintf("%064x", uint64(a)), InputTokens: int64(b), OutputTokens: int64(c), DurationMs: a}
+			if a&1 == 1 {
+				stepChoices := []string{core.LLMRecommendationSelf, core.LLMRecommendationWait, core.LLMRecommendationMove, core.LLMRecommendationJournal}
+				tc.Plan = make([]string, 1+int(b%core.PlanMaxSteps))
+				for k := range tc.Plan {
+					tc.Plan[k] = stepChoices[(int(c)+k)%len(stepChoices)]
+				}
+				if a&2 == 2 {
+					tc.GoalID = fmt.Sprintf("g-%d", a%8)
+				}
+			}
+			evs = append(evs, tc)
 		case 37:
 			evs = append(evs, core.ThinkFailed{ID: fmt.Sprintf("t-%016x", b&0x7f), Failure: core.LLMFailureHTTP, Model: "fuzz", PromptSHA256: ""})
 		case 38:
@@ -132,7 +144,28 @@ func fuzzEvents(data []byte) []core.Event {
 			}
 			evs = append(evs, core.WorldResult{RequestID: id, TaskHash: taskHash, OK: c&1 == 0, Code: code})
 		case 44:
-			evs = append(evs, core.PolicyDecision{ThinkID: fmt.Sprintf("t-%016x", b&0x7f), Proposal: core.LLMRecommendationSelf, Action: core.LLMRecommendationSelf, Applied: b&1 == 0, Reason: core.PolicyReasonOK})
+			d := core.PolicyDecision{ThinkID: fmt.Sprintf("t-%016x", b&0x7f), Proposal: core.LLMRecommendationSelf, Applied: b&1 == 0, Reason: core.PolicyReasonOK, Tick: uint64(a % 4)}
+			if d.Applied {
+				d.Action = core.LLMRecommendationSelf
+				d.Effect = "write-journal"
+			}
+			if c&1 == 1 {
+				d.PlanID = fmt.Sprintf("p-%016x", b&0x7f)
+				d.StepIndex = int(a % 4)
+			}
+			evs = append(evs, d)
+		case 45:
+			evs = append(evs, core.PlanSet{
+				ID:          fmt.Sprintf("p-%016x", b&0x7f),
+				ThinkID:     fmt.Sprintf("t-%016x", b&0x7f),
+				GoalID:      fmt.Sprintf("g-%d", a%8),
+				Steps:       []string{core.LLMRecommendationSelf, core.LLMRecommendationWait},
+				CreatedTick: uint64(1 + a%3),
+			})
+		case 46:
+			reasons := []string{core.PlanClearCompleted, core.PlanClearFailed, core.PlanClearStale,
+				core.PlanClearHalted, core.PlanClearGoalRetired, core.PlanClearSuperseded, "bogus"}
+			evs = append(evs, core.PlanCleared{ID: fmt.Sprintf("p-%016x", b&0x7f), Reason: reasons[int(a)%len(reasons)]})
 		}
 	}
 	return evs
@@ -194,6 +227,11 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 	if st.PendingNotice == "" && st.PendingSource != "" {
 		t.Fatalf("stale PendingSource %q without pending notice", st.PendingSource)
 	}
+	if st.PendingNotice != "" && st.PendingSource != "" {
+		if !core.IsWorldSource(st.PendingSource) || !core.ValidTaskHash(st.PendingNotice) {
+			t.Fatalf("invalid world pending notice: source=%q hash=%q", st.PendingSource, st.PendingNotice)
+		}
+	}
 	if st.World != nil && !core.ValidWorld(st.World) {
 		t.Fatalf("invalid world state: %+v", *st.World)
 	}
@@ -233,6 +271,9 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 		if l.PolicyConsumedID != "" && !core.ValidThinkID(l.PolicyConsumedID) {
 			t.Fatalf("invalid PolicyConsumedID %q", l.PolicyConsumedID)
 		}
+		if l.PolicyConsumedID != "" && l.LastThinkID == "" {
+			t.Fatalf("PolicyConsumedID %q without LastThinkID", l.PolicyConsumedID)
+		}
 		if l.LastPolicyProposal != "" && !core.ValidLLMRecommendation(l.LastPolicyProposal) {
 			t.Fatalf("invalid LastPolicyProposal %q", l.LastPolicyProposal)
 		}
@@ -242,9 +283,38 @@ func checkStateInvariants(t *testing.T, st core.State, cfg config.Config) {
 		if l.LastPolicyReason != "" && !core.ValidPolicyReason(l.LastPolicyReason) {
 			t.Fatalf("invalid LastPolicyReason %q", l.LastPolicyReason)
 		}
+		if !core.ValidEffectName(l.LastPolicyEffect) {
+			t.Fatalf("invalid LastPolicyEffect %q", l.LastPolicyEffect)
+		}
+		if len(l.LastPlan) > core.PlanMaxSteps {
+			t.Fatalf("LastPlan unbounded: %d", len(l.LastPlan))
+		}
+		for _, step := range l.LastPlan {
+			if !core.ValidPlanStep(step) {
+				t.Fatalf("invalid LastPlan step %q", step)
+			}
+		}
+		if l.LastGoalID != "" && !core.ValidOperatorID(l.LastGoalID) {
+			t.Fatalf("invalid LastGoalID %q", l.LastGoalID)
+		}
 	}
 	if st.Habitat != nil && !habitat.Valid(*st.Habitat) {
 		t.Fatalf("invalid habitat state: %+v", *st.Habitat)
+	}
+	if st.Plan != nil && !core.ValidPlan(st.Plan) {
+		t.Fatalf("invalid plan state: %+v", *st.Plan)
+	}
+	if st.Plan != nil && st.Plan.GoalID != "" {
+		found := false
+		for _, g := range st.Goals {
+			if g.ID == st.Plan.GoalID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("plan bound to missing goal %q: plan=%+v goals=%+v", st.Plan.GoalID, *st.Plan, st.Goals)
+		}
 	}
 }
 
@@ -387,6 +457,68 @@ func FuzzReducePolicyArbitraryStream(f *testing.F) {
 	})
 }
 
+// Property: the action loop + plan + goals stream keeps Plan/LLM invariants,
+// never emits a step decision for a non-current step, and replays
+// deterministically across batch boundaries.
+func FuzzReducePlanArbitraryStream(f *testing.F) {
+	// Genesis, GoalSet(g-1), ThinkRequested(t-...01), ThinkCompleted(plan self/wait, goal g-1), Tick, Tick.
+	f.Add([]byte{
+		0, 1, 2, 0,
+		16, 1, 1, 0,
+		35, 1, 1, 1,
+		36, 1, 1, 3,
+		1, 2, 2, 0,
+		1, 2, 2, 0,
+	})
+	// Plan halted mid-way, goal retired, PlanCleared, invalid plan step.
+	f.Add([]byte{0, 1, 2, 0, 16, 1, 1, 0, 36, 3, 1, 3, 1, 1, 2, 0, 1, 1, 2, 1, 12, 1, 1, 0, 13, 1, 1, 0, 17, 1, 1, 0})
+	f.Add([]byte{36, 5, 1, 3, 45, 1, 1, 0, 46, 1, 1, 4, 44, 1, 1, 0})
+	// PlanSet folded before any Tick must be an inert no-op (regression seed).
+	f.Add([]byte("#000$000\\000"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		cfg := config.Default()
+		cfg.LLMEnabled = true
+		cfg.LLMThinkEveryS = 10
+		cfg.LLMTimeoutMs = 1000
+		cfg.LLMActionLoop = true
+		cfg.HabitatEnabled = true
+		evs := fuzzEvents(data)
+		st1, emitted, _ := core.Reduce(cfg, core.NewState(), evs)
+		st2, _, _ := core.Reduce(cfg, core.NewState(), evs)
+		if !reflect.DeepEqual(st1, st2) {
+			t.Fatalf("plan reducer non-deterministic for %d events", len(evs))
+		}
+		checkStateInvariants(t, st1, cfg)
+		folded, _, _ := core.Reduce(cfg, st1, emitted)
+		checkStateInvariants(t, folded, cfg)
+		for _, ev := range emitted {
+			switch d := ev.(type) {
+			case core.PlanSet:
+				if !core.ValidPlanID(d.ID) || !core.ValidThinkID(d.ThinkID) || len(d.Steps) == 0 || len(d.Steps) > core.PlanMaxSteps {
+					t.Fatalf("invalid emitted PlanSet: %+v", d)
+				}
+				for _, step := range d.Steps {
+					if !core.ValidPlanStep(step) {
+						t.Fatalf("invalid emitted PlanSet step %q", step)
+					}
+				}
+			case core.PlanCleared:
+				if !core.ValidPlanID(d.ID) || !core.ValidPlanClearReason(d.Reason) {
+					t.Fatalf("invalid emitted PlanCleared: %+v", d)
+				}
+			case core.PolicyDecision:
+				if !core.ValidThinkID(d.ThinkID) || !core.ValidLLMRecommendation(d.Proposal) ||
+					!core.ValidPolicyAction(d.Action) || !core.ValidPolicyReason(d.Reason) || !core.ValidEffectName(d.Effect) {
+					t.Fatalf("invalid emitted PolicyDecision: %+v", d)
+				}
+				if d.PlanID != "" && (!core.ValidPlanID(d.PlanID) || d.StepIndex < 0) {
+					t.Fatalf("invalid step PolicyDecision: %+v", d)
+				}
+			}
+		}
+	})
+}
+
 // Decode must reject/handle arbitrary kind+payload without panicking.
 func FuzzDecodeArbitraryPayload(f *testing.F) {
 	f.Add("Tick", []byte(`{"ts":1,"dt":2}`))
@@ -395,7 +527,19 @@ func FuzzDecodeArbitraryPayload(f *testing.F) {
 	f.Add("Committed", []byte(`{"action":1,"target":"h","deadline_s":1}`))
 	f.Add("WorldResult", []byte(`{"request_id":"e-0123456789abcdef","task_hash":"`+strings.Repeat("a", 64)+`","ok":true,"code":"done"}`))
 	f.Add("HabitatAction", []byte(`{"action":255}`))
-	f.Add("PolicyDecision", []byte(`{"think_id":"t-0123456789abcdef","proposal":"self","action":"self","applied":true,"reason":"ok"}`))
+	f.Add("PolicyDecision", []byte(`{"think_id":"t-0123456789abcdef","proposal":"self","action":"self","applied":true,"reason":"ok","effect":"write-journal"}`))
+	f.Add("PolicyDecision", []byte(`{"think_id":"t-0123456789abcdef","proposal":"self","action":"self","applied":true,"reason":"ok","plan_id":"p-0123456789abcdef","step_index":1}`))
+	f.Add("PlanSet", []byte(`{"id":"p-0123456789abcdef","think_id":"t-0123456789abcdef","steps":["self","wait"]}`))
+	f.Add("PlanSet", []byte(`{"id":"p-0123456789abcdef","think_id":"t-0123456789abcdef","goal_id":"g-1","steps":["self"],"created_tick":2}`))
+	f.Add("PlanSet", []byte(`null`))
+	f.Add("PlanSet", []byte(`[]`))
+	f.Add("PlanSet", []byte(`{"id":"p-0123456789abcdef","think_id":"t-0123456789abcdef","steps":["self"],"extra":1}`))
+	f.Add("PlanCleared", []byte(`{"id":"p-0123456789abcdef","reason":"completed"}`))
+	f.Add("PlanCleared", []byte(`{"id":"p-0123456789abcdef","reason":"goal_retired","extra":1}`))
+	f.Add("ThinkCompleted", []byte(`{"id":"t-0123456789abcdef","recommendation":"self","confidence":0.5,"reason":"other","plan":["self"],"goal_id":"g-1"}`))
+	f.Add("PolicyDecision", []byte(`{"think_id":"t-0123456789abcdef","proposal":"self","action":"self","applied":true,"reason":"ok","effect":"write-journal","plan_id":"p-0123456789abcdef","step_index":0,"tick":2}`))
+	f.Add("PolicyDecision", []byte(`null`))
+	f.Add("WorldResult", []byte(`{"request_id":"e-0123456789abcdef","task_hash":"`+strings.Repeat("a", 64)+`","ok":true,"code":"done","extra":1}`))
 	f.Fuzz(func(t *testing.T, kind string, payload []byte) {
 		ev, err := core.Decode(kind, payload)
 		if err == nil && ev == nil {

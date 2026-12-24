@@ -46,17 +46,64 @@ func isLogOnlyKind(kind string) bool {
 }
 
 // validPolicyDecision checks a PolicyDecision record before it may fold into
-// LLMState: closed think id / proposal / action / reason, and consistent
-// applied flags. Invalid records are state no-ops.
+// LLMState/Plan: closed think id / proposal / action / reason / effect, valid
+// plan-step identity, and consistent applied flags. Invalid records are state
+// no-ops.
 func validPolicyDecision(e PolicyDecision) bool {
 	if !ValidThinkID(e.ThinkID) || !ValidLLMRecommendation(e.Proposal) ||
-		!ValidPolicyAction(e.Action) || !ValidPolicyReason(e.Reason) {
+		!ValidPolicyAction(e.Action) || !ValidPolicyReason(e.Reason) || !ValidEffectName(e.Effect) {
 		return false
 	}
-	if e.Applied {
-		return e.Reason == PolicyReasonOK && e.Action != "" && e.Action != LLMRecommendationAbstain
+	if e.PlanID != "" {
+		if !ValidPlanID(e.PlanID) || e.StepIndex < 0 || e.Action == PolicyActionPlan {
+			return false
+		}
 	}
-	return e.Action == ""
+	if e.Applied {
+		if e.Reason != PolicyReasonOK || e.Action == "" || e.Action == LLMRecommendationAbstain {
+			return false
+		}
+		if e.Action == PolicyActionPlan {
+			return e.Effect == "" && e.PlanID == ""
+		}
+		switch e.Action {
+		case LLMRecommendationSelf, LLMRecommendationJournal:
+			if e.Effect != "write-journal" {
+				return false
+			}
+		case LLMRecommendationReply:
+			if e.Effect != "write-message" {
+				return false
+			}
+		case LLMRecommendationWorldRequest:
+			if e.Effect != WorldEffectRequest {
+				return false
+			}
+		case LLMRecommendationNoticed:
+			if e.Effect != "write-journal" && e.Effect != "write-message" && e.Effect != WorldEffectRequest {
+				return false
+			}
+		default:
+			if e.Effect != "" {
+				return false
+			}
+		}
+		if e.PlanID != "" && e.Action != e.Proposal {
+			return false
+		}
+		return true
+	}
+	if e.Action != "" || e.Effect != "" || e.Reason == PolicyReasonOK {
+		return false
+	}
+	if e.PlanID != "" {
+		// A rejected plan step is a step-scoped decision; an adoption rejection
+		// never carries a plan id and cannot carry step_index-only fields.
+		if e.StepIndex < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // modeNext routes every Mode transition through the explicit ordered table in
@@ -93,6 +140,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		s.LLM = c.LLM
 		s.Habitat = c.Habitat
 		s.World = c.World
+		s.Plan = c.Plan
 		cloned = true
 	}
 	ensureLLM := func() *LLMState {
@@ -118,13 +166,31 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			emit(CommitmentBroken{Action: action, Target: target, Reason: reason})
 		}
 	}
+	// Batch-local plan view: emitted policy/plan records fold only after the
+	// input loop, so step advancement is mirrored here between Ticks in the same
+	// batch. localPlanSynced=false whenever a folded input event mutates s.Plan,
+	// forcing the next Tick to re-sync from authoritative state.
+	var localPlan *localPlanView
+	localPlanSynced := false
+	pendingPlanBody := (*planBodyRequest)(nil)
 	halt := func(reason string) {
 		resolveCommitment(reason)
 		if s.LLM != nil && s.LLM.Pending {
 			ensureClone()
 		}
-		if s.PendingSource == WorldSourceWorkspace && s.PendingNotice != "" && ValidTaskHash(s.PendingNotice) {
-			// An undelivered addressed workspace task is re-queued instead of
+		cleared := ""
+		if s.Plan != nil && ValidPlanID(s.Plan.ID) {
+			cleared = s.Plan.ID
+			emit(PlanCleared{ID: s.Plan.ID, Reason: PlanClearHalted})
+		}
+		if localPlan != nil && localPlan.id != cleared && ValidPlanID(localPlan.id) {
+			emit(PlanCleared{ID: localPlan.id, Reason: PlanClearHalted})
+		}
+		localPlan = nil
+		localPlanSynced = false
+		pendingPlanBody = nil
+		if WorldSourceEnabled(s.PendingSource, cfg) && s.PendingNotice != "" && ValidTaskHash(s.PendingNotice) {
+			// An undelivered addressed world task is re-queued instead of
 			// dropped when the organism halts before deliberating it.
 			ensureClone()
 			if s.World == nil {
@@ -135,6 +201,20 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		s.enterHalt()
 	}
 	supersedeCommitment := func() { resolveCommitment("superseded") }
+	// commitNotice selects a notice commitment. Re-selecting the notice that is
+	// already the active commitment is a no-op: replaying a log where Committed
+	// was folded before the Tick must not break and re-commit the same target.
+	// The slot itself is opened when the emitted Committed record folds, which
+	// keeps batch-only input folds and persisted-log replay identical (a real log
+	// always carries the Committed record between Tick groups, and the runner
+	// folds emitted records via Session.Preview before the next Tick).
+	commitNotice := func(target string) {
+		if s.CommitmentActive && s.CommitmentAction == ActionNoticed && s.CommitmentTarget == target {
+			return
+		}
+		supersedeCommitment()
+		emit(Committed{Action: ActionNoticed, Target: target, DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
+	}
 
 	// topItem selection: among this tick's perceived items that clear the notice
 	// threshold, the alert is the argmax novelty (tie -> oldest, i.e. first in
@@ -149,7 +229,12 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 	}
 	var noticed []noticeCandidate
 	promoteQueued := func() bool {
-		if s.Mode == ModeHalt || s.Dead || s.PendingNotice != "" || cfg.WorldAdapter != config.WorldAdapterWorkspace {
+		worldSource := WorldSourceForAdapter(cfg.WorldAdapter)
+		// An in-flight effect owns the commitment slot: promoting the next queued
+		// task now would supersede its commitment and let the in-flight completion
+		// resolve the wrong target. Queued tasks wait for the next Tick after the
+		// effect resolves.
+		if s.Mode == ModeHalt || s.Dead || s.PendingNotice != "" || s.ActiveEffectID != "" || worldSource == "" {
 			return false
 		}
 		if s.World == nil || len(s.World.Queued) == 0 {
@@ -161,16 +246,18 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		s.World.Queued = s.World.Queued[:len(s.World.Queued)-1]
 		s.PendingNotice = hash
 		s.PendingFrom = ""
-		s.PendingSource = WorldSourceWorkspace
+		s.PendingSource = worldSource
 		s.LastNoticed = hash
-		supersedeCommitment()
-		emit(Committed{Action: ActionNoticed, Target: hash, DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
+		commitNotice(hash)
 		return true
 	}
-	applyTopNotice := func() {
+	applyTopNotice := func(allowQueued bool) {
 		// Addressed workspace tasks get the notice slot first (oldest queued),
 		// so a pending notice or same-batch inbox item cannot silently drop them.
-		if promoteQueued() {
+		// Queued promotion is only allowed on a Tick (or a tick-less Perceived
+		// batch); the post-loop pass after a Tick must not promote a second
+		// queued task while the first task's commitment/effect is still pending.
+		if allowQueued && promoteQueued() {
 			for _, c := range noticed {
 				emit(NovelIgnored{Hash: c.hash, Salience: c.sal})
 			}
@@ -200,10 +287,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				emit(NovelIgnored{Hash: c.hash, Salience: c.sal})
 			}
 			// Voluntary commitment slot: selecting a notice commits to journaling it
-			// (awake-clock deadline; sleep does not count). The slot is folded when
-			// Committed is applied, and resolved by CommitmentKept/Broken.
-			supersedeCommitment()
-			emit(Committed{Action: ActionNoticed, Target: pick.hash, DeadlineS: s.AwakeSeconds + commitTimeoutSeconds(cfg)})
+			// (awake-clock deadline; sleep does not count). The slot is opened
+			// inline and by folding Committed, and resolved by CommitmentKept/Broken.
+			commitNotice(pick.hash)
 		} else {
 			// An earlier notice is still pending (e.g. preserved through sleep):
 			// keep it and make the losers visible instead of overwriting it.
@@ -215,9 +301,13 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 	}
 
 	lastTickIdx := -1
+	sawPerceived := false
 	for i, ev := range evs {
-		if _, ok := ev.(Tick); ok {
+		switch ev.(type) {
+		case Tick:
 			lastTickIdx = i
+		case Perceived:
+			sawPerceived = true
 		}
 	}
 	habitatDecisionIdx := -1
@@ -225,9 +315,9 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 	bodyDecisionRan := false
 	// policyConsumedLocal tracks a think id whose PolicyDecision was emitted
 	// earlier in this batch (folded only in the emitted pass), so multi-Tick
-	// batches cannot consume the same advice twice. LLMState policy counters are
-	// folded from the PolicyDecision event itself, keeping full-log replay
-	// independent of batch boundaries.
+	// batches cannot consume the same advice twice. LLMState policy counters
+	// and plan advancement are folded from logged records, keeping full-log
+	// replay independent of batch boundaries.
 	policyConsumedLocal := ""
 	insertEmitted := func(idx int, ev Event) {
 		if idx < 0 || idx > len(emitted) {
@@ -274,10 +364,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				s.LastPeer = from
 				s.LastPeerHash = e.Hash
 				s.recordPeerReceived(from, s.TickCount)
-			} else if e.Source == WorldSourceWorkspace {
-				// Workspace adapter task: addressed stimulus, untrusted content; only
-				// its hash identifies it.
-				source = WorldSourceWorkspace
+			} else if IsWorldSource(e.Source) && WorldSourceEnabled(e.Source, cfg) {
+				// World adapter task: addressed stimulus, untrusted content; only
+				// its hash identifies it. The source must match the configured
+				// adapter; a mismatched-source event is treated as ambient.
+				source = e.Source
 			}
 			if e.IsNovel {
 				ensureClone() // Seen/SeenOrder are mutated below based on seenBefore
@@ -329,15 +420,22 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// notice slot is free) rather than the ambient candidate list, so a
 				// pending notice or same-batch inbox item cannot drop them; queue
 				// overflow is still visible as NovelIgnored.
-				addressed := source == WorldSourceWorkspace && cfg.WorldAdapter == config.WorldAdapterWorkspace
-				if !seenBefore && addressed && ValidTaskHash(e.Hash) {
-					if s.World == nil {
-						s.World = &WorldState{}
-					}
-					if !s.enqueueWorkspaceTask(e.Hash, false) {
+				addressed := source != ""
+				if !seenBefore && addressed {
+					if ValidTaskHash(e.Hash) {
+						if s.World == nil {
+							s.World = &WorldState{}
+						}
+						if !s.enqueueWorkspaceTask(e.Hash, false) {
+							emit(NovelIgnored{Hash: e.Hash, Salience: sal})
+						}
+					} else {
+						// An addressed world task must carry a valid task hash;
+						// an invalid one is never noticed as a world task (its
+						// deliberation would emit an illegal world-request).
 						emit(NovelIgnored{Hash: e.Hash, Salience: sal})
 					}
-				} else if !seenBefore && (addressed || sal >= s.noticeThreshold(cfg)) {
+				} else if !seenBefore && sal >= s.noticeThreshold(cfg) {
 					noticed = append(noticed, noticeCandidate{hash: e.Hash, sal: sal, from: from, source: source})
 				} else {
 					emit(NovelIgnored{Hash: e.Hash, Salience: sal})
@@ -418,6 +516,19 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 							}
 							s.World.Pending = append(s.World.Pending, WorldPending{ID: e.ID, TaskHash: e.TaskHash})
 						}
+						// A submitted request answers its task: drop any still-queued
+						// copy of the same task hash (e.g. a forged/out-of-order
+						// EffectDone before the task was promoted) so pending and
+						// queued never duplicate and the task is not requested twice.
+						if len(s.World.Queued) > 0 {
+							kept := s.World.Queued[:0]
+							for _, q := range s.World.Queued {
+								if q != e.TaskHash {
+									kept = append(kept, q)
+								}
+							}
+							s.World.Queued = kept
+						}
 					}
 				} else if e.Type == "write-message" {
 					// Social reply succeeded: count sent interaction and peer reply; it
@@ -452,11 +563,11 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case WorldResult:
-			// Workspace result feedback: state-affecting ONLY when the adapter is
-			// enabled, the organism is live, the result fields are valid and they
-			// match an outstanding submitted request id+task hash. Anything else
-			// (forged, stale, duplicate, malformed) is a state no-op.
-			if cfg.WorldAdapter != config.WorldAdapterWorkspace || s.World == nil || s.Mode == ModeHalt || s.Dead {
+			// World adapter result feedback: state-affecting ONLY when a world
+			// adapter is configured, the organism is live, the result fields are
+			// valid and they match an outstanding submitted request id+task hash.
+			// Anything else (forged, stale, duplicate, malformed) is a state no-op.
+			if WorldSourceForAdapter(cfg.WorldAdapter) == "" || s.World == nil || s.Mode == ModeHalt || s.Dead {
 				break
 			}
 			if !ValidEffectID(e.RequestID) || !ValidTaskHash(e.TaskHash) || !ValidWorldResultCode(e.Code) {
@@ -537,7 +648,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			// attend to a fresh item instead of looping on an unreachable one.
 			if s.CommitmentActive && s.Mode == ModeAwake && s.AwakeSeconds >= s.CommitmentDeadlineS {
 				if s.CommitmentAction == ActionNoticed && s.PendingNotice == s.CommitmentTarget {
-					if s.PendingSource == WorldSourceWorkspace && ValidTaskHash(s.PendingNotice) {
+					if WorldSourceEnabled(s.PendingSource, cfg) && ValidTaskHash(s.PendingNotice) {
 						ensureClone()
 						if s.World == nil {
 							s.World = &WorldState{}
@@ -552,7 +663,7 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 			// Resolve topItem for any perceived items in this tick before deliberation.
-			applyTopNotice()
+			applyTopNotice(true)
 
 			meaningful := ActionIdle
 			didMeaningful := false
@@ -615,42 +726,171 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				// effect ("slow effect cannot wedge the tick": tick/sense/physiology
 				// continue, but no overlapping action is launched).
 				if s.ActiveEffectID == "" {
-					// Action-loop policy (ADR-059): apply unconsume advice once on
-					// this quiet awake tick. The PolicyDecision record is emitted
-					// before the action it governs so the log reads cause-then-effect.
+					// Action-loop policy/plan (ADR-059/060/061). Non-body actions
+					// are decided on each quiet awake Tick exactly as live (one
+					// Tick per batch), so full-log replay in one large batch
+					// reproduces live state; body actions defer to the batch's
+					// last-Tick habitat decision point (post-input state). The
+					// PolicyDecision record is emitted before the action it
+					// governs so the log reads cause-then-effect.
 					skipDeliberate := false
 					forceSelf := false
-					if adv, ok := s.policyAdviceFor(cfg, policyConsumedLocal); ok {
-						if IsBodyRecommendation(adv.proposal) && i != lastTickIdx {
-							// Body decisions happen only at the batch's last Tick.
-						} else {
-							dec, deferBody, skip := s.evaluatePolicy(cfg, adv, i == lastTickIdx)
-							switch {
-							case skip:
-								// forged/corrupt advice is inert
-							case deferBody:
-								policyBodyDeferred = true
-							default:
-								policyConsumedLocal = dec.ThinkID
-								emit(dec)
-								if dec.Applied {
-									switch dec.Action {
-									case PolicyActionWait:
+					if cfg.LLMEnabled && cfg.LLMActionLoop {
+						planHandled := false
+						if !localPlanSynced {
+							if s.Plan != nil && ValidPlan(s.Plan) {
+								localPlan = &localPlanView{
+									id:          s.Plan.ID,
+									thinkID:     s.Plan.ThinkID,
+									goalID:      s.Plan.GoalID,
+									steps:       cloneSlice(s.Plan.Steps),
+									next:        s.Plan.Next,
+									createdTick: s.Plan.CreatedTick,
+									updatedTick: s.Plan.UpdatedTick,
+								}
+							} else {
+								localPlan = nil
+								pendingPlanBody = nil
+							}
+							localPlanSynced = true
+						}
+						if localPlan != nil {
+							step := localPlan.steps[localPlan.next]
+							stepNotice := IsNoticeIntent(step)
+							ready := s.PendingNotice == "" || stepNotice
+							if ready {
+								if s.TickCount > localPlan.updatedTick && s.TickCount-localPlan.updatedTick > PlanMaxAgeTicks {
+									emit(PlanCleared{ID: localPlan.id, Reason: PlanClearStale})
+									if pendingPlanBody != nil && pendingPlanBody.planID == localPlan.id {
+										pendingPlanBody = nil
+									}
+									localPlan = nil
+								} else {
+									out := s.evaluatePlanStep(cfg, step)
+									dec := PolicyDecision{ThinkID: localPlan.thinkID, Proposal: step, PlanID: localPlan.id, StepIndex: localPlan.next, Tick: s.TickCount}
+									planHandled = true
+									if out.deferBody {
+										if pendingPlanBody == nil || pendingPlanBody.planID != localPlan.id || pendingPlanBody.index != localPlan.next {
+											pendingPlanBody = &planBodyRequest{planID: localPlan.id, thinkID: localPlan.thinkID, step: step, index: localPlan.next, tick: s.TickCount}
+										}
 										skipDeliberate = true
-									case LLMRecommendationRest:
-										// Voluntary rest uses the same transition fields
-										// and Slept record as energy-driven sleep, via
-										// the explicit machine table.
-										s.Mode = modeNext(s.Mode, machine.TrigRest)
-										s.AsleepSeconds = 0
-										s.SleepCount++
-										s.NextDreamS = cfg.DreamEveryS
-										s.LastAction = ActionSleep
-										meaningful = ActionSleep
-										didMeaningful = true
-										emit(Slept{Energy: s.Energy.Deficit})
-									case LLMRecommendationSelf:
-										forceSelf = true
+									} else if out.applied {
+										dec.Applied = true
+										dec.Action = step
+										dec.Reason = PolicyReasonOK
+										dec.Effect = out.effect
+										emit(dec)
+										if pendingPlanBody != nil && pendingPlanBody.planID == localPlan.id && pendingPlanBody.index == localPlan.next {
+											pendingPlanBody = nil
+										}
+										localPlan.next++
+										localPlan.updatedTick = s.TickCount
+										if localPlan.next >= len(localPlan.steps) {
+											localPlan = nil
+										}
+										switch {
+										case IsNoticeIntent(step):
+											req, hash, _, ok := s.takeNoticeEffect(cfg, e.Ts, step)
+											if ok {
+												effects = append(effects, *req)
+												emit(*req)
+												commitNotice(hash)
+												s.LastAction = ActionNoticed
+												meaningful = ActionNoticed
+												didMeaningful = true
+											}
+										case step == LLMRecommendationSelf:
+											forceSelf = true
+										case step == LLMRecommendationRest:
+											s.Mode = modeNext(s.Mode, machine.TrigRest)
+											s.AsleepSeconds = 0
+											s.SleepCount++
+											s.NextDreamS = cfg.DreamEveryS
+											s.LastAction = ActionSleep
+											meaningful = ActionSleep
+											didMeaningful = true
+											emit(Slept{Energy: s.Energy.Deficit})
+										case step == PolicyActionWait:
+											skipDeliberate = true
+										}
+									} else {
+										dec.Reason = out.reason
+										emit(dec)
+										if pendingPlanBody != nil && pendingPlanBody.planID == localPlan.id && pendingPlanBody.index == localPlan.next {
+											pendingPlanBody = nil
+										}
+										localPlan = nil
+									}
+								}
+							}
+						}
+						if !planHandled {
+							if adv, ok := s.policyAdviceFor(cfg, policyConsumedLocal); ok {
+								switch {
+								case localPlan != nil:
+									// A plan is already active (including paused on a
+									// pending notice): consume new advice without
+									// replacing it; deterministic policy may still
+									// notice the pending item.
+									dec := PolicyDecision{ThinkID: adv.id, Proposal: adv.proposal, Reason: PolicyReasonPlanActive}
+									policyConsumedLocal = dec.ThinkID
+									emit(dec)
+								case len(adv.plan) > 0:
+									dec, planSet, applied := s.evaluatePlanAdoption(cfg, adv, e.Ts)
+									policyConsumedLocal = dec.ThinkID
+									emit(dec)
+									if applied && planSet != nil {
+										planSet.CreatedTick = s.TickCount
+										emit(*planSet)
+										localPlan = &localPlanView{
+											id:          planSet.ID,
+											thinkID:     planSet.ThinkID,
+											goalID:      planSet.GoalID,
+											steps:       cloneSlice(planSet.Steps),
+											next:        0,
+											createdTick: s.TickCount,
+											updatedTick: s.TickCount,
+										}
+										skipDeliberate = true
+									}
+								default:
+									dec, deferBody, skip := s.evaluatePolicy(cfg, adv)
+									switch {
+									case skip:
+										// forged/corrupt advice is inert
+									case deferBody:
+										policyBodyDeferred = true
+										skipDeliberate = true
+									default:
+										policyConsumedLocal = dec.ThinkID
+										emit(dec)
+										if dec.Applied {
+											switch {
+											case IsNoticeIntent(dec.Action):
+												req, hash, _, ok := s.takeNoticeEffect(cfg, e.Ts, dec.Action)
+												if ok {
+													effects = append(effects, *req)
+													emit(*req)
+													commitNotice(hash)
+													s.LastAction = ActionNoticed
+													meaningful = ActionNoticed
+													didMeaningful = true
+												}
+											case dec.Action == PolicyActionWait:
+												skipDeliberate = true
+											case dec.Action == LLMRecommendationRest:
+												s.Mode = modeNext(s.Mode, machine.TrigRest)
+												s.AsleepSeconds = 0
+												s.SleepCount++
+												s.NextDreamS = cfg.DreamEveryS
+												s.LastAction = ActionSleep
+												meaningful = ActionSleep
+												didMeaningful = true
+												emit(Slept{Energy: s.Energy.Deficit})
+											case dec.Action == LLMRecommendationSelf:
+												forceSelf = true
+											}
+										}
 									}
 								}
 							}
@@ -820,6 +1060,25 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 					s.Goals = append(s.Goals[:i], s.Goals[i+1:]...)
 					break
 				}
+			}
+			clearedGoalPlan := ""
+			if s.Plan != nil && s.Plan.GoalID == e.ID {
+				planID := s.Plan.ID
+				clearedGoalPlan = planID
+				ensureClone()
+				s.Plan = nil
+				localPlanSynced = false
+				emit(PlanCleared{ID: planID, Reason: PlanClearGoalRetired})
+			}
+			if localPlan != nil && localPlan.goalID == e.ID {
+				if localPlan.id != clearedGoalPlan {
+					emit(PlanCleared{ID: localPlan.id, Reason: PlanClearGoalRetired})
+				}
+				if pendingPlanBody != nil && pendingPlanBody.planID == localPlan.id {
+					pendingPlanBody = nil
+				}
+				localPlan = nil
+				localPlanSynced = false
 			}
 
 		case Remembered:
@@ -1015,6 +1274,8 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 				llm.LastRequestTick = reqTick
 				llm.LastResultTick = s.TickCount
 				llm.LastThinkID = e.ID
+				llm.LastPlan = cloneSlice(e.Plan)
+				llm.LastGoalID = e.GoalID
 			} else {
 				llm.Ignored++
 			}
@@ -1035,14 +1296,59 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			}
 
 		case PolicyDecision:
-			// A PolicyDecision is the authoritative fold of one policy outcome:
-			// it consumes the matching last think id and updates the bounded
-			// policy counters. Invalid fields, a non-current think id, or a
-			// duplicate decision for the same id are state no-ops.
-			if !validPolicyDecision(e) {
+			// Authoritative fold of one policy outcome. Regular decisions consume
+			// the matching last think id once; plan-step decisions (PlanID set)
+			// validate against the active plan and advance or clear it, so
+			// full-log replay is independent of batch boundaries. Invalid fields,
+			// foreign ids/steps, or duplicate decisions are state no-ops.
+			if !validPolicyDecision(e) || s.LLM == nil {
 				break
 			}
-			if s.LLM == nil || s.LLM.LastThinkID != e.ThinkID || s.LLM.PolicyConsumedID == e.ThinkID {
+			if e.PlanID != "" {
+				if s.Plan == nil || !ValidPlan(s.Plan) || s.Plan.ID != e.PlanID || s.Plan.Next != e.StepIndex ||
+					s.Plan.ThinkID != e.ThinkID || s.Plan.Steps[s.Plan.Next] != e.Proposal {
+					break
+				}
+				ensureClone()
+				llm := s.LLM
+				// Never rewind consumption past a newer think consumed while the
+				// plan was paused (e.g. a plan_active rejection); only claim the
+				// plan's own think when nothing newer is already consumed.
+				if llm.PolicyConsumedID == "" || llm.PolicyConsumedID == s.Plan.ThinkID {
+					llm.PolicyConsumedID = s.Plan.ThinkID
+				}
+				llm.LastPolicyProposal = e.Proposal
+				llm.LastPolicyAction = e.Action
+				llm.LastPolicyReason = e.Reason
+				llm.LastPolicyEffect = e.Effect
+				if e.Applied {
+					llm.PolicyApplied++
+					s.Plan.Next++
+					// Use the emitting Tick's stamp when present; records without a
+					// stamp leave UpdatedTick unchanged so fold-time TickCount (which
+					// depends on batch boundaries) never shifts plan staleness.
+					upd := e.Tick
+					if upd == 0 {
+						upd = s.Plan.UpdatedTick
+					}
+					if upd < s.Plan.CreatedTick {
+						upd = s.Plan.CreatedTick
+					}
+					if upd < s.Plan.UpdatedTick {
+						upd = s.Plan.UpdatedTick
+					}
+					s.Plan.UpdatedTick = upd
+					if s.Plan.Next >= len(s.Plan.Steps) {
+						s.Plan = nil
+					}
+				} else {
+					llm.PolicyRejected++
+					s.Plan = nil
+				}
+				localPlanSynced = false
+				break
+			}
+			if s.LLM.LastThinkID != e.ThinkID || s.LLM.PolicyConsumedID == e.ThinkID {
 				break
 			}
 			llm := ensureLLM()
@@ -1050,10 +1356,97 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			llm.LastPolicyProposal = e.Proposal
 			llm.LastPolicyAction = e.Action
 			llm.LastPolicyReason = e.Reason
+			llm.LastPolicyEffect = e.Effect
 			if e.Applied {
 				llm.PolicyApplied++
 			} else {
 				llm.PolicyRejected++
+			}
+
+		case PlanSet:
+			// Adopt a bounded plan corresponding to the current accepted think
+			// result when no plan is already active. Invalid/foreign records are
+			// state no-ops.
+			if !ValidPlanID(e.ID) || !ValidThinkID(e.ThinkID) ||
+				(e.GoalID != "" && !ValidOperatorID(e.GoalID)) {
+				break
+			}
+			if len(e.Steps) == 0 || len(e.Steps) > PlanMaxSteps {
+				break
+			}
+			validSteps := true
+			for _, step := range e.Steps {
+				if !ValidPlanStep(step) {
+					validSteps = false
+					break
+				}
+			}
+			if !validSteps || s.LLM == nil || s.LLM.LastThinkID != e.ThinkID || s.Plan != nil || s.TickCount == 0 {
+				// Plans are adopted by a policy Tick (TickCount >= 1); a PlanSet
+				// folded before any Tick is out-of-order/forged and ignored.
+				break
+			}
+			// Adopt only when the applied plan-adoption decision for this think
+			// has folded and the payload matches the accepted completion: a
+			// forged PlanSet cannot install arbitrary steps/goal under a real
+			// think id.
+			if s.LLM.PolicyConsumedID != e.ThinkID || s.LLM.LastPolicyAction != PolicyActionPlan ||
+				s.LLM.LastPolicyReason != PolicyReasonOK || e.GoalID != s.LLM.LastGoalID ||
+				!equalPlanSteps(e.Steps, s.LLM.LastPlan) {
+				break
+			}
+			if e.GoalID != "" {
+				goalFound := false
+				for _, g := range s.Goals {
+					if g.ID == e.GoalID {
+						goalFound = true
+						break
+					}
+				}
+				if !goalFound {
+					// The bound goal was retired (e.g. in this same batch) or never
+					// existed; a plan must not outlive its goal.
+					break
+				}
+			}
+			// A plan cannot be adopted by an organism that halted or died in the
+			// same batch (the emitted PlanSet is logged after the halt and must
+			// not resurrect a plan on Resume).
+			if s.Mode == ModeHalt || s.Dead {
+				break
+			}
+			if e.CreatedTick == 0 || e.CreatedTick > s.TickCount {
+				// Adopting ticks stamp CreatedTick; a stamp in the future or absent
+				// is forged/out-of-order.
+				break
+			}
+			ensureClone()
+			s.Plan = &Plan{
+				ID:          e.ID,
+				ThinkID:     e.ThinkID,
+				GoalID:      e.GoalID,
+				Steps:       cloneSlice(e.Steps),
+				Next:        0,
+				CreatedTick: e.CreatedTick,
+				UpdatedTick: e.CreatedTick,
+			}
+			localPlanSynced = false
+
+		case PlanCleared:
+			if !ValidPlanID(e.ID) || !ValidPlanClearReason(e.Reason) {
+				break
+			}
+			if s.Plan != nil && s.Plan.ID == e.ID {
+				ensureClone()
+				s.Plan = nil
+				localPlanSynced = false
+			}
+			if localPlan != nil && localPlan.id == e.ID {
+				if pendingPlanBody != nil && pendingPlanBody.planID == e.ID {
+					pendingPlanBody = nil
+				}
+				localPlan = nil
+				localPlanSynced = false
 			}
 
 		case ThinkTimedOut:
@@ -1078,9 +1471,18 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 			s.advanceStage(ev.Kind())
 		}
 	}
-	// A batch that ends without a Tick (e.g. a lone Perceived event) still
-	// resolves its topItem candidate immediately.
-	applyTopNotice()
+	// A batch that ends without a Tick but carries a Perceived event (e.g. a
+	// lone Perceived event) still resolves its topItem candidate immediately.
+	// A batch WITH a Tick already resolved ambient candidates at the Tick, so
+	// this pass only surfaces any candidates left unresolved by a skipped Tick
+	// (e.g. a halted batch) as NovelIgnored and never promotes a second queued
+	// task (that would emit an orphan Committed the single-slot fold drops and
+	// mismatch PendingNotice against the in-flight commitment). An emitted-only
+	// fold (Session.Preview's second Reduce over emitted records) has neither a
+	// Tick nor a Perceived event and must not start new notices either;
+	// remaining queued tasks are promoted by the next Tick's normal path after
+	// the effect completes.
+	applyTopNotice(lastTickIdx < 0 && sawPerceived)
 	// Decide the last Tick's single body action from the batch's final post-input
 	// state so input HabitatAction records processed after that Tick are respected.
 	// A deferred body-action policy proposal is applied or rejected here against
@@ -1090,7 +1492,28 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		cfg.HabitatEnabled && s.Habitat != nil && habitat.Valid(*s.Habitat) {
 		bodyDecisionRan = true
 		action := habitat.ActionIdle
-		if policyBodyDeferred {
+		if pendingPlanBody != nil {
+			// Only apply the deferred step while its plan is still active (a
+			// GoalRetired/Halt/clear in the same batch must not let the stale body
+			// decision execute after the plan is gone).
+			planMatches := (s.Plan != nil && s.Plan.ID == pendingPlanBody.planID) ||
+				(localPlan != nil && localPlan.id == pendingPlanBody.planID)
+			if planMatches {
+				dec := PolicyDecision{ThinkID: pendingPlanBody.thinkID, Proposal: pendingPlanBody.step, PlanID: pendingPlanBody.planID, StepIndex: pendingPlanBody.index, Tick: pendingPlanBody.tick}
+				if ha, aok := bodyActionFor(pendingPlanBody.step); aok && legalBodyAction(*s.Habitat, pendingPlanBody.step) {
+					action = ha
+					dec.Applied = true
+					dec.Action = pendingPlanBody.step
+					dec.Reason = PolicyReasonOK
+				} else {
+					dec.Reason = PolicyReasonIllegalAction
+				}
+				insertEmitted(habitatDecisionIdx, dec)
+				habitatDecisionIdx++
+			}
+			pendingPlanBody = nil
+		}
+		if action == habitat.ActionIdle && policyBodyDeferred {
 			if adv, ok := s.policyAdviceFor(cfg, policyConsumedLocal); ok && IsBodyRecommendation(adv.proposal) {
 				dec := PolicyDecision{ThinkID: adv.id, Proposal: adv.proposal}
 				proposed := habitat.ActionIdle
@@ -1114,6 +1537,21 @@ func Reduce(cfg config.Config, st State, evs []Event) (State, []Event, []EffectR
 		if action != habitat.ActionIdle {
 			insertEmitted(habitatDecisionIdx, HabitatAction{Action: action})
 		}
+	}
+	if pendingPlanBody != nil && !bodyDecisionRan {
+		// The deferred plan body step could not reach the habitat decision point
+		// (e.g. the organism halted/dead, an effect became active, or the habitat
+		// was broken in this batch). Consume it visibly so the plan clears.
+		planMatches := (s.Plan != nil && s.Plan.ID == pendingPlanBody.planID) ||
+			(localPlan != nil && localPlan.id == pendingPlanBody.planID)
+		if planMatches {
+			reason := PolicyReasonIllegalAction
+			if s.Mode != ModeAwake || s.Dead || s.ActiveEffectID != "" {
+				reason = PolicyReasonBusy
+			}
+			emit(PolicyDecision{ThinkID: pendingPlanBody.thinkID, Proposal: pendingPlanBody.step, PlanID: pendingPlanBody.planID, StepIndex: pendingPlanBody.index, Tick: pendingPlanBody.tick, Reason: reason})
+		}
+		pendingPlanBody = nil
 	}
 	if policyBodyDeferred && !bodyDecisionRan {
 		// The deferred body proposal could not reach the habitat decision point
@@ -1225,10 +1663,12 @@ func (s *State) enterHalt() {
 		s.LLM.PendingTick = 0
 		s.LLM.DeadlineMs = 0
 	}
-	// A halted organism abandons any undelivered notice; Resume must start clean.
+	// A halted organism abandons any undelivered notice and any active plan;
+	// Resume must start clean.
 	s.PendingNotice = ""
 	s.PendingFrom = ""
 	s.PendingSource = ""
+	s.Plan = nil
 }
 
 func (s *State) observePrediction(actual Action, did bool, nowMs int64, cfg config.Config) []Event {
@@ -1279,11 +1719,11 @@ func (s *State) deliberate(cfg config.Config, nowMs int64) (Action, *EffectReque
 		s.PendingFrom = ""
 		s.PendingSource = ""
 		s.LastNovelTsMs = nowMs
-		if source == WorldSourceWorkspace && cfg.WorldAdapter == config.WorldAdapterWorkspace {
-			// Addressed workspace task: emit the closed world-request effect for
-			// the adapter's confined request channel. The task envelope itself is
-			// untrusted; only its content hash identifies it.
-			return ActionNoticed, &EffectRequested{ID: s.effectID(nowMs, "world:"+hash), Type: WorldEffectRequest, KindName: "noticed", TaskHash: hash}
+		if WorldSourceEnabled(source, cfg) {
+			// Addressed world task: emit the closed world-request effect for the
+			// adapter's request channel. The task envelope itself is untrusted;
+			// only its content hash identifies it.
+			return ActionNoticed, &EffectRequested{ID: s.effectID(nowMs, "world:"+hash), Type: WorldEffectRequest, KindName: "noticed", TaskHash: hash, Delivery: WorldSourceDelivery(source)}
 		}
 		if from != "" {
 			return ActionNoticed, &EffectRequested{ID: s.effectID(nowMs, "reply:"+hash), Type: "write-message", KindName: "reply", To: from}
@@ -1398,6 +1838,12 @@ func (s *State) thinkID(nowMs int64, salt string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|think|%d|%d|%s", s.OrganismID, s.TickCount, nowMs, salt)
 	return fmt.Sprintf("t-%x", h.Sum(nil)[:8])
+}
+
+func (s *State) planID(nowMs int64, thinkID string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|plan|%d|%d|%s", s.OrganismID, s.TickCount, nowMs, thinkID)
+	return fmt.Sprintf("p-%x", h.Sum(nil)[:8])
 }
 
 // dreamRefs picks up to three memories for a dream episode: the most recent

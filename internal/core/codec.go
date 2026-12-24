@@ -133,6 +133,12 @@ func Decode(kind string, payload []byte) (Event, error) {
 	case "PolicyDecision":
 		var v PolicyDecision
 		return v, json.Unmarshal(payload, &v)
+	case "PlanSet":
+		var v PlanSet
+		return v, json.Unmarshal(payload, &v)
+	case "PlanCleared":
+		var v PlanCleared
+		return v, json.Unmarshal(payload, &v)
 	default:
 		return nil, &UnknownKindError{Kind: kind}
 	}

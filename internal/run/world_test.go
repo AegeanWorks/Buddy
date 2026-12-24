@@ -4,10 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -280,5 +284,183 @@ func TestRunnerWorkspaceBootRecoveryCarriesTaskHashIntoPending(t *testing.T) {
 	matched, _, _ := core.Reduce(h.cfg, st, []core.Event{core.WorldResult{RequestID: reqID, TaskHash: taskHash, OK: true, Code: "done"}})
 	if matched.World == nil || matched.World.Results != 1 || matched.World.OK != 1 || len(matched.World.Pending) != 0 {
 		t.Fatalf("result after boot recovery = %+v", matched.World)
+	}
+}
+
+func TestRunnerHTTPWorldObserveActFeedback(t *testing.T) {
+	var mu sync.Mutex
+	var postCount int
+	var gotID, gotKey, gotTaskHash, gotKind string
+	tasksBody := `{"schema":1,"tasks":[{"schema":1,"id":"task-1","ref":"r1"}]}`
+	resultsBody := `{"schema":1,"results":[]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks":
+			_, _ = io.WriteString(w, tasksBody)
+		case r.Method == http.MethodGet && r.URL.Path == "/results":
+			mu.Lock()
+			body := resultsBody
+			mu.Unlock()
+			_, _ = io.WriteString(w, body)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/requests/"):
+			raw, _ := io.ReadAll(r.Body)
+			var wire struct {
+				Kind     string `json:"kind"`
+				ID       string `json:"id"`
+				TaskHash string `json:"task_hash"`
+			}
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Errorf("request body JSON: %v", err)
+			}
+			mu.Lock()
+			postCount++
+			gotID, gotKey, gotTaskHash, gotKind = wire.ID, r.Header.Get("Idempotency-Key"), wire.TaskHash, wire.Kind
+			resultsBody = `{"schema":1,"results":[{"schema":1,"request_id":"` + wire.ID + `","task_hash":"` + wire.TaskHash + `","ok":true,"code":"done"}]}`
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("BUDDY_WORLD_HTTP_URL", srv.URL)
+	t.Setenv("BUDDY_WORLD_HTTP_TOKEN", "")
+
+	h := newHarness(t)
+	h.cfg.WorldAdapter = config.WorldAdapterHTTP
+	h.sess.Cfg = h.cfg
+	r := h.runner()
+
+	// Tick 1: the poll perceives the task, commits the notice and deliberates,
+	// so the runner plans an async world-request with the remote synthetic path
+	// and POSTs it off the tick loop. SettleAsync drains the completion.
+	if err := r.Tick(h.clk.Now()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	if err := r.SettleAsync(h.clk.Now()); err != nil {
+		t.Fatalf("settle async: %v", err)
+	}
+	mu.Lock()
+	count, id, key, thash, kind := postCount, gotID, gotKey, gotTaskHash, gotKind
+	mu.Unlock()
+	if count != 1 {
+		t.Fatalf("POST count = %d, want 1", count)
+	}
+	if !core.ValidEffectID(id) || key != id || kind != "http-request" || !core.ValidTaskHash(thash) {
+		t.Fatalf("POST seen id=%q key=%q kind=%q task_hash=%q", id, key, kind, thash)
+	}
+	ws := h.sess.St.World
+	if ws == nil || ws.Submitted != 1 || len(ws.Pending) != 1 || ws.Pending[0] != (core.WorldPending{ID: id, TaskHash: thash}) {
+		t.Fatalf("world state after request = %+v", ws)
+	}
+	if h.sess.St.ActiveEffectID != "" {
+		t.Fatalf("async effect still active: %q", h.sess.St.ActiveEffectID)
+	}
+	// Next tick: poll folds the matched result into World state.
+	h.clk.Advance(500 * time.Millisecond)
+	if err := r.Tick(h.clk.Now()); err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	if err := r.SettleAsync(h.clk.Now()); err != nil {
+		t.Fatalf("settle async 2: %v", err)
+	}
+	ws = h.sess.St.World
+	if ws == nil || ws.Results != 1 || ws.OK != 1 || ws.Failed != 0 || ws.LastResultCode != "done" || len(ws.Pending) != 0 {
+		t.Fatalf("world state after result = %+v", ws)
+	}
+	// Full-log replay equals live state; planned path is synthetic/secret-free.
+	recs, err := store.ReadAllSequenced(filepath.Join(h.root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPerceived, sawRequested, sawPlanned, sawStarted, sawDone, sawResult := false, false, false, false, false, false
+	evs := make([]core.Event, 0, len(recs))
+	for _, rec := range recs {
+		evs = append(evs, rec.Event)
+		switch ev := rec.Event.(type) {
+		case core.Perceived:
+			if ev.Source == core.WorldSourceHTTP && ev.Hash == thash {
+				sawPerceived = true
+			}
+		case core.EffectRequested:
+			if ev.Type == core.WorldEffectRequest && ev.ID == id && ev.Delivery == core.DeliveryAsync && ev.TaskHash == thash {
+				sawRequested = true
+			}
+		case core.EffectPlanned:
+			if ev.Type == core.WorldEffectRequest && ev.ID == id && ev.Path == "remote:http/"+id && ev.TaskHash == thash {
+				sawPlanned = true
+			}
+		case core.EffectStarted:
+			if ev.ID == id {
+				sawStarted = true
+			}
+		case core.EffectDone:
+			if ev.ID == id && ev.OK && ev.Type == core.WorldEffectRequest && ev.TaskHash == thash {
+				sawDone = true
+			}
+		case core.WorldResult:
+			if ev.RequestID == id && ev.TaskHash == thash && ev.OK && ev.Code == "done" {
+				sawResult = true
+			}
+		}
+	}
+	if !sawPerceived || !sawRequested || !sawPlanned || !sawStarted || !sawDone || !sawResult {
+		t.Fatalf("http log chain missing: perceived=%v requested=%v planned=%v started=%v done=%v result=%v",
+			sawPerceived, sawRequested, sawPlanned, sawStarted, sawDone, sawResult)
+	}
+	replayed, _, _ := core.Reduce(h.cfg, core.NewState(), evs)
+	if !reflect.DeepEqual(replayed, h.sess.St) {
+		t.Fatalf("http replay diverged from live state:\nreplay=%+v\nlive=%+v", replayed.World, h.sess.St.World)
+	}
+}
+
+func TestRunnerHTTPWorldFailureHaltsWithoutRetry(t *testing.T) {
+	var mu sync.Mutex
+	var postCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks":
+			_, _ = io.WriteString(w, `{"schema":1,"tasks":[{"schema":1,"id":"task-fail"}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/results":
+			_, _ = io.WriteString(w, `{"schema":1,"results":[]}`)
+		case r.Method == http.MethodPost:
+			mu.Lock()
+			postCount++
+			mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("BUDDY_WORLD_HTTP_URL", srv.URL)
+	t.Setenv("BUDDY_WORLD_HTTP_TOKEN", "")
+
+	h := newHarness(t)
+	h.cfg.WorldAdapter = config.WorldAdapterHTTP
+	h.sess.Cfg = h.cfg
+	r := h.runner()
+	if err := r.Tick(h.clk.Now()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	h.clk.Advance(500 * time.Millisecond)
+	if err := r.Tick(h.clk.Now()); err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	err := r.SettleAsync(h.clk.Now())
+	if err == nil || !strings.Contains(err.Error(), "halted") || !strings.Contains(err.Error(), "http-status-500") {
+		t.Fatalf("settle failure = %v, want halt with http-status-500", err)
+	}
+	if h.sess.St.Mode != core.ModeHalt || h.sess.St.ActiveEffectID != "" {
+		t.Fatalf("state after failed http effect: mode=%v active=%q", h.sess.St.Mode, h.sess.St.ActiveEffectID)
+	}
+	mu.Lock()
+	count := postCount
+	mu.Unlock()
+	if count != 1 {
+		t.Fatalf("failed http POST retried: count=%d, want 1", count)
+	}
+	if h.sess.St.World != nil && len(h.sess.St.World.Pending) != 0 {
+		t.Fatalf("failed request left pending entries: %+v", h.sess.St.World)
 	}
 }

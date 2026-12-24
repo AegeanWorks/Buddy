@@ -74,13 +74,16 @@ type promptDocument struct {
 	Goals                  []promptGoal   `json:"goals,omitempty"`
 	Memories               []promptMemory `json:"memories,omitempty"`
 
-	// Action-loop (schema 2) fields. Trailing and omitempty so advisory v1
+	// Action-loop (schema 3) fields. Trailing and omitempty so advisory v1
 	// prompts stay byte-identical (golden digest stable).
 	AllowedActions    []string       `json:"allowed_actions,omitempty"`
 	PendingNoticeKind string         `json:"pending_notice_kind,omitempty"`
 	IdleWindowElapsed *bool          `json:"idle_window_elapsed,omitempty"`
 	Habitat           *promptHabitat `json:"habitat,omitempty"`
 	World             *promptWorld   `json:"world,omitempty"`
+	PlanActive        bool           `json:"plan_active,omitempty"`
+	PlanGoalID        string         `json:"plan_goal_id,omitempty"`
+	PlanRemaining     []string       `json:"plan_remaining_steps,omitempty"`
 }
 
 func allowedRecommendations() []string {
@@ -95,7 +98,8 @@ func allowedRecommendations() []string {
 
 func actionLoopRecommendations() []string {
 	return append(allowedRecommendations(),
-		core.LLMRecommendationMove, core.LLMRecommendationForage, core.LLMRecommendationEat)
+		core.LLMRecommendationMove, core.LLMRecommendationForage, core.LLMRecommendationEat,
+		core.LLMRecommendationJournal, core.LLMRecommendationReply, core.LLMRecommendationWorldRequest)
 }
 
 func allowedReasons() []string {
@@ -121,17 +125,31 @@ func actionLoopReasons() []string {
 }
 
 // allowedActionsFor advertises the closed actions that can currently take
-// effect on this organism: body actions only when the habitat is enabled.
-func allowedActionsFor(cfg config.Config) []string {
+// effect on this organism from the folded state: notice intents only when a
+// compatible notice is pending, self only without a pending notice, body
+// actions only with habitat enabled, and "plan" only when no plan is active.
+func allowedActionsFor(st core.State, cfg config.Config) []string {
 	out := []string{
-		core.LLMRecommendationNoticed,
-		core.LLMRecommendationSelf,
 		core.LLMRecommendationRest,
 		core.PolicyActionWait,
 		core.LLMRecommendationAbstain,
 	}
+	if st.PendingNotice != "" {
+		out = append(out, core.LLMRecommendationNoticed, core.LLMRecommendationJournal)
+		if st.PendingFrom != "" && core.ValidPeerID(st.PendingFrom) {
+			out = append(out, core.LLMRecommendationReply)
+		}
+		if core.IsWorldSource(st.PendingSource) && core.WorldSourceEnabled(st.PendingSource, cfg) && core.ValidTaskHash(st.PendingNotice) {
+			out = append(out, core.LLMRecommendationWorldRequest)
+		}
+	} else {
+		out = append(out, core.LLMRecommendationSelf)
+	}
 	if cfg.HabitatEnabled {
 		out = append(out, core.LLMRecommendationMove, core.LLMRecommendationForage, core.LLMRecommendationEat)
+	}
+	if st.Plan == nil || !core.ValidPlan(st.Plan) {
+		out = append(out, core.PolicyActionPlan)
 	}
 	return out
 }
@@ -140,8 +158,8 @@ func pendingNoticeKind(st core.State) string {
 	if st.PendingNotice == "" {
 		return "none"
 	}
-	if st.PendingSource == core.WorldSourceWorkspace {
-		return "workspace"
+	if core.IsWorldSource(st.PendingSource) {
+		return st.PendingSource
 	}
 	if st.PendingFrom != "" {
 		return "social"
@@ -258,10 +276,11 @@ func BuildPrompt(st core.State) ([]byte, error) {
 }
 
 // BuildPromptFor returns the prompt for the configured think mode: advisory
-// schema 1 (byte-identical to BuildPrompt) or action-loop schema 2 when
+// schema 1 (byte-identical to BuildPrompt) or action-loop schema 3 when
 // cfg.LLMEnabled && cfg.LLMActionLoop. The action-loop prompt adds only closed
-// feature-derived actions and safe summaries (pending-notice kind, idle-window
-// flag, validated habitat/world counters); raw untrusted content never appears.
+// feature-derived actions/plan fields and safe summaries (pending-notice kind,
+// idle-window flag, validated habitat/world counters); raw untrusted content
+// never appears.
 func BuildPromptFor(st core.State, cfg config.Config) ([]byte, error) {
 	if !cfg.LLMEnabled || !cfg.LLMActionLoop {
 		return BuildPrompt(st)
@@ -270,10 +289,15 @@ func BuildPromptFor(st core.State, cfg config.Config) ([]byte, error) {
 	doc.SchemaVersion = ActionLoopPromptVersion
 	doc.AllowedRecommendations = actionLoopRecommendations()
 	doc.AllowedReasons = actionLoopReasons()
-	doc.AllowedActions = allowedActionsFor(cfg)
+	doc.AllowedActions = allowedActionsFor(st, cfg)
 	doc.PendingNoticeKind = pendingNoticeKind(st)
 	idleElapsed := st.IdleSeconds >= core.IdleWindowFor(cfg, st)
 	doc.IdleWindowElapsed = &idleElapsed
+	if st.Plan != nil && core.ValidPlan(st.Plan) {
+		doc.PlanActive = true
+		doc.PlanGoalID = cleanPromptText(st.Plan.GoalID, core.OperatorIDMaxLen)
+		doc.PlanRemaining = append([]string(nil), st.Plan.Steps[st.Plan.Next:]...)
+	}
 	if cfg.HabitatEnabled && st.Habitat != nil && habitat.Valid(*st.Habitat) {
 		h := st.Habitat
 		doc.Habitat = &promptHabitat{

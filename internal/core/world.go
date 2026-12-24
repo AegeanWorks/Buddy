@@ -1,12 +1,20 @@
 package core
 
-import "strings"
+import (
+	"strings"
+
+	"buddy/internal/config"
+)
 
 const (
 	// WorldSourceWorkspace marks Perceived events from the workspace adapter's
 	// inbox channel. Task envelopes are untrusted; only their content hash is
 	// logged as the stimulus identity.
 	WorldSourceWorkspace = "workspace"
+	// WorldSourceHTTP marks Perceived events from the HTTP world adapter's
+	// /tasks poll. Task envelopes are untrusted; only their canonical content
+	// hash is logged.
+	WorldSourceHTTP = "http"
 	// WorldEffectRequest is the closed effect type for a workspace request
 	// artifact written by the adapter's confined output channel.
 	WorldEffectRequest = "world-request"
@@ -40,14 +48,55 @@ type WorldState struct {
 	Queued []string `json:"queued,omitempty"`
 }
 
+// IsWorldSource reports whether source is an external world adapter task source.
+func IsWorldSource(source string) bool {
+	return source == WorldSourceWorkspace || source == WorldSourceHTTP
+}
+
+// WorldSourceForAdapter returns the Perceived source label for the configured
+// adapter name ("" when the adapter is not a world task source).
+func WorldSourceForAdapter(adapter string) string {
+	switch adapter {
+	case config.WorldAdapterWorkspace:
+		return WorldSourceWorkspace
+	case config.WorldAdapterHTTP:
+		return WorldSourceHTTP
+	default:
+		return ""
+	}
+}
+
+// WorldSourceEnabled reports whether a Perceived source belongs to the adapter
+// currently configured for the organism.
+func WorldSourceEnabled(source string, cfg config.Config) bool {
+	return source != "" && source == WorldSourceForAdapter(cfg.WorldAdapter)
+}
+
+// WorldSourceDelivery returns the delivery class for world-request effects from
+// source: HTTP requests are async (network I/O must not block a tick); workspace
+// requests stay inline trusted file artifacts.
+func WorldSourceDelivery(source string) DeliveryClass {
+	if source == WorldSourceHTTP {
+		return DeliveryAsync
+	}
+	return DeliveryInlineTrusted
+}
+
 // enqueueWorkspaceTask adds hash to State.World's bounded addressed-task queue
 // without duplicates. front re-queues a reclaimed pending notice, dropping the
 // newest entry if the queue is full; a normal append returns false when full so
 // callers can surface NovelIgnored instead of silently dropping the task.
+// A task hash already tracked in Pending (its request was submitted and awaits a
+// result) is never queued again: pending and queued must stay disjoint.
 // Callers must have cloned the state (and allocated World) before mutating.
 func (s *State) enqueueWorkspaceTask(hash string, front bool) bool {
 	if s.World == nil || !ValidTaskHash(hash) {
 		return false
+	}
+	for _, p := range s.World.Pending {
+		if p.TaskHash == hash {
+			return false
+		}
 	}
 	for _, q := range s.World.Queued {
 		if q == hash {

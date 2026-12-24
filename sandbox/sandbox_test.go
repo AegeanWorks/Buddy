@@ -9,6 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -892,7 +895,7 @@ func TestSandboxLLMActionLoopSteersClosedActions(t *testing.T) {
 	e := newSandboxEnv(t, cfg)
 	var sawV2 atomic.Bool
 	e.r.SetThinker(&fakeThinker{fn: func(_ context.Context, prompt []byte) think.Result {
-		if strings.Contains(string(prompt), `"schema_version":2`) && strings.Contains(string(prompt), `"allowed_actions"`) {
+		if strings.Contains(string(prompt), `"schema_version":3`) && strings.Contains(string(prompt), `"allowed_actions"`) {
 			sawV2.Store(true)
 		}
 		return think.Result{
@@ -938,4 +941,97 @@ func TestSandboxLLMActionLoopSteersClosedActions(t *testing.T) {
 	}
 	t.Logf("action loop: applied_move=%d policy_applied=%d policy_rejected=%d habitat_moves=%d prompt_v2=%v",
 		appliedMove, st.LLM.PolicyApplied, st.LLM.PolicyRejected, st.Habitat.Moves, sawV2.Load())
+}
+
+func TestSandboxHTTPWorldAdapterCLI(t *testing.T) {
+	var mu sync.Mutex
+	var postCount int
+	tasksBody := `{"schema":1,"tasks":[{"schema":1,"id":"http-task-1","ref":"r1"}]}`
+	resultsBody := `{"schema":1,"results":[]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks":
+			_, _ = io.WriteString(w, tasksBody)
+		case r.Method == http.MethodGet && r.URL.Path == "/results":
+			mu.Lock()
+			body := resultsBody
+			mu.Unlock()
+			_, _ = io.WriteString(w, body)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/requests/"):
+			raw, _ := io.ReadAll(r.Body)
+			var wire struct {
+				ID       string `json:"id"`
+				TaskHash string `json:"task_hash"`
+				Kind     string `json:"kind"`
+			}
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Errorf("http request body: %v", err)
+			}
+			if wire.Kind != "http-request" || !core.ValidEffectID(wire.ID) || !core.ValidTaskHash(wire.TaskHash) {
+				t.Errorf("bad http request body: %+v", wire)
+			}
+			if r.Header.Get("Idempotency-Key") != wire.ID {
+				t.Errorf("Idempotency-Key = %q, want %q", r.Header.Get("Idempotency-Key"), wire.ID)
+			}
+			mu.Lock()
+			postCount++
+			resultsBody = `{"schema":1,"results":[{"schema":1,"request_id":"` + wire.ID + `","task_hash":"` + wire.TaskHash + `","ok":true,"code":"done"}]}`
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("BUDDY_WORLD_HTTP_URL", srv.URL)
+
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	world := filepath.Join(root, "world")
+	mustCLI(t, root, 0, "init", "-dir", state, "-world", world, "-world-adapter", "http")
+	if _, err := os.Stat(filepath.Join(world, "workspace")); !os.IsNotExist(err) {
+		t.Fatalf("http init created workspace layout: %v", err)
+	}
+	// Live run: tick 1 senses the task and POSTs the request asynchronously;
+	// tick 2 drains the completion and polls the result; tick 3 is quiet.
+	runRes := runCLI(t, root, "run", "-dir", state, "-world", world, "-ticks", "3", "-interval", "80ms")
+	if runRes.code != 0 {
+		t.Fatalf("http world run exit=%d\nstdout:\n%s\nstderr:\n%s", runRes.code, runRes.stdout, runRes.stderr)
+	}
+	mu.Lock()
+	count := postCount
+	mu.Unlock()
+	if count != 1 {
+		t.Fatalf("http world POST count = %d, want 1\nstderr:\n%s", count, runRes.stderr)
+	}
+	status := mustCLI(t, root, 0, "status", "-dir", state, "-world", world)
+	if !strings.Contains(status.stdout, "world = adapter=http pending=0 queued=0 submitted=1 results=1 ok=1 failed=0 last_code=done") {
+		t.Fatalf("status missing folded http world state:\n%s", status.stdout)
+	}
+	self := mustCLI(t, root, 0, "self", "-dir", state, "-world", world)
+	if !strings.Contains(self.stdout, "world: adapter=http submitted=1 results=1 ok=1 failed=0 pending=0 queued=0 last_code=done") {
+		t.Fatalf("self missing http world summary:\n%s", self.stdout)
+	}
+	narr := mustCLI(t, root, 0, "narrative", "-dir", state, "-world", world)
+	if !strings.Contains(narr.stdout, "I sent 1 http request(s) to the outside world and received 1 result(s) (1 ok, 0 failed)") {
+		t.Fatalf("narrative missing http world claim:\n%s", narr.stdout)
+	}
+	cfg := config.Default()
+	cfg.WorldAdapter = config.WorldAdapterHTTP
+	recs, evs := readEvents(t, state)
+	st := reduceEvents(t, cfg, evs)
+	if st.World == nil || !core.ValidWorld(st.World) || st.World.Submitted != 1 || st.World.Results != 1 ||
+		st.World.OK != 1 || st.World.LastResultCode != "done" || len(st.World.Pending) != 0 {
+		t.Fatalf("replayed http world state = %+v (%d records)", st.World, len(recs))
+	}
+	sawRemotePlan := false
+	for _, ev := range evs {
+		if p, ok := ev.(core.EffectPlanned); ok && p.Type == core.WorldEffectRequest && strings.HasPrefix(p.Path, "remote:http/e-") {
+			sawRemotePlan = true
+		}
+	}
+	if !sawRemotePlan {
+		t.Fatal("log missing remote synthetic plan path")
+	}
+	t.Logf("http adapter: task -> async POST -> result done; replay valid; %d records", len(recs))
 }

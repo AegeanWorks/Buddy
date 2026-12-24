@@ -221,11 +221,14 @@ func usageErr() { fmt.Fprint(os.Stderr, usageText) }
 
 const usageText = `buddy <command> [flags]
 
-  init       create state dir, genesis, world dirs, seed notes (--force archives an existing log;
+  init       create state dir, genesis, world dirs, seed notes (--force archives an existing log and
+             adapter world state unless -keep-world;
              -llm enables advisory thinking with -llm-every-s, -llm-timeout-ms, -llm-allow-remote;
              -llm-action-loop lets model advice choose closed actions (requires -llm);
              -habitat enables the minimal deterministic two-place habitat world;
-             -world-adapter workspace enables the confined file-backed workspace world)
+             -world-adapter workspace|http enables an external world adapter;
+             -world-allow-remote allows a non-loopback HTTPS http endpoint;
+             -world-timeout-ms sets the http request timeout (0 = default))
   run        the living tick (-ticks N stops resumable; Ctrl-C or state/kill seals Dead;
              LLM-enabled organisms require BUDDY_LLM_URL + BUDDY_LLM_MODEL[/BUDDY_LLM_API_KEY])
   resume     operator exit from Halt (clears Halt/degradation; cannot revive sealed Dead)
@@ -476,6 +479,40 @@ func repairTornInitLog(p *paths) error {
 	return nil
 }
 
+// adapterLayoutCleanupDirs extends the rollback cleanup list with the
+// configured adapter's state roots that do not exist yet, so a partially
+// created fresh layout is removed even when no prior adapter state dir existed
+// to archive. Pre-existing dirs (archived or kept via -keep-world) are left
+// to the archive/restore path.
+func adapterLayoutCleanupDirs(cfg config.Config, world string, moved []string) ([]string, error) {
+	for _, parts := range worldpkg.StateDirsFor(cfg) {
+		validParts := len(parts) > 0
+		for _, part := range parts {
+			if part == "" || part == "." || part == ".." || strings.ContainsAny(part, `/\`) {
+				validParts = false
+			}
+		}
+		if !validParts {
+			return nil, fmt.Errorf("invalid adapter state dir parts %v", parts)
+		}
+		dir := filepath.Join(append([]string{world}, parts...)...)
+		tracked := false
+		for _, m := range moved {
+			if m == dir {
+				tracked = true
+				break
+			}
+		}
+		if tracked {
+			continue
+		}
+		if _, lerr := os.Lstat(dir); os.IsNotExist(lerr) {
+			moved = append(moved, dir)
+		}
+	}
+	return moved, nil
+}
+
 func doInit(args []string) error {
 	fs := newFlagSet("init")
 	p := addPathFlags(fs)
@@ -486,9 +523,18 @@ func doInit(args []string) error {
 	llmRemote := fs.Bool("llm-allow-remote", false, "allow a non-loopback HTTPS LLM endpoint (with -llm)")
 	llmActionLoop := fs.Bool("llm-action-loop", false, "let model advice choose among closed actions (with -llm)")
 	habitat := fs.Bool("habitat", false, "enable the minimal deterministic habitat world")
-	worldAdapter := fs.String("world-adapter", "", "enable an external world adapter (\"\" or \"workspace\")")
+	worldAdapter := fs.String("world-adapter", "", "enable an external world adapter (\"\", \"workspace\" or \"http\")")
+	worldAllowRemote := fs.Bool("world-allow-remote", false, "allow a non-loopback HTTPS endpoint for the http world adapter")
+	worldTimeout := fs.Int("world-timeout-ms", 0, "http world adapter request timeout in ms (0 = default)")
+	keepWorld := fs.Bool("keep-world", false, "with --force, keep existing adapter world state instead of archiving it (requires --force and -world-adapter)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
+	}
+	if *keepWorld && !*force {
+		return usagef("-keep-world requires --force")
+	}
+	if *keepWorld && *worldAdapter == "" {
+		return usagef("-keep-world requires -world-adapter")
 	}
 	llmFlagSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -500,6 +546,12 @@ func doInit(args []string) error {
 	if !*llm && llmFlagSet {
 		return usagef("llm init flags require -llm")
 	}
+	if (*worldAllowRemote || *worldTimeout != 0) && *worldAdapter != config.WorldAdapterHTTP {
+		return usagef("-world-allow-remote and -world-timeout-ms require -world-adapter http")
+	}
+	// Only an effective non-default world-adapter selection counts as a config
+	// change for the immutable-config refusal; `-world-adapter ""` is a no-op.
+	worldSel := *worldAdapter != ""
 	cfg := config.Default()
 	if *llm {
 		cfg.LLMEnabled = true
@@ -513,6 +565,8 @@ func doInit(args []string) error {
 	}
 	if *worldAdapter != "" {
 		cfg.WorldAdapter = *worldAdapter
+		cfg.WorldAllowRemote = *worldAllowRemote
+		cfg.WorldTimeoutMs = *worldTimeout
 	}
 	if err := cfg.Validate(); err != nil {
 		return usagef("invalid config: %v", err)
@@ -537,7 +591,7 @@ func doInit(args []string) error {
 			return ierr
 		}
 		if existing {
-			if *llm || llmFlagSet || *habitat || *worldAdapter != "" {
+			if *llm || llmFlagSet || *habitat || worldSel {
 				kinds := make([]string, 0, 3)
 				if *llm || llmFlagSet {
 					kinds = append(kinds, "LLM")
@@ -545,7 +599,7 @@ func doInit(args []string) error {
 				if *habitat {
 					kinds = append(kinds, "habitat")
 				}
-				if *worldAdapter != "" {
+				if worldSel {
 					kinds = append(kinds, "world adapter")
 				}
 				kind := strings.Join(kinds, "/")
@@ -578,11 +632,6 @@ func doInit(args []string) error {
 	} {
 		if _, err := confinedCreateDir(p.world, d...); err != nil {
 			return err
-		}
-	}
-	if cfg.WorldAdapter != "" {
-		if err := worldpkg.EnsureLayoutFor(cfg, p.world); err != nil {
-			return fmt.Errorf("create world adapter layout: %w", err)
 		}
 	}
 	var id string
@@ -624,9 +673,45 @@ func doInit(args []string) error {
 	}
 	type movedPath struct{ from, to string }
 	var moved []movedPath
+	var movedWorldDirs []string
+	layoutCreated := false
 	archived := ""
+	// removeFreshAdapterLayout removes adapter state dirs recreated by this
+	// failed init before an archived directory is restored over them (Windows
+	// cannot rename onto an existing non-empty directory).
+	removeFreshAdapterLayout := func() error {
+		var errs []error
+		for _, dir := range movedWorldDirs {
+			li, lerr := os.Lstat(dir)
+			if lerr != nil {
+				if os.IsNotExist(lerr) {
+					continue
+				}
+				errs = append(errs, fmt.Errorf("stat fresh adapter dir %s: %w", dir, lerr))
+				continue
+			}
+			if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
+				errs = append(errs, fmt.Errorf("fresh adapter dir %s is not a plain directory", dir))
+				continue
+			}
+			rel, rerr := filepath.Rel(p.world, dir)
+			if rerr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				errs = append(errs, fmt.Errorf("fresh adapter dir %s escapes world", dir))
+				continue
+			}
+			if rerr := os.RemoveAll(dir); rerr != nil {
+				errs = append(errs, fmt.Errorf("remove fresh adapter dir %s: %w", dir, rerr))
+			}
+		}
+		return errors.Join(errs...)
+	}
 	rollbackMoves := func() error {
 		var errs []error
+		if layoutCreated && len(movedWorldDirs) > 0 {
+			if rerr := removeFreshAdapterLayout(); rerr != nil {
+				errs = append(errs, rerr)
+			}
+		}
 		for i := len(moved) - 1; i >= 0; i-- {
 			if rerr := os.Rename(moved[i].to, moved[i].from); rerr != nil {
 				errs = append(errs, fmt.Errorf("restore %s: %w", moved[i].from, rerr))
@@ -654,6 +739,11 @@ func doInit(args []string) error {
 				errs = append(errs, fmt.Errorf("remove new organism config: %w", rerr))
 			}
 		}
+		if layoutCreated && len(movedWorldDirs) > 0 {
+			if rerr := removeFreshAdapterLayout(); rerr != nil {
+				errs = append(errs, rerr)
+			}
+		}
 		for i := len(moved) - 1; i >= 0; i-- {
 			if rerr := os.Rename(moved[i].to, moved[i].from); rerr != nil {
 				errs = append(errs, fmt.Errorf("restore %s: %w", moved[i].from, rerr))
@@ -668,9 +758,38 @@ func doInit(args []string) error {
 		ts := time.Now().UnixNano()
 		// The active log, snapshot, archived segments, reserve leases and config
 		// belong to the old organism; move them aside so the fresh organism cannot
-		// fold retired history, inherit stale leases or read the old config. Roll
-		// back earlier renames if a later archive step fails.
+		// fold retired history, inherit stale leases or read the old config.
+		// Adapter-owned world state (e.g. workspace tasks/requests/results) is
+		// archived the same way unless -keep-world is given, so a fresh organism
+		// cannot fold or re-notice old adapter world data. Roll back earlier
+		// renames if a later archive step fails.
 		targets := []string{eventsPath(p.dir), store.SnapshotPath(p.dir), store.ArchiveDir(p.dir), effect.LeaseDir(p.dir), organismConfigPath(p.dir)}
+		if !*keepWorld {
+			for _, parts := range worldpkg.AllStateDirs() {
+				validParts := len(parts) > 0
+				for _, part := range parts {
+					if part == "" || part == "." || part == ".." || strings.ContainsAny(part, `/\`) {
+						validParts = false
+					}
+				}
+				if !validParts {
+					return joinRollback(fmt.Errorf("invalid adapter state dir parts %v", parts), rollbackMoves())
+				}
+				dir := filepath.Join(append([]string{p.world}, parts...)...)
+				li, lerr := os.Lstat(dir)
+				if lerr != nil {
+					if os.IsNotExist(lerr) {
+						continue
+					}
+					return joinRollback(lerr, rollbackMoves())
+				}
+				if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
+					return joinRollback(fmt.Errorf("adapter state path %s is not a plain directory", dir), rollbackMoves())
+				}
+				targets = append(targets, dir)
+				movedWorldDirs = append(movedWorldDirs, dir)
+			}
+		}
 		for i, target := range targets {
 			if _, serr := os.Stat(target); serr == nil {
 				dest := fmt.Sprintf("%s.sealed-%d", target, ts)
@@ -684,6 +803,20 @@ func doInit(args []string) error {
 			} else if !os.IsNotExist(serr) {
 				return joinRollback(serr, rollbackMoves())
 			}
+		}
+	}
+	if cfg.WorldAdapter != "" {
+		layoutCreated = true
+		// Track adapter state roots this init is about to create so a failed
+		// layout is cleaned up even when no prior adapter state dir existed to
+		// archive; pre-existing dirs (e.g. -keep-world) are left untouched.
+		var terr error
+		movedWorldDirs, terr = adapterLayoutCleanupDirs(cfg, p.world, movedWorldDirs)
+		if terr != nil {
+			return joinRollback(terr, rollbackInit(false))
+		}
+		if err := worldpkg.EnsureLayoutFor(cfg, p.world); err != nil {
+			return joinRollback(fmt.Errorf("create world adapter layout: %w", err), rollbackInit(false))
 		}
 	}
 	var evs []core.Event
@@ -932,7 +1065,16 @@ func loadWrite(p *paths) (config.Config, core.State, *store.Store, bootrec.Resul
 	// The configured world adapter's request dir is a closed allowed artifact
 	// dir in addition to journal/social outbox.
 	extraDirs := worldpkg.ArtifactDirsFor(cfg)
+	adapter, aerr := worldpkg.ForConfig(cfg, p.world)
+	if aerr != nil {
+		return fail(aerr)
+	}
 	bootRes, err := bootrec.Reconcile(sess, s, loaded.Events, func(path, hash string) (bool, bool) {
+		if rec, ok := adapter.(worldpkg.ArtifactReconciler); ok {
+			if matched, denied, handled := rec.ArtifactCheck(path, hash); handled {
+				return matched, denied
+			}
+		}
 		return effect.ArtifactCheckWith(p.world, path, hash, extraDirs)
 	})
 	if err != nil {
@@ -970,16 +1112,37 @@ func doStatus(args []string) error {
 	}
 	invalidHabitat := st.Habitat != nil && !habitat.Valid(*st.Habitat)
 	invalidWorld := st.World != nil && !core.ValidWorld(st.World)
-	if st.World != nil {
+	if st.World != nil || cfg.WorldAdapter != "" {
 		if invalidWorld {
 			fmt.Println("world = invalid")
 		} else {
-			code := st.World.LastResultCode
+			ws := st.World
+			if ws == nil {
+				ws = &core.WorldState{}
+			}
+			code := ws.LastResultCode
 			if code == "" {
 				code = "none"
 			}
-			fmt.Printf("world = adapter=workspace pending=%d queued=%d submitted=%d results=%d ok=%d failed=%d last_code=%s\n",
-				len(st.World.Pending), len(st.World.Queued), st.World.Submitted, st.World.Results, st.World.OK, st.World.Failed, code)
+			adapterName := cfg.WorldAdapter
+			if adapterName == "" {
+				adapterName = "unknown"
+			}
+			fmt.Printf("world = adapter=%s pending=%d queued=%d submitted=%d results=%d ok=%d failed=%d last_code=%s\n",
+				adapterName, len(ws.Pending), len(ws.Queued), ws.Submitted, ws.Results, ws.OK, ws.Failed, code)
+		}
+	}
+	invalidPlan := st.Plan != nil && !core.ValidPlan(st.Plan)
+	if st.Plan != nil {
+		if invalidPlan {
+			fmt.Println("plan = invalid")
+		} else {
+			goal := st.Plan.GoalID
+			if goal == "" {
+				goal = "none"
+			}
+			fmt.Printf("plan = id=%s goal=%s next=%d/%d steps=%s\n",
+				st.Plan.ID, goal, st.Plan.Next, len(st.Plan.Steps), strings.Join(st.Plan.Steps, ","))
 		}
 	}
 
@@ -995,6 +1158,16 @@ func doStatus(args []string) error {
 	}
 	if invalidWorld {
 		payload["world_invalid"] = true
+	}
+	if invalidPlan {
+		payload["plan_invalid"] = true
+	}
+	if st.World != nil || cfg.WorldAdapter != "" {
+		adapterName := cfg.WorldAdapter
+		if adapterName == "" {
+			adapterName = "unknown"
+		}
+		payload["world_adapter"] = adapterName
 	}
 	b, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -1013,6 +1186,10 @@ func statusStateForJSON(st core.State) (core.State, bool) {
 	}
 	if st.World != nil && !core.ValidWorld(st.World) {
 		view.World = nil
+		invalid = true
+	}
+	if st.Plan != nil && !core.ValidPlan(st.Plan) {
+		view.Plan = nil
 		invalid = true
 	}
 	return view, invalid
@@ -1131,6 +1308,12 @@ func doSimulate(args []string) error {
 		}
 		fake.Advance(step)
 	}
+	// Settle any in-flight async effect (e.g. an http world-request) before
+	// syncing so simulate never exits with a stranded lease or an undelivered
+	// completion record.
+	if err := r.SettleAsync(fake.Now()); err != nil {
+		return err
+	}
 	if err := s.Sync(); err != nil {
 		return err
 	}
@@ -1160,9 +1343,14 @@ func doSimulate(args []string) error {
 			summary["habitat"] = map[string]any{"invalid": true}
 		}
 	}
-	if sess.St.World != nil {
-		if core.ValidWorld(sess.St.World) {
+	if sess.St.World != nil || cfg.WorldAdapter != "" {
+		if sess.St.World != nil && !core.ValidWorld(sess.St.World) {
+			summary["world"] = map[string]any{"invalid": true}
+		} else {
 			ws := sess.St.World
+			if ws == nil {
+				ws = &core.WorldState{}
+			}
 			summary["world"] = map[string]any{
 				"adapter":   cfg.WorldAdapter,
 				"pending":   len(ws.Pending),
@@ -1173,8 +1361,19 @@ func doSimulate(args []string) error {
 				"failed":    ws.Failed,
 				"last_code": ws.LastResultCode,
 			}
+		}
+	}
+	if sess.St.Plan != nil {
+		if core.ValidPlan(sess.St.Plan) {
+			p := sess.St.Plan
+			summary["plan"] = map[string]any{
+				"id":      p.ID,
+				"goal_id": p.GoalID,
+				"next":    p.Next,
+				"steps":   append([]string(nil), p.Steps...),
+			}
 		} else {
-			summary["world"] = map[string]any{"invalid": true}
+			summary["plan"] = map[string]any{"invalid": true}
 		}
 	}
 	b, err := json.MarshalIndent(summary, "", "  ")
@@ -1191,6 +1390,15 @@ func newID() (string, error) {
 		return "", err
 	}
 	return "buddy-" + hex.EncodeToString(b[:]), nil
+}
+
+// isExpectedCanceledSettle reports whether a SettleAsync error is the expected
+// terminal outcome of canceling an in-flight async effect during an already
+// halted run (the EffectDone was logged and the lease released). The shutdown
+// path ignores only this error so the terminal ResumeNote and the original halt
+// hint are preserved.
+func isExpectedCanceledSettle(err error, mode core.Mode) bool {
+	return err != nil && mode == core.ModeHalt && strings.Contains(err.Error(), "effect canceled")
 }
 
 func doRun(args []string) error {
@@ -1302,9 +1510,14 @@ func doRun(args []string) error {
 	n := 0
 	shutdown := func(seal bool, reason core.HaltReason) error {
 		// Finish any in-flight async effect and fold its completion before the
-		// terminal group so no effect/lease outlives the loop.
-		if err := r.SettleAsync(time.Now()); err != nil {
-			return err
+		// terminal group so no effect/lease outlives the loop. A Canceled effect
+		// during an already-halted mode is an expected terminal completion (the
+		// EffectDone is logged and the lease released); do not let it swallow the
+		// terminal ResumeNote or replace the original hinted halt error.
+		if serr := r.SettleAsync(time.Now()); serr != nil {
+			if !isExpectedCanceledSettle(serr, sess.St.Mode) {
+				return serr
+			}
 		}
 		// One fsynced terminal group: a crash between two writes must not leave a
 		// ResumeNote without its Dead marker (or vice versa).

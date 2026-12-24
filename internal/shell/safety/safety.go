@@ -46,14 +46,21 @@ func (g *Governor) Allow(req core.EffectRequested, now time.Time) error {
 			return fmt.Errorf("delivery class %d not permitted for write-message (inline trusted only)", req.Delivery)
 		}
 	case core.WorldEffectRequest:
-		// Workspace requests are closed, inline-only artifacts carrying an
-		// addressed task hash; they exist only when the workspace adapter is
-		// configured for this organism.
-		if g.cfg.WorldAdapter != config.WorldAdapterWorkspace {
-			return fmt.Errorf("effect type %q requires the %q world adapter", req.Type, config.WorldAdapterWorkspace)
-		}
-		if req.To != "" || req.Delivery != core.DeliveryInlineTrusted || !core.ValidTaskHash(req.TaskHash) {
-			return fmt.Errorf("%s must be inline, targetless and carry a valid task hash", req.Type)
+		// World requests are closed, targetless, task-hash-addressed effects that
+		// exist only when a world adapter is configured for this organism.
+		// Workspace requests are inline file artifacts; HTTP requests are async
+		// (network I/O never blocks a tick).
+		switch g.cfg.WorldAdapter {
+		case config.WorldAdapterWorkspace:
+			if req.To != "" || req.Delivery != core.DeliveryInlineTrusted || !core.ValidTaskHash(req.TaskHash) {
+				return fmt.Errorf("%s must be inline, targetless and carry a valid task hash", req.Type)
+			}
+		case config.WorldAdapterHTTP:
+			if req.To != "" || req.Delivery != core.DeliveryAsync || !core.ValidTaskHash(req.TaskHash) {
+				return fmt.Errorf("%s must be async, targetless and carry a valid task hash", req.Type)
+			}
+		default:
+			return fmt.Errorf("effect type %q requires a configured world adapter", req.Type)
 		}
 	default:
 		return fmt.Errorf("effect type %q not allowlisted", req.Type)

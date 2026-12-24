@@ -31,6 +31,13 @@ func worldRequestSetup(t *testing.T) (string, config.Config, worldadapter.Adapte
 	return dir, cfg, a, effect.NewWithAdapter(dir, a)
 }
 
+func artifactDirs(a worldadapter.Adapter) [][]string {
+	if fa, ok := a.(worldadapter.FileAdapter); ok {
+		return fa.ArtifactDirs()
+	}
+	return nil
+}
+
 func worldReq(id, hash string) core.EffectRequested {
 	return core.EffectRequested{ID: id, Type: core.WorldEffectRequest, KindName: "noticed", TaskHash: hash}
 }
@@ -140,17 +147,17 @@ func TestWorldRequestArtifactCheckWithAndSweep(t *testing.T) {
 	if matched, denied := effect.ArtifactCheck(dir, plan.Path, plan.ContentHash); matched || !denied {
 		t.Fatalf("ArtifactCheck without adapter dirs = matched=%v denied=%v, want denied", matched, denied)
 	}
-	if matched, denied := effect.ArtifactCheckWith(dir, plan.Path, plan.ContentHash, a.ArtifactDirs()); !matched || denied {
+	if matched, denied := effect.ArtifactCheckWith(dir, plan.Path, plan.ContentHash, artifactDirs(a)); !matched || denied {
 		t.Fatalf("ArtifactCheckWith adapter dirs = matched=%v denied=%v", matched, denied)
 	}
-	if matched, denied := effect.ArtifactCheckWith(dir, plan.Path, strings.Repeat("0", 64), a.ArtifactDirs()); matched || denied {
+	if matched, denied := effect.ArtifactCheckWith(dir, plan.Path, strings.Repeat("0", 64), artifactDirs(a)); matched || denied {
 		t.Fatalf("ArtifactCheckWith wrong hash = matched=%v denied=%v", matched, denied)
 	}
 	escape := filepath.Join(dir, "workspace", "requests", "..", "..", "secret.json")
-	if matched, denied := effect.ArtifactCheckWith(dir, escape, plan.ContentHash, a.ArtifactDirs()); matched || !denied {
+	if matched, denied := effect.ArtifactCheckWith(dir, escape, plan.ContentHash, artifactDirs(a)); matched || !denied {
 		t.Fatalf("ArtifactCheckWith traversal = matched=%v denied=%v, want denied", matched, denied)
 	}
-	if matched, denied := effect.ArtifactCheckWith(dir, filepath.Join(dir, "other", id+".json"), plan.ContentHash, a.ArtifactDirs()); matched || !denied {
+	if matched, denied := effect.ArtifactCheckWith(dir, filepath.Join(dir, "other", id+".json"), plan.ContentHash, artifactDirs(a)); matched || !denied {
 		t.Fatalf("ArtifactCheckWith outside dir = matched=%v denied=%v, want denied", matched, denied)
 	}
 
@@ -164,7 +171,7 @@ func TestWorldRequestArtifactCheckWithAndSweep(t *testing.T) {
 	if _, err := os.Stat(tmp); err != nil {
 		t.Fatalf("default sweep removed workspace temp: %v", err)
 	}
-	if n := effect.SweepStaleTempsFor(dir, a.ArtifactDirs()); n != 1 {
+	if n := effect.SweepStaleTempsFor(dir, artifactDirs(a)); n != 1 {
 		t.Fatalf("SweepStaleTempsFor cleaned %d, want 1", n)
 	}
 	if _, err := os.Stat(tmp); !os.IsNotExist(err) {

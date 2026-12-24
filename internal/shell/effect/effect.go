@@ -149,9 +149,22 @@ func IsDenied(err error) bool {
 // requires a valid peer target (it flows into the rendered envelope only).
 // Adapter effect types are accepted only when the configured adapter serves
 // that exact type and validates the request itself.
+func (e *Effector) adapterEffectType() string {
+	if e.adapter == nil {
+		return ""
+	}
+	if fa, ok := e.adapter.(worldpkg.FileAdapter); ok {
+		return fa.EffectType()
+	}
+	if ra, ok := e.adapter.(worldpkg.RemoteAdapter); ok {
+		return ra.EffectType()
+	}
+	return ""
+}
+
 func (e *Effector) checkRequest(req core.EffectRequested) error {
 	if req.Type == core.WorldEffectRequest {
-		if e.adapter == nil || e.adapter.EffectType() != req.Type {
+		if e.adapter == nil || e.adapterEffectType() != req.Type {
 			return deny(fmt.Sprintf("effect type %q not allowlisted", req.Type))
 		}
 		if err := e.adapter.ValidateRequest(req); err != nil {
@@ -247,8 +260,12 @@ func (e *Effector) target(req core.EffectRequested) (dir, name string, err error
 		return "", "", err
 	}
 	if req.Type == core.WorldEffectRequest {
-		dir, err = e.safeDir(e.adapter.TargetDir()...)
-		name = req.ID + e.adapter.ArtifactSuffix()
+		fa, ok := e.adapter.(worldpkg.FileAdapter)
+		if !ok {
+			return "", "", deny("world adapter does not serve file artifacts")
+		}
+		dir, err = e.safeDir(fa.TargetDir()...)
+		name = req.ID + fa.ArtifactSuffix()
 		if err != nil {
 			return "", "", err
 		}
@@ -272,6 +289,28 @@ func (e *Effector) target(req core.EffectRequested) (dir, name string, err error
 // confining it under the effect's world directory. Returns the planned path,
 // content hash, and target metadata carried for crash recovery.
 func (e *Effector) Plan(req core.EffectRequested, body string) (core.EffectPlanned, error) {
+	if err := e.checkRequest(req); err != nil {
+		return core.EffectPlanned{}, err
+	}
+	if req.Type == core.WorldEffectRequest {
+		if ra, ok := e.adapter.(worldpkg.RemoteAdapter); ok {
+			if _, isFile := e.adapter.(worldpkg.FileAdapter); !isFile {
+				path := ra.PlannedPath(req.ID)
+				if path == "" {
+					return core.EffectPlanned{}, deny("remote adapter returned an empty plan path")
+				}
+				sum := sha256.Sum256([]byte(body))
+				return core.EffectPlanned{
+					ID:          req.ID,
+					Type:        req.Type,
+					Path:        path,
+					ContentHash: hex.EncodeToString(sum[:]),
+					To:          req.To,
+					TaskHash:    req.TaskHash,
+				}, nil
+			}
+		}
+	}
 	dir, name, err := e.target(req)
 	if err != nil {
 		return core.EffectPlanned{}, err
@@ -298,6 +337,27 @@ func (e *Effector) Run(req core.EffectRequested, plan core.EffectPlanned, body s
 	return e.RunContext(context.Background(), req, plan, body)
 }
 
+// runRemote validates a remote adapter plan against the request/body and
+// delegates execution to the adapter. The synthetic plan path is cross-checked
+// so a tampered log plan cannot redirect or fake an effect.
+func (e *Effector) runRemote(ctx context.Context, ra worldpkg.RemoteAdapter, req core.EffectRequested, plan core.EffectPlanned, body string) Result {
+	bodySum := sha256.Sum256([]byte(body))
+	wantHash := hex.EncodeToString(bodySum[:])
+	if plan.ID != req.ID || plan.Type != req.Type || plan.To != req.To || plan.TaskHash != req.TaskHash ||
+		plan.Path != ra.PlannedPath(req.ID) {
+		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan does not match request"}
+	}
+	if plan.ContentHash != wantHash {
+		return Result{OK: false, Path: plan.Path, Denied: true, Reason: "plan content hash does not match body"}
+	}
+	out := ra.ExecuteEffect(ctx, req, plan, body)
+	res := Result{OK: out.OK, Denied: out.Denied, Canceled: out.Canceled, Path: plan.Path, Hash: out.Hash, Reason: out.Reason}
+	if res.OK && res.Hash == "" {
+		res.Hash = plan.ContentHash
+	}
+	return res
+}
+
 // RunContext is Run with cancellation checks before doing work and immediately
 // before the atomic commit. A canceled run never commits and reports Canceled.
 func (e *Effector) RunContext(ctx context.Context, req core.EffectRequested, plan core.EffectPlanned, body string) Result {
@@ -306,6 +366,13 @@ func (e *Effector) RunContext(ctx context.Context, req core.EffectRequested, pla
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{OK: false, Canceled: true, Path: plan.Path, Reason: "canceled"}
+	}
+	if req.Type == core.WorldEffectRequest {
+		if ra, ok := e.adapter.(worldpkg.RemoteAdapter); ok {
+			if _, isFile := e.adapter.(worldpkg.FileAdapter); !isFile {
+				return e.runRemote(ctx, ra, req, plan, body)
+			}
+		}
 	}
 	dir, name, err := e.target(req)
 	if err != nil {
